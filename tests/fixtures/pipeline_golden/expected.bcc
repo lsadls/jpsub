@@ -1,0 +1,1 @@
+{"font_size": 0.4, "font_color": "#FFCC00", "background_alpha": 0.5, "background_color": "#9C27B0", "stroke": "none", "body": [{"from": 0.0, "to": 1.5, "location": 2, "content": "你好，我是拓也。"}, {"from": 1.5, "to": 3.0, "location": 2, "content": "今天天气真好。"}, {"from": 3.0, "to": 5.0, "location": 2, "content": "这是一句很长的台词，用来确认自动折行的行为。"}]}

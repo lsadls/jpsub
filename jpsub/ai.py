@@ -596,27 +596,40 @@ def _parse_numbered_pairs(reply: str, count: int) -> list[str | None]:
     return res
 
 
-def resolve_config(args) -> dict:
+def resolve_config(
+    args=None,
+    *,
+    api_base: str | None = None,
+    api_key: str | None = None,
+    model: str | None = None,
+    preset: str | None = None,
+) -> dict:
     """解析出完整配置 dict(api_base/api_key/model)。
 
-    优先级:命令行参数 > 环境变量 > .env 里的变量。
+    优先级:显式传入的值(命令行/请求对象)> 环境变量 > .env 里的变量。
+    传 args 时从其 api_base/api_key/model/preset 取值;也可直接传关键字。
     """
+    if args is not None:
+        api_base = api_base or getattr(args, "api_base", None)
+        api_key = api_key or getattr(args, "api_key", None)
+        model = model or getattr(args, "model", None)
+        preset = preset or getattr(args, "preset", None)
     # 预设:命令行未给且环境变量未给时回退到 ~/.jpsub/api-presets.json 的选中项
-    preset = aiassist.get_preset(getattr(args, "preset", None)) or {}
+    chosen = aiassist.get_preset(preset) or {}
     cfg = {
-        "api_base": args.api_base
+        "api_base": api_base
         or os.environ.get("JPSUB_API_BASE")
         or os.environ.get("OPENAI_BASE_URL")
-        or preset.get("api_base", "")
+        or chosen.get("api_base", "")
         or settings.API_BASE,
-        "api_key": args.api_key
+        "api_key": api_key
         or os.environ.get("JPSUB_API_KEY")
         or os.environ.get("OPENAI_API_KEY")
-        or preset.get("api_key", "")
+        or chosen.get("api_key", "")
         or settings.API_KEY,
-        "model": args.model
+        "model": model
         or os.environ.get("JPSUB_MODEL")
-        or preset.get("model", "")
+        or chosen.get("model", "")
         or settings.MODEL
         or "",
     }

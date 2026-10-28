@@ -7,7 +7,7 @@ output/
 /.env
 bin/
 yt-dlp.exe
-archive/
+/archive/
 .vscode/
 ass/
 todo.md

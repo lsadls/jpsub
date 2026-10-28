@@ -7,6 +7,11 @@
 
 ### Changed
 
+- **流水线阶段抽成 `jpsub/pipeline.py`**：抽帧识别（`extract`）、AI 翻译（`translate`）、字幕渲染（`render`）与整条链路（`run`）不再读 `argparse` 命名空间，改为四个请求对象（`ExtractRequest` / `TranslateRequest` / `RenderRequest` / `RunRequest`）+ 四个阶段入口。命令行（`jpsub/cli.py`）、网页主页（`jpsub/home.py`）、译文调整器（`jpsub/edit.py`）与批量脚本（`jpsub/batch.py`）都退化为 adapter：把参数或 HTTP 请求转成请求对象，不再经 `parse_args` 往返调用阶段函数。依赖方向固定为 `cli / home / edit / batch → pipeline → frames / ocr / ai / ass / handoff`，`pipeline` 不 import `cli`（jpsub/pipeline.py、jpsub/cli.py、jpsub/home.py、jpsub/edit.py、jpsub/batch.py、jpsub/ai.py）
+- `ai.resolve_config` 除 `args` 外也接受 `api_base` / `api_key` / `model` / `preset` 关键字，供请求对象直接调用（jpsub/ai.py）
+- `tests/verify_home_timeline.py` 的页面生命周期检查改为验证当前设计（关闭页面/多次关闭信号/launch 子进程退出都不联动主页退出）。原 `/page-open` 注册 + 「最后一个页面关闭即退出」的特性已废弃，`jpsub/home.py` 只保留 `/page-close` 并明确忽略，脚本不再断言不存在的路由（tests/verify_home_timeline.py）
+- 新增 `tests/verify_pipeline.py`：37 项断言，覆盖请求对象接口、`pipeline` 不依赖 `cli`/`argparse`、`home`/`edit` 不再解析命令行、进程内渲染、ASS/BCC 与重构前 golden 逐字节一致、`status`/`render` 的退出码与 stdout 与 golden 一致、`--force` 跳过/重跑 OCR 语义（tests/verify_pipeline.py、tests/fixtures/pipeline_golden/）
+
 - 核心依赖精简为 `pysubs2` + `Pillow`，相似度合并改用标准库 `difflib.SequenceMatcher`，移除 `rapidfuzz`（pyproject.toml）
 - 新增可选组 `jpsub[auto]`（`numpy`、`tqdm`）供自动去人肤色检测；`tqdm` 仅提供进度条，缺失时静默降级（pyproject.toml、jpsub/mask.py）
 - B 站投稿改为**内置**：上传接口是自 `biliup` 裁剪的 vendored 实现（`jpsub/bili.py`）；原可选组 `jpsub[bili]`（引入 `biliup`）随之移除，其重传递依赖（streamlink / yt-dlp / trio / rsa / lxml / pycountry 等约 20 个包）不再进入依赖闭包，`requests`、`aiohttp` 转为必装依赖（pyproject.toml、jpsub/bili.py、jpsub/upload.py）

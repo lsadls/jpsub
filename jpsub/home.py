@@ -19,7 +19,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import cli, handoff, progress, utils
+from . import cli, handoff, pipeline, progress, utils
 
 VID_EXTS = utils.VID_EXTS
 
@@ -905,14 +905,14 @@ class _Home:
         # ---- 进程内任务队列:任务串行执行 ----
         def _worker():
             while True:
-                j, args = home._q.get()
+                j, req = home._q.get()
                 if j.get("cancel"):
                     j["st"] = "fail"
                     j["line"] = "已终止"
                     home._q.task_done()
                     continue
                 home._cur = j
-                _log(f"内联任务开始:{j.get('label')} args={args}")
+                _log(f"内联任务开始:{j.get('label')} {req}")
                 try:
                     with (
                         contextlib.redirect_stdout(
@@ -929,7 +929,7 @@ class _Home:
                             )
                         ),  # tqdm 走 stderr
                     ):
-                        cli.run(args)
+                        pipeline.run(req)
                     j["st"] = "done"
                     j["line"] = "已完成"
                     _log(f"内联任务完成:{j.get('label')}")
@@ -949,8 +949,8 @@ class _Home:
         self._cur = None
         threading.Thread(target=_worker, daemon=True).start()
 
-        def _spawn_inline(args, op: str = "") -> None:
-            tgt = getattr(args, "video", None) or getattr(args, "work", None)
+        def _spawn_inline(req: pipeline.RunRequest, op: str = "") -> None:
+            tgt = req.extract.work or req.extract.video
             base = Path(tgt).name if tgt else "内联"
             j = {
                 "proc": None,
@@ -962,7 +962,7 @@ class _Home:
                 "show": False,
             }
             home.jobs.append(j)
-            home._q.put((j, args))
+            home._q.put((j, req))
 
         def _pump(proc: subprocess.Popen, j: dict) -> None:
             """后台线程:读子进程输出,按 \r/\n 切行,保留最后一行作进度。
@@ -1620,7 +1620,7 @@ class _Home:
                                     return
                                 # run/extract 进程内执行:OCR 模型只加载一次,复用
                                 _spawn_inline(
-                                    cli.parse_args([sub, str(p), *flags, *extra()]),
+                                    cli.prepare_run([sub, str(p), *flags, *extra()]),
                                     op=_OP.get(sub, sub),
                                 )
                         elif sub in ("render", "translate", "edit", "proofread"):

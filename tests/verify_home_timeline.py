@@ -1,8 +1,11 @@
-"""验收检查:主页生命周期(关闭/多开/刷新)与字幕时间轴(帧编号/切分/单调)。
+"""验收检查:主页关闭页面/子进程退出不联动退出,以及字幕时间轴(帧编号/切分/单调)。
 
 用法: ``.venv/bin/python tests/verify_home_timeline.py``;全部通过时退出码 0。
-覆盖 brief 的 A1-A4、A6-A8 与 spec 场景 A9-A13、A15-A17。
-A5/A14(「退出程序」按钮)会终止进程,单独由 Verifier 验证,不含在本脚本内。
+历史说明:本脚本原先还验证「最后一个主页页面关闭即退出」的页面注册 + 空闲退出特性
+(/page-open 注册、宽限期重新注册)。该特性已废弃:``jpsub/home.py`` 只保留
+/page-close 并明确忽略,程序仅在网页「退出程序」按钮或 Ctrl+C 时结束;故这里改为
+验证当前设计(关闭页面不退出),不再断言 /page-open。
+「退出程序」按钮会终止进程,单独由 Verifier 验证,不含在本脚本内。
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 
 from PIL import Image  # noqa: E402
 
-from jpsub import cli, home as home_mod, segment  # noqa: E402
+from jpsub import home as home_mod, pipeline, segment  # noqa: E402
 from jpsub.ocr import BaiduOcrEngine as E  # noqa: E402
 
 
@@ -104,7 +107,7 @@ def check_timeline() -> str:
         def get(self, _p):
             return "译文"
 
-    expanded, _ = cli._expand_long_segments(segs, Cache())
+    expanded, _ = pipeline.expand_long_segments(segs, Cache())
     starts = [round(s.start, 3) for s in expanded]
     assert starts[0] == 0, starts[:3]
     assert all(b > a for a, b in zip(starts, starts[1:])), "段起点未严格递增"
@@ -114,8 +117,8 @@ def check_timeline() -> str:
     return f"{len(expanded)} 段起点严格递增,首段 0,末段 end={expanded[-1].end}"
 
 
-def check_home_lifecycle() -> str:
-    """A1-A4/A9-A13:关一个页面/子进程退出/刷新不退出,最后页面关闭才退出。"""
+def check_page_close_ignored() -> str:
+    """关闭页面、多次关闭信号、launch 型子进程退出,都不联动主页退出。"""
     tmp = tempfile.mkdtemp(prefix="jpsub-home-check-")
     h = home_mod._Home(Path(tmp))
     addr = f"http://127.0.0.1:{h.srv.server_address[1]}"
@@ -136,48 +139,41 @@ def check_home_lifecycle() -> str:
         except Exception:  # noqa: BLE001
             return False
 
-    assert alive(), "服务未启动"
-    get("/page-open?page=p1")
-    get("/ping?page=p1&t=1")
-    get("/page-open?page=p2")
-    get("/ping?page=p2&t=1")
-
-    # A3/A11:两个主页页面,关一个不退出
-    post("/page-close?page=p1")
-    time.sleep(2.6)
-    assert alive(), "关闭两个页面之一后主页退出了"
-    assert get("/ping?page=p2&t=2")[0] == 200, "剩余页面请求异常"
-
-    # A1/A2/A9/A10:launch 型子进程退出不联动主页
-    idx = h.spawn("测试编辑页", [sys.executable, "-c", "pass"], kind="launch")
-    h.spawn("测试打码页", [sys.executable, "-c", "import sys; sys.exit(3)"], kind="launch")
-    time.sleep(1.2)
-    assert alive(), "launch 子进程退出后主页退出了"
-    assert h.jobs[idx]["st"] == "done", h.jobs[idx]
-
-    # A4/A13:最后一个页面注销后宽限期内重新注册(刷新)→ 不退出
-    post("/page-close?page=p2")
-    get("/page-open?page=p2b")
-    time.sleep(2.6)
-    assert alive(), "刷新(宽限期内重新注册)导致主页退出"
-
-    # A12:最后一个页面注销且无新注册 → 退出(静默等待,避免请求取消宽限)
-    post("/page-close?page=p2b")
-    time.sleep(6.0)
     try:
-        get("/ping")
-        stopped = False
-    except Exception:  # noqa: BLE001
-        stopped = True
-    assert stopped, "最后一个主页页面关闭后程序未退出"
-    return json.dumps({"jobs": len(h.jobs)})
+        assert alive(), "服务未启动"
+        assert get("/ping?page=p1&t=1")[0] == 200, "心跳请求异常"
+
+        # 关闭一个页面:/page-close 被忽略,程序继续服务
+        post("/page-close?page=p1")
+        time.sleep(2.6)
+        assert alive(), "关闭页面后主页退出了"
+        assert get("/ping?page=p2&t=2")[0] == 200, "关闭页面后心跳异常"
+
+        # 连续多次关闭信号(多开/刷新场景)同样不退出
+        for page in ("p2", "p3", "p4"):
+            post(f"/page-close?page={page}")
+        time.sleep(2.6)
+        assert alive(), "多次页面关闭信号后主页退出了"
+
+        # launch 型子进程(编辑页/打码页)退出不联动主页
+        idx = h.spawn("测试编辑页", [sys.executable, "-c", "pass"], kind="launch")
+        h.spawn(
+            "测试打码页", [sys.executable, "-c", "import sys; sys.exit(3)"], kind="launch"
+        )
+        time.sleep(1.2)
+        assert alive(), "launch 子进程退出后主页退出了"
+        assert h.jobs[idx]["st"] == "done", h.jobs[idx]
+        return json.dumps({"jobs": len(h.jobs)})
+    finally:
+        h.srv.shutdown()
+        h.srv.server_close()
 
 
 CHECKS = (
     ("marker-font-fallback", check_marker_font),
     ("marker-split-fallback", check_marker_split),
     ("monotonic-timeline", check_timeline),
-    ("home-lifecycle", check_home_lifecycle),
+    ("page-close-ignored", check_page_close_ignored),
 )
 
 

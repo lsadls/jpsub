@@ -51,19 +51,20 @@ def _parse_line(line: str):
 def _save_preview_frames(ns, work: Path) -> int:
     """预览模式(阶段A):抽帧存到工作目录,全部帧或仅关键帧;返回帧数。"""
     from . import frames as fr
-    from .cli import _select_keyframes
+    from . import pipeline
+    from .cli import _extract_request
 
     tmp = Path(tempfile.mkdtemp(prefix="jpsub_"))
     try:
+        req = _extract_request(ns)  # 工作目录里保存的字幕区参数在此生效
         if getattr(ns, "selected_only", False):
-            paths, spans, _m, _c, _fd, _off = _select_keyframes(ns, tmp, quiet=True)
+            paths, spans, _m, _c, _fd, _off = pipeline.select_keyframes(
+                req, tmp, quiet=True
+            )
             saved = [paths[sp[2]] for sp in spans]
         else:
-            from .cli import apply_work_crop
-
-            apply_work_crop(ns)  # 工作目录里保存的字幕区参数优先
             saved = fr.extract_frames(
-                ns.video, tmp, fps=ns.fps, crop=ns.crop, start=ns.start, end=ns.end
+                req.video, tmp, fps=req.fps, crop=req.crop, start=req.start, end=req.end
             )
         for stale in list(work.glob("frame_*.jpg")) + list(work.glob("frame_*.webp")):
             stale.unlink()
@@ -89,7 +90,7 @@ def _prepare(line: str, q=None):
             return line, ns, None, None, 0, None
 
         from . import download as dl
-        from .cli import _default_work, _output_root, _select_keyframes
+        from .cli import _default_work, _output_root
 
         if cmd == "download":
             if ns.cookies_from_browser:
@@ -118,9 +119,9 @@ def _prepare(line: str, q=None):
             work = Path(getattr(ns, "work", None) or _work_of(video))
             ass_path = getattr(ns, "output", None) or _find_ass(work)
             if Path(ass_path).exists():
-                from .cli import _burn
+                from . import pipeline
 
-                _burn(video, Path(ass_path))
+                pipeline.burn(video, Path(ass_path))
                 return line, ns, str(video), None, 0, None
 
         work.mkdir(parents=True, exist_ok=True)
@@ -132,8 +133,12 @@ def _prepare(line: str, q=None):
         bdir.mkdir(exist_ok=True)
         tmp = Path(tempfile.mkdtemp(prefix="jpsub_"))
         try:
-            paths, spans, masks, _cores, _frame_dur, offset = _select_keyframes(
-                ns, tmp, quiet=True
+            from . import pipeline
+            from .cli import _extract_request
+
+            req = _extract_request(ns)  # 工作目录里保存的字幕区参数在此生效
+            paths, spans, masks, _cores, _frame_dur, offset = pipeline.select_keyframes(
+                req, tmp, quiet=True
             )
             frames, hashes = [], []
             for _s, _e, k in spans:
@@ -303,16 +308,18 @@ def run_script(args) -> None:
             if queue:
                 line, ns, work = queue.popleft()
                 try:
-                    from .cli import _make_engine, ocr_batch_stage
+                    from . import pipeline
 
                     if engine is None:
-                        engine = _make_engine(ns)
+                        engine = pipeline.make_engine()
                     meta = json.loads((Path(work) / "_batch" / "meta.json").read_text())
                     board.update(line, "OCR", f"0/{len(meta['frames'])} 帧")
-                    ocr_batch_stage(
-                        ns,
+                    pipeline.ocr_batch_stage(
                         engine,
                         Path(work),
+                        force=getattr(ns, "force", False),
+                        similarity=getattr(ns, "similarity", None),
+                        cache=getattr(ns, "cache", None),
                         quiet=True,
                         progress=lambda d, t, _l=line: board.update(
                             _l, None, f"{d}/{t} 帧"

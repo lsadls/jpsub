@@ -1,0 +1,14 @@
+{
+ "status": {
+  "exit": 0,
+  "stdout": "段数:3  唯一句:3  已有译文:3  待翻译:0\n"
+ },
+ "render": {
+  "exit": 0,
+  "stdout": "完成:<WORK>/golden_case.ass\n"
+ },
+ "bcc": {
+  "exit": 0,
+  "stdout": "完成:<WORK>/golden_case.bcc\n"
+ }
+}

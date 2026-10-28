@@ -17,7 +17,7 @@ import json
 import threading
 from pathlib import Path
 
-from . import ass, handoff, utils
+from . import ass, handoff, pipeline, utils
 from .mask import frame_jpeg, video_duration
 from . import settings
 
@@ -597,11 +597,10 @@ def _save_rows(
     return len(segs)
 
 
-def _tr_worker(editor, argv: list[str]) -> None:
-    """后台翻译线程:跑 cli._translate,输出经共享 LineCapture 收集进 tr_log。"""
+def _tr_worker(editor, req: pipeline.TranslateRequest) -> None:
+    """后台翻译线程:跑 pipeline.translate,输出经共享 LineCapture 收集进 tr_log。"""
     import contextlib
 
-    from . import cli as _cli
     from . import progress
 
     def _on_line(line: str) -> None:
@@ -620,7 +619,7 @@ def _tr_worker(editor, argv: list[str]) -> None:
             contextlib.redirect_stdout(progress.LineCapture(_on_line)),
             contextlib.redirect_stderr(progress.LineCapture(_on_line)),
         ):
-            _cli._translate(_cli.parse_args(argv))
+            pipeline.translate(req)
         editor.tr_log.append("✅ 已完成")
     except SystemExit as e:
         editor.tr_log.append(f"❌ {e}")
@@ -798,13 +797,13 @@ class _Editor:
                         utils.http_json(self, {"ok": False, "err": "已有翻译任务在进行"})
                     else:
                         b = json.loads(body) if body else {}
-                        argv = ["translate", str(editor.work)]
-                        if b.get("long"):
-                            argv.append("--long")
-                        if b.get("force"):
-                            argv.append("--force")
+                        req = pipeline.TranslateRequest(
+                            work=editor.work,
+                            long=bool(b.get("long")),
+                            force=bool(b.get("force")),
+                        )
                         threading.Thread(
-                            target=_tr_worker, args=(editor, argv), daemon=True
+                            target=_tr_worker, args=(editor, req), daemon=True
                         ).start()
                         utils.http_json(self, {"ok": True})
                 elif self.path == "/conv":
@@ -886,11 +885,7 @@ class _Editor:
         return _read_rows(self.work)
 
     def run_render(self, bcc: bool = False) -> Path:
-        from . import cli
-
-        argv = ["render", str(self.work)] + (["--bcc"] if bcc else [])
-        args = cli.parse_args(argv)
-        return cli._render(args)
+        return pipeline.render(pipeline.RenderRequest(work=self.work, bcc=bcc))
 
     def save_style(self, style: dict | None) -> dict:
         """保存页面传来的字幕样式;style 为空时只读当前生效样式。"""
@@ -921,7 +916,7 @@ class _Editor:
             print(f"先应用打码:{masks} -> {out}")
             apply_masks(video, masks, out)
             video = out
-        return cli._burn(video, ass)
+        return pipeline.burn(video, ass)
 
 
 def _render_page(p: _Editor) -> str:

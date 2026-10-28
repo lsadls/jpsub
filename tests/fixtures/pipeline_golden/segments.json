@@ -1,0 +1,9 @@
+{
+ "segments": [
+  {"start": 0.0, "end": 1.5, "text": "こんにちは、拓也です。"},
+  {"start": 1.5, "end": 3.0, "text": "今日はいい天気ですね。", "tr": "今天天气真好。"},
+  {"start": 3.0, "end": 5.0, "text": "これはとても長い台詞で、自動折り返しの挙動を確かめるためのものです。"}
+ ],
+ "comment": "pipeline golden fixture",
+ "long": false
+}
