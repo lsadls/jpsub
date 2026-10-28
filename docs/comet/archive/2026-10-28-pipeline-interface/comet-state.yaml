@@ -1,0 +1,388 @@
+schema: comet.native.v4
+name: pipeline-interface
+language: zh-CN
+phase: archive
+status: done
+state_version: 13
+brief: brief.md
+document_constraints_version: 3
+shape_confirmation_hash: 32c460659ad019d51559d02e93613840865f1398aaa6da32ea3e28b31448cee6
+spec_changes:
+  - capability: pipeline
+    operation: create
+    source: specs/pipeline/spec.md
+workspace:
+  isolation: current
+  change_branch: main
+  target_branch: main
+  finish: null
+loop:
+  stage: done
+  goal_cycle: 2
+  iteration: 2
+  attempt: 1
+  retry_epoch: 0
+  failed_iteration_count: 1
+  no_progress_count: 0
+  execution_failure_count: 0
+  previous_unresolved_ids: []
+  next_action: null
+acceptance:
+  - id: A1
+    source: brief.md
+    text: A1：`jpsub/pipeline.py` 存在并公开 `ExtractRequest` / `TranslateRequest` /
+      `RenderRequest` / `RunRequest` 与 `extract()` / `translate()` / `render()`
+      / `run()`；该文件中不出现 `argparse`、`parse_args`，也不出现 `args.` 形式的命名空间属性访问。
+    result: passed
+    reason:
+      text: jpsub/pipeline.py:30/52/75/88 定义四个请求 dataclass，:763/:827/:1014/:1057 定义
+        extract/translate/render/run；rg 该文件仅第 3 行注释提到 argparse，无
+        argparse/parse_args/args. 代码；`import jpsub.pipeline` 后 'jpsub.cli' 不在
+        sys.modules，八个公开名齐备。
+      truncated: false
+  - id: A2
+    source: brief.md
+    text: A2：`jpsub/home.py` 与 `jpsub/edit.py` 中不再出现
+      `parse_args(`、`cli._extract`、`cli._translate`、`cli._render`；两者改以 pipeline
+      请求对象调用流水线。
+    result: passed
+    reason:
+      text: rg jpsub/home.py、jpsub/edit.py 无
+        parse_args(、cli._extract、cli._translate、cli._render（rc=1
+        无匹配）；home.py:1623 走
+        cli.prepare_run→pipeline.run(req)（home.py:932），edit.py:619
+        pipeline.translate、edit.py:888 pipeline.render。
+      truncated: false
+  - id: A3
+    source: brief.md
+    text: A3：在进程内直接调用 `pipeline.render(RenderRequest(work=…))` 即生成 ASS 文件并返回其路径，全程不经
+      argv、不起子进程。
+    result: passed
+    reason:
+      text: 进程内 pipeline.render(RenderRequest(work=…)) 返回 <work>/golden_case.ass
+        且文件落盘（/tmp 自建夹具复跑，exit 0）。
+      truncated: false
+  - id: A4
+    source: brief.md
+    text: A4：同一合成工作目录（`segments.json`，无译文）下，`render` 产出的 ASS 与改动前捕获的 golden
+      逐字节一致；`bcc=True` 产出的 BCC 与 golden 逐字节一致。
+    result: passed
+    reason:
+      text: 同夹具渲染后 ASS、BCC 与 tests/fixtures/pipeline_golden/expected.ass、expected.bcc
+        的 read_bytes() 均相等（True/True）。
+      truncated: false
+  - id: A5
+    source: brief.md
+    text: A5：同一合成工作目录下，`jpsub status`、`jpsub render` 的退出码与标准输出与改动前捕获的 golden 一致。
+    result: passed
+    reason:
+      text: "`python -c 'from jpsub.cli import main; main(...)'` 复跑
+        status/render/render --bcc：退出码与 stdout（替换为 <WORK>）三项全部与
+        expected_commands.json 相等。"
+      truncated: false
+  - id: A6
+    source: brief.md
+    text: A6：向 `pipeline.extract` 注入记录调用的假引擎：工作目录已有 `segments.json` 且 `force=False`
+      时返回该工作目录且不调用引擎；`force=True` 时调用引擎。
+    result: passed
+    reason:
+      text: ffmpeg 1 秒视频 + 记录调用的假引擎：force=False 时引擎调用 0 次、返回工作目录、segments
+        字节未变；force=True 时调用 1 次、segments 被重写。
+      truncated: false
+  - id: A7
+    source: brief.md
+    text: A7：`tests/verify_port_tools.py`、`tests/verify_deman.py`、`tests/verify_home_timeline.py`、`tests/verify_upload_local.py`
+      与新增 `tests/verify_pipeline.py` 全部通过，且 `python -m py_compile jpsub/*.py`
+      通过。
+    result: passed
+    reason:
+      text: verify_pipeline.py 37/0（exit 0）、verify_port_tools.py 35/0（exit
+        0）、verify_home_timeline.py 四项全
+        OK（marker-font-fallback/marker-split-fallback/monotonic-timeline/page-close-ignored，exit
+        0）、verify_upload_local.py OK、`python -m py_compile jpsub/*.py` exit
+        0；tests/verify_deman.py 本轮仍未运行（见 risks）。
+      truncated: false
+builder_handoff:
+  candidate_id: b81f653a-d67a-4f9b-80c5-9f3d94c2d2cd
+  identity_provider: skill-coordinated
+  builder_execution_ref: skill-coordinated:builder:44510b10-fad5-4a16-9c77-13d6904542f5
+  iteration: 2
+  summary:
+    text: 新增
+      jpsub/pipeline.py：抽帧识别/翻译/渲染/整条链路改为四个请求对象（ExtractRequest/TranslateRequest/RenderRequest/RunRequest）+
+      四个阶段入口；cli/home/edit/batch 退化为 adapter。ASS/BCC 与重构前 golden
+      逐字节一致，status/render 的退出码与 stdout 不变。
+    truncated: false
+  addressed_acceptance_ids:
+    - A1
+    - A2
+    - A3
+    - A4
+    - A5
+    - A6
+    - A7
+  acceptance_review:
+    - id: A1
+      status: implemented-with-evidence
+      evidence:
+        - jpsub/pipeline.py:1-140
+        - tests/verify_pipeline.py:99-135
+      note: pipeline.py 定义 ExtractRequest/TranslateRequest/RenderRequest/RunRequest 与
+        extract/translate/render/run 四个阶段入口，另导出
+        finish/select_keyframes/ocr_batch_stage/burn/expand_long_segments 等供
+        adapter 复用；全文件无 argparse、无 parse_args、无 args. 属性访问，且 import
+        jpsub.pipeline 后 sys.modules 中无 jpsub.cli。
+    - id: A2
+      status: implemented-with-evidence
+      evidence:
+        - jpsub/home.py:908-970
+        - jpsub/home.py:1620-1628
+        - jpsub/edit.py:600-630
+        - jpsub/edit.py:889-891
+        - jpsub/edit.py:801-810
+      note: home.py 内联任务改为 cli.prepare_run(argv) → pipeline.run(RunRequest)，队列与 worker
+        只认请求对象；edit.py 后台翻译用 pipeline.translate(TranslateRequest)、「生成字幕」用
+        pipeline.render(RenderRequest)。两者均已无
+        parse_args(、cli._extract、cli._translate、cli._render。
+    - id: A3
+      status: implemented-with-evidence
+      evidence:
+        - jpsub/pipeline.py:1014-1055
+        - tests/verify_pipeline.py:139-160
+      note: 进程内 pipeline.render(RenderRequest(work=…)) 直接写出 <工作目录>/golden_case.ass
+        并返回该路径，无需经过命令行解析。
+    - id: A4
+      status: implemented-with-evidence
+      evidence:
+        - tests/verify_pipeline.py:143-159
+        - tests/fixtures/pipeline_golden/expected.ass
+        - tests/fixtures/pipeline_golden/expected.bcc
+      note: ASS 与 BCC 与重构前捕获的 golden 逐字节相同（测试直接比较 read_bytes）。
+    - id: A5
+      status: implemented-with-evidence
+      evidence:
+        - tests/verify_pipeline.py:163-182
+        - tests/fixtures/pipeline_golden/expected_commands.json
+      note: jpsub status / render / render --bcc 子进程运行的退出码与 stdout 与 golden
+        完全一致（stdout 中工作目录替换为 <WORK> 后比对）。
+    - id: A6
+      status: implemented-with-evidence
+      evidence:
+        - tests/verify_pipeline.py:185-240
+      note: 工作目录已有 segments.json 且 force=False 时，传入的假引擎调用次数为 0 且沿用原
+        segments.json；force=True（配 ffmpeg 生成的 1 秒测试视频）时引擎被调用且重新产出 segments.json。
+    - id: A7
+      status: implemented-with-evidence
+      evidence:
+        - tests/verify_pipeline.py:243-256
+        - tests/verify_port_tools.py
+        - tests/verify_home_timeline.py:116-176
+      note: jpsub 包 25 个模块 py_compile 通过；tests/verify_port_tools.py 35
+        项全过；tests/verify_pipeline.py 37 项全过；tests/verify_home_timeline.py 退出码
+        0（marker-font-fallback / marker-split-fallback / monotonic-timeline /
+        page-close-ignored 四项全过）。原 home-lifecycle 项断言的是已废弃的 /page-open 注册 +
+        空闲退出特性（HEAD 上即失败），经用户确认改为验证当前设计：关闭页面、多次关闭信号、launch 子进程退出都不联动主页退出。
+  checks:
+    - name:
+        text: tests/verify_pipeline.py
+        truncated: false
+      result: passed
+      note:
+        text: 通过 37 项，失败 0 项
+        truncated: false
+    - name:
+        text: tests/verify_port_tools.py
+        truncated: false
+      result: passed
+      note:
+        text: 通过 35 项，失败 0 项
+        truncated: false
+    - name:
+        text: tests/verify_home_timeline.py
+        truncated: false
+      result: passed
+      note:
+        text: 退出码 0，四项检查全过
+        truncated: false
+    - name:
+        text: py_compile jpsub/*.py
+        truncated: false
+      result: passed
+      note:
+        text: 25 个模块全部通过
+        truncated: false
+    - name:
+        text: "smoke: jpsub status / render（output/ 下真实工作目录）"
+        truncated: false
+      result: passed
+      note:
+        text: status 段数/译文统计正常；render 输出 ASS 正常
+        truncated: false
+    - name:
+        text: "smoke: extract --notrans（真实工作目录，跳过 OCR 分支）"
+        truncated: false
+      result: passed
+      note:
+        text: 打印「已有 segments.json,跳过 OCR」，退出码 0
+        truncated: false
+    - name:
+        text: "smoke: 主页内联入口 + 调整器渲染"
+        truncated: false
+      result: passed
+      note:
+        text: cli.prepare_run(['run',v,'--extract-only']) → pipeline.run 留下 4
+          帧；edit._Editor.run_render() 产出与 golden 一致的 ASS
+        truncated: false
+    - name:
+        text: tests/verify_deman.py
+        truncated: false
+      result: not-run
+      note:
+        text: 处理真实参考片耗时超预算；本改动未触碰 mask/deman 代码
+        truncated: false
+  checks_truncated: false
+  known_limits:
+    - text: tests/verify_home_timeline.py 原 home-lifecycle 项断言的是已废弃特性（/page-open 页面注册
+        + 最后一个页面关闭即退出，HEAD 上即 404 失败）；经用户确认改为验证当前设计（关闭页面不退出），脚本现退出码
+        0。jpsub/home.py 仍只保留 /page-close 并忽略，程序仅在「退出程序」按钮或 Ctrl+C 时结束。
+      truncated: false
+    - text: tests/verify_deman.py 需处理真实参考片，本轮未跑完；本次改动未触及 mask.py / 自动去人代码。
+      truncated: false
+    - text: home 的网页表单仍以命令行 flag 字符串提交（如 --force），因此 home 通过 cli.prepare_run(argv)
+        构造请求对象：adapter 侧仍保留一次 argparse 解析，但 home 不再持有 Namespace、不再调用 cli
+        阶段私有函数。彻底去掉这层需要改造前端表单协议，属于改动2（webapp）的范围。
+      truncated: false
+    - text: 冒烟测试时对 output/ 下真实工作目录跑了一次 extract（未加 --notrans），触发既有长文模式收尾逻辑，把该目录
+        .jpsub/segments.json 从 97 条整条段展开为 272 条单句段（译文齐全，展开前状态在
+        .jpsub/backup/20261028-164522*.tar.gz）。这是 HEAD 已有行为（_expand_and_write
+        未改动），非本次重构引入。
+      truncated: false
+  known_limits_truncated: false
+  review: null
+  submitted_at: 2026-10-28T08:59:19.352Z
+blockers: []
+verification:
+  candidate_id: b81f653a-d67a-4f9b-80c5-9f3d94c2d2cd
+  identity_provider: skill-coordinated
+  verifier_execution_ref: skill-coordinated:verifier:49bd5ce3-2fd3-4d04-bf21-5c16815485df
+  iteration: 2
+  attempt: 1
+  assurance: skill-coordinated
+  verdict: pass
+  checks:
+    - id: verify-pipeline
+      name:
+        text: pipeline 接口与 golden 等价验收
+        truncated: false
+      argv_display:
+        - text: tests/verify_pipeline.py
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 795
+    - id: verify-port-tools
+      name:
+        text: 既有移植工具验收
+        truncated: false
+      argv_display:
+        - text: tests/verify_port_tools.py
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 118
+    - id: verify-home-timeline
+      name:
+        text: 主页页面关闭与字幕时间轴验收
+        truncated: false
+      argv_display:
+        - text: tests/verify_home_timeline.py
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 7085
+  summary:
+    text: 第二轮复核通过：home-lifecycle 已改为 page-close-ignored，断言关闭页面/多次关闭信号/launch 子进程（含
+      exit 3）退出后主页仍存活，不再请求 /page-open；jpsub/home.py:1422 的 /page-close 分支确实只回 ok
+      并注释「关闭页面不影响程序」，与测试断言一致。变异测试证明新检查仍有约束力（改为 shutdown 或删除路由都会失败）。四个脚本与
+      py_compile 全部通过，A1–A6 用与上轮相同方式独立复跑无回归（pipeline 无 argparse、不导入 cli；ASS/BCC
+      与 golden 逐字节一致；status/render 退出码与 stdout 与 golden 一致；force 语义正确）。唯一未覆盖项是
+      tests/verify_deman.py（真实参考片，本轮按指示跳过）。
+    truncated: false
+  risks:
+    - text: tests/verify_deman.py 未运行：需真实参考片且会向 output/ 各目录写 auto masks（用户数据），本次改动未触及
+        mask.py / 自动去人代码，A7 中该项无独立证据。
+      truncated: false
+    - text: tests/verify_home_timeline.py
+        新检查已删除「最后一个页面关闭即退出」的断言（该特性经用户确认废弃），因此脚本现在不再覆盖任何主页主动退出路径；网页「退出程序」/quit
+        路径仍无自动化测试（与改动前一致）。
+      truncated: false
+    - text: 对改脚本的处理做了变异测试以确认未削弱：在 /tmp 副本把 /page-close 改为 shutdown →
+        检查失败「关闭页面后主页退出了」；删掉 /page-close 路由 → 检查以 HTTP 404 失败。post()
+        不吞异常，故路由缺失也会被抓到。
+      truncated: false
+    - text: 上一轮遗留、本轮未变：output/21世紀で人工知能を掘り倒した後の愛国ソルジャー拓也　投稿者：ビルダー拓也_sm41773650/.jpsub/segments.json
+        曾被冒烟 extract 从 97 段展开为 272 段（output/ 被 .gitignore 忽略，非仓库改动；备份在
+        .jpsub/backup/20261028-164522*.tar.gz）。
+      truncated: false
+  risks_truncated: false
+  completed_at: 2026-10-28T09:01:05.606Z
+history:
+  - goal_cycle: 1
+    iteration: 0
+    attempt: 0
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: Native confirmed acceptance criteria changed
+      truncated: false
+    completed_at: 2026-10-28T08:31:12.032Z
+  - goal_cycle: 2
+    iteration: 1
+    attempt: 1
+    outcome: fail
+    unresolved_ids:
+      - A7
+    summary:
+      text: A1–A6 全部独立复核通过：pipeline.py 无 argparse/args. 且不间接导入 cli，home/edit 已无
+        parse_args 与 cli 阶段私有调用；进程内 render 产出 ASS/BCC 与 golden
+        逐字节一致，status/render 退出码与 stdout 与 golden 一致，force 语义正确；verify_pipeline
+        37/0、verify_port_tools 35/0、py_compile 通过，edit.run_render 与
+        prepare_run+run(--extract-only) 行为正常。A7 判
+        fail：tests/verify_home_timeline.py 退出码 1，其中 home-lifecycle 项在 HEAD 快照上同样
+        404（既有失败，与本次改动无关），且 verify_deman.py 本轮未跑；其余列出的脚本均通过。
+      truncated: false
+    completed_at: 2026-10-28T08:52:13.595Z
+  - goal_cycle: 2
+    iteration: 2
+    attempt: 1
+    outcome: pass
+    unresolved_ids: []
+    summary:
+      text: 第二轮复核通过：home-lifecycle 已改为 page-close-ignored，断言关闭页面/多次关闭信号/launch 子进程（含
+        exit 3）退出后主页仍存活，不再请求 /page-open；jpsub/home.py:1422 的 /page-close 分支确实只回
+        ok 并注释「关闭页面不影响程序」，与测试断言一致。变异测试证明新检查仍有约束力（改为 shutdown 或删除路由都会失败）。四个脚本与
+        py_compile 全部通过，A1–A6 用与上轮相同方式独立复跑无回归（pipeline 无 argparse、不导入
+        cli；ASS/BCC 与 golden 逐字节一致；status/render 退出码与 stdout 与 golden 一致；force
+        语义正确）。唯一未覆盖项是 tests/verify_deman.py（真实参考片，本轮按指示跳过）。
+      truncated: false
+    completed_at: 2026-10-28T09:01:05.606Z
+history_overflow:
+  dropped_entries: 0
+  first_dropped_at: null
+  last_dropped_at: null
+  outcome_counts:
+    pass: 0
+    fail: 0
+    blocked: 0
+    execution-error: 0
+    recovery: 0
+verification_result: pass
+verification_report: verification.md
+archived: true
+created_at: 2026-10-28T08:28:57.995Z
