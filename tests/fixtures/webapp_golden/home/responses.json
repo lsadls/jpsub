@@ -1,0 +1,134 @@
+{
+ "endpoints": [
+  {
+   "method": "GET",
+   "path": "/",
+   "status": 200,
+   "ctype": "text/html; charset=utf-8",
+   "sha_len": [
+    35703,
+    "7480ae69dc761a4c61584badc8cd5b1aa3c43f5a0d6e099999cbec8518eb96b7"
+   ],
+   "body": null
+  },
+  {
+   "method": "GET",
+   "path": "/ping",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{}"
+  },
+  {
+   "method": "GET",
+   "path": "/list",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{\"items\": []}"
+  },
+  {
+   "method": "GET",
+   "path": "/jobs",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{\"n\": 0, \"jobs\": []}"
+  },
+  {
+   "method": "GET",
+   "path": "/presets",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{\"ok\": true, \"current\": \"官方B\", \"presets\": [{\"name\": \"中转A\", \"api_base\": \"http://a\", \"model\": \"ma\", \"has_key\": true}, {\"name\": \"官方B\", \"api_base\": \"http://b\", \"model\": \"mb\", \"has_key\": true}]}"
+  },
+  {
+   "method": "GET",
+   "path": "/usage",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{\"ok\": true, \"text\": \"调用 0 次  输入 0(命中 0 / 未命中 0)  输出 0  ≈¥0.0000\"}"
+  },
+  {
+   "method": "GET",
+   "path": "/crop-meta?name=nope",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{\"ok\": false, \"err\": \"该条目没有视频文件\"}"
+  },
+  {
+   "method": "GET",
+   "path": "/crop-frame?name=nope",
+   "status": 404,
+   "ctype": "text/html;charset=utf-8",
+   "body": "<!DOCTYPE HTML>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        <style type=\"text/css\">\n            :root {\n                color-scheme: light dark;\n            }\n        </style>\n        <title>Error response</title>\n    </head>\n    <body>\n        <h1>Error response</h1>\n        <p>Error code: 404</p>\n        <p>Message: Not Found.</p>\n        <p>Error code explanation: 404 - Nothing matches the given URI.</p>\n    </body>\n</html>\n"
+  },
+  {
+   "method": "GET",
+   "path": "/info?name=nope",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{\"ok\": false, \"err\": \"工作目录没有 info.txt\"}"
+  },
+  {
+   "method": "GET",
+   "path": "/tags?name=nope",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{\"ok\": true, \"tags\": []}"
+  },
+  {
+   "method": "GET",
+   "path": "/upload-meta?name=nope",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{\"ok\": false, \"err\": \"工作目录不存在,先跑完流水线\"}"
+  },
+  {
+   "method": "GET",
+   "path": "/glossary-candidates?name=nope",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{\"ok\": false, \"err\": \"找不到 segments.json\"}"
+  },
+  {
+   "method": "GET",
+   "path": "/glossary?scope=global&name=",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{\"ok\": true, \"path\": \"/home/mikan/.jpsub/glossary.txt\", \"text\": \"\", \"count\": 0}"
+  },
+  {
+   "method": "GET",
+   "path": "/upload-video?name=a.txt",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{\"ok\": false, \"err\": \"不是视频文件:a.txt\"}"
+  },
+  {
+   "method": "POST",
+   "path": "/page-close",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{\"ok\": true}"
+  },
+  {
+   "method": "POST",
+   "path": "/kill",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{\"ok\": false, \"err\": \"请先在 ④ 选中一个任务\"}"
+  },
+  {
+   "method": "POST",
+   "path": "/del",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{\"ok\": false, \"err\": \"工作目录不存在\"}"
+  },
+  {
+   "method": "GET",
+   "path": "/no-such-endpoint",
+   "status": 404,
+   "ctype": "text/html;charset=utf-8",
+   "body": "<!DOCTYPE HTML>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        <style type=\"text/css\">\n            :root {\n                color-scheme: light dark;\n            }\n        </style>\n        <title>Error response</title>\n    </head>\n    <body>\n        <h1>Error response</h1>\n        <p>Error code: 404</p>\n        <p>Message: Not Found.</p>\n        <p>Error code explanation: 404 - Nothing matches the given URI.</p>\n    </body>\n</html>\n"
+  }
+ ]
+}

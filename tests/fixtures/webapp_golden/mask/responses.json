@@ -1,0 +1,54 @@
+{
+ "endpoints": [
+  {
+   "method": "GET",
+   "path": "/",
+   "status": 200,
+   "ctype": "text/html; charset=utf-8",
+   "sha_len": [
+    21562,
+    "fbef319a51f3c55bc6f2d95a7e6b02de248e28ca0bce98ebcba4e5654a9006a1"
+   ],
+   "body": null
+  },
+  {
+   "method": "GET",
+   "path": "/exists",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{\"exists\": false}"
+  },
+  {
+   "method": "GET",
+   "path": "/backups",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{\"ok\": true, \"names\": []}"
+  },
+  {
+   "method": "GET",
+   "path": "/apply-status",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{\"msg\": \"空闲\"}"
+  },
+  {
+   "method": "GET",
+   "path": "/video",
+   "status": 200,
+   "ctype": "video/mp4",
+   "sha_len": [
+    1943,
+    "874ca17b59f226719a555ea2fe68c94cd0080389a5c70a1f583ff523459314fd"
+   ],
+   "body": null
+  },
+  {
+   "method": "GET",
+   "path": "/no-such-endpoint",
+   "status": 404,
+   "ctype": "text/html;charset=utf-8",
+   "body": "<!DOCTYPE HTML>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        <style type=\"text/css\">\n            :root {\n                color-scheme: light dark;\n            }\n        </style>\n        <title>Error response</title>\n    </head>\n    <body>\n        <h1>Error response</h1>\n        <p>Error code: 404</p>\n        <p>Message: Not Found.</p>\n        <p>Error code explanation: 404 - Nothing matches the given URI.</p>\n    </body>\n</html>\n"
+  }
+ ]
+}

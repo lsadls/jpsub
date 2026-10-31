@@ -19,7 +19,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import cli, handoff, pipeline, progress, utils
+from . import cli, handoff, pipeline, progress, utils, webapp
 
 VID_EXTS = utils.VID_EXTS
 
@@ -821,7 +821,7 @@ def _scan_output(root: Path) -> list[dict]:
     return items
 
 
-def _scan_output_cached(home: "_Home") -> list[dict]:
+def _scan_output_cached(home: _Home) -> list[dict]:
     """带缓存的扫描:用轻量 mtime 签名判断目录树是否变化,未变直接复用上次结果,
     避免每 3 秒轮询都重读全部工作目录的 segments/cache 导致 /list 卡顿。"""
     root = home.root
@@ -832,7 +832,7 @@ def _scan_output_cached(home: "_Home") -> list[dict]:
                 continue
             try:
                 sig.append((p.name, p.stat().st_mtime))
-            except OSError:  # noqa: BLE001
+            except OSError:
                 continue
             if p.is_dir():
                 for f in (
@@ -847,7 +847,7 @@ def _scan_output_cached(home: "_Home") -> list[dict]:
                     if fp.exists():
                         try:
                             sig.append((f, fp.stat().st_mtime))
-                        except OSError:  # noqa: BLE001
+                        except OSError:
                             pass
     sig = tuple(sig)
     if home._scan_cache is not None and home._scan_sig == sig:
@@ -862,12 +862,680 @@ def _named_video(root: Path, name: str) -> Path | None:
     return utils.named_video(root, name)
 
 
+def _on_error(req: webapp.Request, exc: Exception) -> None:
+    """路由处理抛异常时的兜底:POST 回 JSON 错误(与改动前一致),GET 交给 stdlib。"""
+    if req.http.command == "POST":
+        req.send_json({"ok": False, "err": str(exc)})
+        return
+    raise exc
+
+
+def _post_ctx(req: webapp.Request):
+    """POST 公共前置:JSON 体、jpsub 子命令前缀、自定义参数解析。"""
+    import shlex
+
+    body = req.json() if req.body else {}
+    req.app._log(f"操作 {req.raw}:{body if body else ''}")
+    exe = [sys.executable, "-m", "jpsub.cli"]
+
+    def extra() -> list[str]:
+        """自定义参数框:shlex 解析(支持引号),解析失败忽略。"""
+        try:
+            return shlex.split(str(body.get("extra", "")).strip())
+        except ValueError:
+            return []
+
+    return body, exe, extra
+
+
+def _routes(home: _Home) -> list[webapp.Route]:
+    """主页端点表:顺序与改动前的 if/elif 链一致。"""
+    return [
+        webapp.Route("GET", "/", _h_index),
+        webapp.Route("GET", "/ping", _h_ping, prefix=True),
+        webapp.Route("GET", "/list", _h_list),
+        webapp.Route("GET", "/upload-video", _h_upload_video, prefix=True),
+        webapp.Route("GET", "/crop-meta?", _h_crop_meta, prefix=True),
+        webapp.Route("GET", "/crop-frame?", _h_crop_frame, prefix=True),
+        webapp.Route("GET", "/info?", _h_info, prefix=True),
+        webapp.Route("GET", "/tags?", _h_tags, prefix=True),
+        webapp.Route("GET", "/upload-meta?", _h_upload_meta, prefix=True),
+        webapp.Route("GET", "/presets", _h_presets),
+        webapp.Route("GET", "/usage", _h_usage),
+        webapp.Route("GET", "/glossary-candidates", _h_glossary_candidates, prefix=True),
+        webapp.Route("GET", "/glossary", _h_glossary, prefix=True),
+        webapp.Route("GET", "/jobs", _h_jobs),
+        webapp.Route("POST", "/open", _h_open),
+        webapp.Route("POST", "/del", _h_del),
+        webapp.Route("POST", "/delvid", _h_delvid),
+        webapp.Route("POST", "/kill", _h_kill),
+        webapp.Route("POST", "/crop-save", _h_crop_save),
+        webapp.Route("POST", "/upload-prefix", _h_upload_prefix),
+        webapp.Route("POST", "/upload", _h_upload),
+        webapp.Route("POST", "/page-close", _h_page_close, prefix=True),
+        webapp.Route("POST", "/quit", _h_quit),
+        webapp.Route("POST", "/script", _h_script),
+        webapp.Route("POST", "/subtool", _h_subtool),
+        webapp.Route("POST", "/presets", _h_presets_post),
+        webapp.Route("POST", "/glossary", _h_glossary_post),
+        webapp.Route("POST", "/runcmd", _h_runcmd),
+        webapp.Route("POST", "/cmd", _h_cmd),
+    ]
+
+
+def _h_index(req: webapp.Request) -> None:
+    req.page(_PAGE)
+
+
+def _h_ping(req: webapp.Request) -> None:
+    req.send_json({})
+
+
+def _h_list(req: webapp.Request) -> None:
+    req.send_json({"items": _scan_output_cached(req.app)})
+
+
+def _h_upload_video(req: webapp.Request) -> None:
+    # 原生文件对话框选中的视频上传到临时目录(同打码选图片机制)
+    import tempfile
+
+    name = Path(req.q("name", "video.mp4").replace("\\", "/")).name
+    if Path(name).suffix.lower() not in VID_EXTS:
+        req.send_json({"ok": False, "err": f"不是视频文件:{name}"})
+        return
+    d = Path(tempfile.gettempdir()) / "jpsub_home_vid"
+    d.mkdir(exist_ok=True)
+    dst = d / name
+    try:
+        n = int(req.header("Content-Length", 0))
+        with open(dst, "wb") as fp:  # 分块写盘,不占内存
+            rem = n
+            while rem > 0:
+                chunk = req.http.rfile.read(min(1 << 20, rem))
+                if not chunk:
+                    break
+                fp.write(chunk)
+                rem -= len(chunk)
+        req.send_json({"ok": True, "path": str(dst)})
+    except Exception as e:  # noqa: BLE001
+        req.send_json({"ok": False, "err": str(e)})
+
+
+def _h_crop_meta(req: webapp.Request) -> None:
+    # 字幕区选择器元数据:视频尺寸/时长 + 已保存的 crop 参数
+
+    name = req.q("name")
+    work = _work_of_name(req.app.root, name)
+    video = _named_video(req.app.root, name)
+    if not name or video is None:
+        req.send_json({"ok": False, "err": "该条目没有视频文件"})
+        return
+    from .mask import video_duration, video_size
+
+    try:
+        vw, vh = video_size(video)
+        dur = video_duration(video)
+    except Exception as e:  # noqa: BLE001
+        req.send_json({"ok": False, "err": f"读取视频信息失败:{e}"})
+        return
+    req.send_json({
+            "ok": True,
+            "vw": vw,
+            "vh": vh,
+            "dur": dur,
+            "crop": cli._read_crop(work) if work.is_dir() else None,
+        }
+    )
+
+
+def _h_crop_frame(req: webapp.Request) -> None:
+    # 字幕区选择器取帧:ffmpeg 抽指定时刻整帧 JPEG
+
+    name = req.q("name")
+    video = _named_video(req.app.root, name)
+    if video is None:
+        req.error(404)
+        return
+    from .mask import frame_jpeg
+
+    try:
+        data = frame_jpeg(video, float(req.q("t", "0")))
+    except Exception:  # noqa: BLE001
+        req.error(500)
+        return
+    req.http.send_response(200)
+    req.http.send_header("Content-Type", "image/jpeg")
+    req.http.send_header("Content-Length", str(len(data)))
+    req.http.end_headers()
+    req.http.wfile.write(data)
+
+
+def _h_info(req: webapp.Request) -> None:
+    # 复制info:读工作目录 info.txt 返回给前端复制到剪贴板(不含标签行)
+
+    name = req.q("name")
+    fp = _work_of_name(req.app.root, name) / "info.txt"
+    if not name or not fp.is_file():
+        req.send_json({"ok": False, "err": "工作目录没有 info.txt"})
+        return
+    text = "\n".join(
+        ln
+        for ln in fp.read_text(encoding="utf-8").splitlines()
+        if not ln.startswith("标签:")
+    )
+    req.send_json({"ok": True, "text": text})
+
+
+def _h_tags(req: webapp.Request) -> None:
+    # 复制tag:解析 info.txt 的「标签:」行,返回 tag 列表
+
+    name = req.q("name")
+    fp = _work_of_name(req.app.root, name) / "info.txt"
+    tags: list[str] = []
+    if name and fp.is_file():
+        for ln in fp.read_text(encoding="utf-8").splitlines():
+            if ln.startswith("标签:"):
+                tags = [
+                    t.strip()
+                    for t in ln.partition("标签:")[2].split(",")
+                    if t.strip()
+                ]
+    req.send_json({"ok": True, "tags": tags})
+
+
+def _h_upload_meta(req: webapp.Request) -> None:
+    # 投稿确认表单预填:组装稿件元信息(标题走一次 AI 翻译)
+
+    name = req.q("name")
+    work = _work_of_name(req.app.root, name)
+    if not name or not work.is_dir():
+        req.send_json({"ok": False, "err": "工作目录不存在,先跑完流水线"}
+        )
+        return
+    if (work / "upload.json").is_file():
+        req.send_json({"ok": False, "err": "该条目已投稿过(upload.json 存在)"}
+        )
+        return
+    from .upload import build_meta, load_prefix
+
+    try:
+        meta = build_meta(work)
+    except Exception as e:  # noqa: BLE001
+        req.send_json({"ok": False, "err": str(e)})
+        return
+    req.send_json({"ok": True, "prefix": load_prefix(), **meta})
+
+
+def _h_presets(req: webapp.Request) -> None:
+    # API 配置预设(~/.jpsub/api-presets.json):网页里选择/保存供应商
+    from . import aiassist as _a
+
+    d = _a.load_presets()
+    items = [
+        {
+            "name": n,
+            "api_base": c.get("api_base", ""),
+            "model": c.get("model", ""),
+            "has_key": bool(c.get("api_key")),
+        }
+        for n, c in d["presets"].items()
+    ]
+    req.send_json({"ok": True, "current": d.get("current", ""), "presets": items}
+    )
+
+
+def _h_usage(req: webapp.Request) -> None:
+    # 翻译用量统计(持久化在 ~/.jpsub/usage.json)
+    from . import aiassist
+
+    req.send_json({"ok": True, "text": aiassist.usage_summary()},
+    )
+
+
+def _h_glossary_candidates(req: webapp.Request) -> None:
+    # 从选中工作目录的原文自动识别候选角色名
+
+    name = req.q("name")
+    seg_file = handoff.seg_path(_work_of_name(req.app.root, name))
+    if not seg_file.is_file():
+        req.send_json({"ok": False, "err": f"找不到 {seg_file.name}"})
+        return
+    from . import aiassist as _a
+
+    segs = handoff.read_segments(seg_file)
+    cands = _a.auto_name_candidates([x.text for x in segs if x.text])
+    req.send_json({"ok": True, "candidates": cands})
+
+
+def _h_glossary(req: webapp.Request) -> None:
+    # 读取术语表(原文<Tab>译文 文本)
+
+    fp, err = _glossary_path(
+        req.app.root, req.q("scope", "global"), req.q("name")
+    )
+    if err:
+        req.send_json({"ok": False, "err": err})
+        return
+    text = fp.read_text(encoding="utf-8") if fp.is_file() else ""
+    req.send_json({
+            "ok": True,
+            "path": str(fp),
+            "text": text,
+            "count": _glossary_count(text),
+        },
+    )
+
+
+def _h_jobs(req: webapp.Request) -> None:
+    for j in req.app.jobs:
+        if (
+            j["proc"] is not None
+            and j["st"] == "run"
+            and j["proc"].poll() is not None
+        ):
+            j["st"] = "done" if j["proc"].returncode == 0 else "fail"
+            req.app._log(
+                f"子进程结束:{j.get('label') or j.get('desc')}"
+                f" -> {j['st']}(退出码 {j['proc'].returncode})"
+            )
+    req.send_json({
+            "n": len(req.app.jobs),
+            "jobs": [
+                {
+                    "idx": i,
+                    "st": j["st"],
+                    "label": j["label"],
+                    "line": j["line"],
+                    "lines": j.get("lines", [])
+                    if j.get("show")
+                    else [],
+                }
+                for i, j in enumerate(req.app.jobs)
+            ],
+        }
+    )
+
+
+def _h_open(req: webapp.Request) -> None:
+    # 用系统文件管理器打开 output 目录(Windows/Linux/mac 兼容)
+    import subprocess as sp
+
+    if sys.platform == "win32":
+        sp.Popen(["explorer", str(req.app.root)])
+    elif sys.platform == "darwin":
+        sp.Popen(["open", str(req.app.root)])
+    else:
+        sp.Popen(["xdg-open", str(req.app.root)])
+    req.send_json({"ok": True})
+
+
+def _h_del(req: webapp.Request) -> None:
+    body, _exe, _extra = _post_ctx(req)
+    name = str(body.get("name", "")).strip()
+    work = _work_of_name(req.app.root, name)
+    if not name or not work.is_dir():
+        req.send_json({"ok": False, "err": "工作目录不存在"})
+        return
+    import shutil
+
+    shutil.rmtree(work)
+    # 连带清理:根目录散落的同名视频文件,什么都不留
+    for ext in VID_EXTS:
+        v = req.app.root / (name + ext)
+        if v.is_file():
+            v.unlink()
+    req.send_json({"ok": True})
+
+
+def _h_delvid(req: webapp.Request) -> None:
+    body, _exe, _extra = _post_ctx(req)
+    n = int(req.header("Content-Length", 0))
+    # 删除选定工作目录里的视频文件,保留字幕等其余文件
+    name = str(body.get("name", "")).strip()
+    work = _work_of_name(req.app.root, name)
+    n = 0
+    for ext in VID_EXTS:
+        v = work / (name + ext)
+        if v.is_file():
+            v.unlink()
+            n += 1
+    if n == 0:
+        req.send_json({"ok": False, "err": "没找到视频文件"})
+        return
+    req.send_json({"ok": True, "n": n})
+
+
+def _h_kill(req: webapp.Request) -> None:
+    body, _exe, _extra = _post_ctx(req)
+    idx = int(body.get("idx", -1))
+    if not 0 <= idx < len(req.app.jobs):
+        req.send_json({"ok": False, "err": "请先在 ④ 选中一个任务"})
+        return
+    j = req.app.jobs[idx]
+    if j["proc"] is None:  # 内联任务:排队/运行中打取消标记
+        j["cancel"] = True
+        req.send_json({"ok": True, "note": "将在下一个 OCR 阶段终止"})
+        return
+    if j["proc"].poll() is not None:
+        req.send_json({"ok": False, "err": "该任务已结束"})
+        return
+    _kill_tree(j["proc"])  # 连 yt-dlp 等子孙进程一起终止
+    req.send_json({"ok": True})
+
+
+def _h_crop_save(req: webapp.Request) -> None:
+    body, _exe, _extra = _post_ctx(req)
+    # 保存/清除选中条目的字幕区参数(工作目录 crop.json)
+    name = str(body.get("name", "")).strip()
+    work = _work_of_name(req.app.root, name)
+    if not name or not work.is_dir():
+        req.send_json({"ok": False, "err": "工作目录不存在,请先抽取"})
+        return
+    crop = body.get("crop")
+    cf = handoff.crop_path(work)
+    if crop:
+        cf.parent.mkdir(parents=True, exist_ok=True)
+        cf.write_text(
+            json.dumps({"crop": str(crop)}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    elif cf.exists():
+        cf.unlink()
+    req.send_json({"ok": True})
+
+
+def _h_upload_prefix(req: webapp.Request) -> None:
+    body, _exe, _extra = _post_ctx(req)
+    # 保存标题前缀(settings.UPLOAD_PREFIX 运行时配置)
+    from .upload import save_prefix
+
+    save_prefix(str(body.get("prefix", "")))
+    req.send_json({"ok": True})
+
+
+def _h_upload(req: webapp.Request) -> None:
+    body, exe, _extra = _post_ctx(req)
+    # 投稿:表单确认后的标题/简介/标签转成 upload 子命令后台执行
+    name = str(body.get("name", "")).strip()
+    work = _work_of_name(req.app.root, name)
+    if not name or not work.is_dir():
+        req.send_json({"ok": False, "err": "工作目录不存在"})
+        return
+    args = ["upload", str(work)]
+    if body.get("title"):
+        args += ["--title", str(body["title"])]
+    if "desc" in body:
+        args += ["--desc", str(body.get("desc") or "")]
+    if "tags" in body:
+        args += ["--tags", str(body.get("tags") or "")]
+    if body.get("tid"):
+        args += ["--tid", str(int(body["tid"]))]
+    if body.get("delay"):
+        args += ["--delay", str(int(body["delay"]))]
+    req.app.spawn(f"{name} 投稿", [*exe, *args], label=f"{name} 投稿")
+    req.send_json({"ok": True})
+
+
+def _h_page_close(req: webapp.Request) -> None:
+    # 页面关闭信号:忽略,关闭页面不影响程序
+    req.send_json({"ok": True})
+
+
+def _h_quit(req: webapp.Request) -> None:
+    n = int(req.header("Content-Length", 0))
+    req.send_json({"ok": True})
+    if n == 0:
+        # 页面卸载 beacon:忽略,不因页面关闭而退出
+        req.app._log("收到页面关闭信号,忽略(关闭页面不影响程序)")
+        return
+    # 网页「退出程序」按钮:延迟退出避免连接中断报错;先终止所有
+    # 存活子进程(编辑/打码是独立子进程,不杀会残留),os._exit 连内联任务一起终止
+    req.app.quitting = True
+
+    def _quit_all():
+        for j in req.app.jobs:
+            if j["proc"] is not None and j["proc"].poll() is None:
+                _kill_tree(j["proc"])
+        req.app.srv.shutdown()
+        req.app.srv.server_close()
+        os._exit(0)
+
+    threading.Timer(0.3, _quit_all).start()
+
+
+def _h_script(req: webapp.Request) -> None:
+    body, exe, _extra = _post_ctx(req)
+    text = str(body.get("text", ""))
+    if not text.strip():
+        req.send_json({"ok": False, "err": "脚本为空"})
+        return
+    path = req.app.root / ".home-batch.txt"
+    path.write_text(text, encoding="utf-8")
+    req.app.spawn(
+        "批量脚本",
+        [*exe, "-s", str(path)],
+        label="批量脚本",
+        show=True,
+    )
+    req.send_json({"ok": True})
+
+
+def _h_subtool(req: webapp.Request) -> None:
+    body, exe, extra = _post_ctx(req)
+    # 字幕文件工具:导入/合并/排版/转换(不吃选中条目的工作目录,
+    # 除 import 需要 --work)
+    from pathlib import Path as _P
+
+    op = str(body.get("op", "")).strip()
+    f = _P(str(body.get("file", "")).strip())
+    if not op or not str(f):
+        req.send_json({"ok": False, "err": "缺少 op 或文件路径"})
+        return
+    if not f.is_file():
+        req.send_json({"ok": False, "err": f"文件不存在:{f}"})
+        return
+    if op == "import":
+        work = _work_of_name(req.app.root, str(body.get("name", "")).strip())
+        if not work.is_dir():
+            req.send_json({"ok": False, "err": "请先在 ② 选中一个工作目录条目"}
+            )
+            return
+        argv = ["import", str(f), "--work", str(work), *extra()]
+    elif op in ("submerge", "layout", "convert"):
+        argv = [op, str(f), *extra()]
+    else:
+        req.send_json({"ok": False, "err": f"未知字幕操作:{op}"})
+        return
+    req.app.spawn(
+        f"{f.name} {_OP.get(op, op)}",
+        [*exe, *argv],
+        label=f"{f.name} {_OP.get(op, op)}",
+        show=True,
+    )
+    req.send_json({"ok": True})
+
+
+def _h_presets_post(req: webapp.Request) -> None:
+    body, _exe, _extra = _post_ctx(req)
+    # API 配置预设:action=save/use/del
+    from . import aiassist as _a
+
+    act = str(body.get("action", "")).strip()
+    name = str(body.get("name", "")).strip()
+    if act == "save":
+        if not name:
+            req.send_json({"ok": False, "err": "请填写预设名"})
+            return
+        old = _a.load_presets()["presets"].get(name) or {}
+        cfg = {
+            "api_base": str(body.get("api_base", "")).strip()
+            or old.get("api_base", ""),
+            "api_key": str(body.get("api_key", "")).strip()
+            or old.get("api_key", ""),
+            "model": str(body.get("model", "")).strip()
+            or old.get("model", ""),
+        }
+        if not (cfg["api_base"] and cfg["model"]):
+            req.send_json({"ok": False, "err": "api_base 与 model 不能为空"}
+            )
+            return
+        _a.set_preset(name, cfg)
+        req.send_json({"ok": True, "current": name})
+    elif act == "use":
+        if not _a.get_preset(name):
+            req.send_json({"ok": False, "err": f"不存在预设:{name}"})
+            return
+        d = _a.load_presets()
+        d["current"] = name
+        _a.save_presets(d)
+        req.send_json({"ok": True, "current": name})
+    elif act == "del":
+        if not _a.delete_preset(name):
+            req.send_json({"ok": False, "err": f"不存在预设:{name}"})
+            return
+        req.send_json({"ok": True})
+    else:
+        req.send_json({"ok": False, "err": f"未知操作:{act}"})
+
+
+def _h_glossary_post(req: webapp.Request) -> None:
+    body, _exe, _extra = _post_ctx(req)
+    # 保存术语表:整段文本原子写盘
+    fp, err = _glossary_path(
+        req.app.root,
+        str(body.get("scope", "global")).strip(),
+        str(body.get("name", "")).strip(),
+    )
+    if err:
+        req.send_json({"ok": False, "err": err})
+        return
+    text = str(body.get("text", ""))
+    try:
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        tmp = fp.with_name(fp.name + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(fp)
+    except OSError as e:
+        req.send_json({"ok": False, "err": str(e)})
+        return
+    req.send_json({"ok": True, "count": _glossary_count(text)})
+
+
+def _h_runcmd(req: webapp.Request) -> None:
+    body, exe, _extra = _post_ctx(req)
+    # 一次性自定义命令:整条命令 = jpsub 子命令 + 参数
+    import shlex as _shlex
+
+    text = str(body.get("text", "")).strip()
+    try:
+        toks = _shlex.split(text)
+    except ValueError as e:
+        req.send_json({"ok": False, "err": f"命令解析失败:{e}"})
+        return
+    if not toks:
+        req.send_json({"ok": False, "err": "命令为空"})
+        return
+    req.app.spawn(
+        " ".join(toks[:2]),
+        [*exe, *toks],
+        label=" ".join(toks[:2]),
+        show=True,  # 输出保留到任务输出区
+    )
+    req.send_json({"ok": True})
+
+
+def _h_cmd(req: webapp.Request) -> None:
+    body, exe, extra = _post_ctx(req)
+    # 通用子命令入口:{sub, flags[], url, path, name}
+    sub = str(body.get("sub", "")).strip()
+    flags = [str(f) for f in body.get("flags", [])]
+    if body.get("debug"):  # 主页 Debug 勾选:本次任务追加 --debug
+        flags = [*flags, "--debug"]
+    url = str(body.get("url", "")).strip()
+    name = str(body.get("name", "")).strip()
+    video = _named_video(req.app.root, name) or req.app.root / name
+    work = _work_of_name(req.app.root, name)
+
+    def need(cond: bool, err: str) -> bool:
+        if not cond:
+            req.send_json({"ok": False, "err": err})
+            return False
+        return True
+
+    if sub in ("download", "run", "extract"):
+        if sub == "download":
+            if not need(bool(url), "请先在 ① 填写 sm 号或 URL"):
+                return
+            req.app.spawn(
+                f"{url} {_OP[sub]}",
+                [
+                    *exe,
+                    "download",
+                    url,
+                    "-o",
+                    str(req.app.root),
+                    *flags,
+                    *extra(),
+                ],
+                label=f"{url} {_OP[sub]}",
+            )
+        else:
+            # 视频来源优先级:① 下拉框(名称或路径) > ② 选中条目
+            v = str(body.get("path", "")).strip()
+            p = Path(v) if v else None
+            if p is not None and not p.is_file():
+                p = None  # 下拉框传的是名称,不是路径
+                name = v
+            if p is None:
+                name = name or str(body.get("name", "")).strip()
+                p = _named_video(req.app.root, name)
+            if not need(
+                p is not None,
+                "请先在 ① 选择视频,或在 ② 选中条目",
+            ):
+                return
+            # run/extract 进程内执行:OCR 模型只加载一次,复用
+            req.app._spawn_inline(
+                cli.prepare_run([sub, str(p), *flags, *extra()]),
+                op=_OP.get(sub, sub),
+            )
+    elif sub in ("render", "translate", "edit", "proofread"):
+        if not need(work.is_dir(), "请先在 ② 选择有工作目录的条目"):
+            return
+        req.app.spawn(
+            f"{name} {_OP[sub]}",
+            [*exe, sub, str(work), *flags, *extra()],
+            label=f"{name} {_OP[sub]}",
+            kind="launch" if sub == "edit" else "long",
+        )
+    elif sub in ("mask", "maskapply", "burn"):
+        if not need(video.is_file(), "请先在 ② 选择有视频的条目"):
+            return
+        if sub == "burn" and handoff.masks_path(work).is_file():
+            # 链式:工作目录里有打码清单 → 先打码再烧字幕
+            pre = ["maskapply", str(video), "--burn"]
+            op = "打码+烧录"
+        elif sub == "burn":
+            pre = ["run", str(video), "--burn"]
+            op = _OP[sub]
+        else:
+            pre = [sub, str(video)]
+            op = _OP[sub]
+        req.app.spawn(
+            f"{name} {op}",
+            [*exe, *pre, *flags, *extra()],
+            label=f"{name} {op}",
+        )
+    else:
+        req.send_json({"ok": False, "err": f"未知子命令:{sub}"})
+        return
+    req.send_json({"ok": True})
+
+
 class _Home:
     def __init__(self, root: Path):
         import contextlib
         import queue
-
-        from http.server import BaseHTTPRequestHandler
 
         self.root = root
         self.jobs: list[dict] = []  # {proc|inline, desc, st, line}
@@ -933,7 +1601,7 @@ class _Home:
                     j["st"] = "done"
                     j["line"] = "已完成"
                     _log(f"内联任务完成:{j.get('label')}")
-                except SystemExit as e:  # noqa: BLE001
+                except SystemExit as e:
                     j["st"] = "fail"
                     j["line"] = str(e) or "失败"
                     _log(f"内联任务失败:{j.get('label')} {j['line']}")
@@ -1045,621 +1713,22 @@ class _Home:
                     j["st"] = "done" if code == 0 else "fail"
                     if code != 0 and not str(j.get("line", "")).strip():
                         j["line"] = f"异常退出(code={code})"
-                    _log(
-                        f"窗口进程退出(code={code}),主页保持运行:{desc}"
-                    )
+                    _log(f"窗口进程退出(code={code}),主页保持运行:{desc}")
 
                 threading.Thread(target=_watch, daemon=True).start()
             return len(home.jobs) - 1
 
         self.spawn = spawn
+        self._spawn_inline = _spawn_inline
 
-        class H(BaseHTTPRequestHandler):
-            def log_message(self, *a):
-                pass
+        self.app = webapp.App(
+            self, _routes(self), ports=range(8790, 8800), on_error=_on_error
+        )
 
-            def do_GET(self):
-                if self.path == "/":
-                    utils.http_page(self, _PAGE)
-                elif self.path.startswith("/ping"):  # 心跳:页面据此检测程序是否已退出
-                    utils.http_json(self, {})
-                elif self.path == "/list":
-                    utils.http_json(self, {"items": _scan_output_cached(home)})
-                elif self.path.startswith("/upload-video"):
-                    # 原生文件对话框选中的视频上传到临时目录(同打码选图片机制)
-                    import tempfile
-                    import urllib.parse
-
-                    q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-                    name = Path(q.get("name", ["video.mp4"])[0].replace("\\", "/")).name
-                    if Path(name).suffix.lower() not in VID_EXTS:
-                        utils.http_json(self, {"ok": False, "err": f"不是视频文件:{name}"})
-                        return
-                    d = Path(tempfile.gettempdir()) / "jpsub_home_vid"
-                    d.mkdir(exist_ok=True)
-                    dst = d / name
-                    try:
-                        n = int(self.headers.get("Content-Length", 0))
-                        with open(dst, "wb") as fp:  # 分块写盘,不占内存
-                            rem = n
-                            while rem > 0:
-                                chunk = self.rfile.read(min(1 << 20, rem))
-                                if not chunk:
-                                    break
-                                fp.write(chunk)
-                                rem -= len(chunk)
-                        utils.http_json(self, {"ok": True, "path": str(dst)})
-                    except Exception as e:  # noqa: BLE001
-                        utils.http_json(self, {"ok": False, "err": str(e)})
-                elif self.path.startswith("/crop-meta?"):
-                    # 字幕区选择器元数据:视频尺寸/时长 + 已保存的 crop 参数
-                    import urllib.parse
-
-                    name = str(
-                        urllib.parse.parse_qs(
-                            urllib.parse.urlparse(self.path).query
-                        ).get("name", [""])[0]
-                    )
-                    work = _work_of_name(home.root, name)
-                    video = _named_video(home.root, name)
-                    if not name or video is None:
-                        utils.http_json(self, {"ok": False, "err": "该条目没有视频文件"})
-                        return
-                    from .mask import video_duration, video_size
-
-                    try:
-                        vw, vh = video_size(video)
-                        dur = video_duration(video)
-                    except Exception as e:  # noqa: BLE001
-                        utils.http_json(self, {"ok": False, "err": f"读取视频信息失败:{e}"})
-                        return
-                    utils.http_json(self, 
-                        {
-                            "ok": True,
-                            "vw": vw,
-                            "vh": vh,
-                            "dur": dur,
-                            "crop": cli._read_crop(work) if work.is_dir() else None,
-                        }
-                    )
-                elif self.path.startswith("/crop-frame?"):
-                    # 字幕区选择器取帧:ffmpeg 抽指定时刻整帧 JPEG
-                    import urllib.parse
-
-                    q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-                    name = q.get("name", [""])[0]
-                    video = _named_video(home.root, name)
-                    if video is None:
-                        self.send_error(404)
-                        return
-                    from .mask import frame_jpeg
-
-                    try:
-                        data = frame_jpeg(video, float(q.get("t", ["0"])[0]))
-                    except Exception:  # noqa: BLE001
-                        self.send_error(500)
-                        return
-                    self.send_response(200)
-                    self.send_header("Content-Type", "image/jpeg")
-                    self.send_header("Content-Length", str(len(data)))
-                    self.end_headers()
-                    self.wfile.write(data)
-                elif self.path.startswith("/info?"):
-                    # 复制info:读工作目录 info.txt 返回给前端复制到剪贴板(不含标签行)
-                    import urllib.parse
-
-                    name = str(
-                        urllib.parse.parse_qs(
-                            urllib.parse.urlparse(self.path).query
-                        ).get("name", [""])[0]
-                    )
-                    fp = _work_of_name(home.root, name) / "info.txt"
-                    if not name or not fp.is_file():
-                        utils.http_json(self, {"ok": False, "err": "工作目录没有 info.txt"})
-                        return
-                    text = "\n".join(
-                        ln
-                        for ln in fp.read_text(encoding="utf-8").splitlines()
-                        if not ln.startswith("标签:")
-                    )
-                    utils.http_json(self, {"ok": True, "text": text})
-                elif self.path.startswith("/tags?"):
-                    # 复制tag:解析 info.txt 的「标签:」行,返回 tag 列表
-                    import urllib.parse
-
-                    name = str(
-                        urllib.parse.parse_qs(
-                            urllib.parse.urlparse(self.path).query
-                        ).get("name", [""])[0]
-                    )
-                    fp = _work_of_name(home.root, name) / "info.txt"
-                    tags: list[str] = []
-                    if name and fp.is_file():
-                        for ln in fp.read_text(encoding="utf-8").splitlines():
-                            if ln.startswith("标签:"):
-                                tags = [
-                                    t.strip()
-                                    for t in ln.partition("标签:")[2].split(",")
-                                    if t.strip()
-                                ]
-                    utils.http_json(self, {"ok": True, "tags": tags})
-                elif self.path.startswith("/upload-meta?"):
-                    # 投稿确认表单预填:组装稿件元信息(标题走一次 AI 翻译)
-                    import urllib.parse
-
-                    name = str(
-                        urllib.parse.parse_qs(
-                            urllib.parse.urlparse(self.path).query
-                        ).get("name", [""])[0]
-                    )
-                    work = _work_of_name(home.root, name)
-                    if not name or not work.is_dir():
-                        utils.http_json(
-                            self, {"ok": False, "err": "工作目录不存在,先跑完流水线"}
-                        )
-                        return
-                    if (work / "upload.json").is_file():
-                        utils.http_json(
-                            self, {"ok": False, "err": "该条目已投稿过(upload.json 存在)"}
-                        )
-                        return
-                    from .upload import build_meta, load_prefix
-
-                    try:
-                        meta = build_meta(work)
-                    except Exception as e:  # noqa: BLE001
-                        utils.http_json(self, {"ok": False, "err": str(e)})
-                        return
-                    utils.http_json(self, {"ok": True, "prefix": load_prefix(), **meta})
-                elif self.path == "/presets":
-                    # API 配置预设(~/.jpsub/api-presets.json):网页里选择/保存供应商
-                    from . import aiassist as _a
-
-                    d = _a.load_presets()
-                    items = [
-                        {
-                            "name": n,
-                            "api_base": c.get("api_base", ""),
-                            "model": c.get("model", ""),
-                            "has_key": bool(c.get("api_key")),
-                        }
-                        for n, c in d["presets"].items()
-                    ]
-                    utils.http_json(
-                        self, {"ok": True, "current": d.get("current", ""), "presets": items}
-                    )
-                elif self.path == "/usage":
-                    # 翻译用量统计(持久化在 ~/.jpsub/usage.json)
-                    from . import aiassist
-
-                    utils.http_json(
-                        self,
-                        {"ok": True, "text": aiassist.usage_summary()},
-                    )
-                elif self.path.startswith("/glossary-candidates"):
-                    # 从选中工作目录的原文自动识别候选角色名
-                    import urllib.parse
-
-                    q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-                    name = q.get("name", [""])[0]
-                    seg_file = handoff.seg_path(_work_of_name(home.root, name))
-                    if not seg_file.is_file():
-                        utils.http_json(self, {"ok": False, "err": f"找不到 {seg_file.name}"})
-                        return
-                    from . import aiassist as _a
-
-                    segs = handoff.read_segments(seg_file)
-                    cands = _a.auto_name_candidates([x.text for x in segs if x.text])
-                    utils.http_json(self, {"ok": True, "candidates": cands})
-                elif self.path.startswith("/glossary"):
-                    # 读取术语表(原文<Tab>译文 文本)
-                    import urllib.parse
-
-                    q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-                    fp, err = _glossary_path(
-                        home.root, q.get("scope", ["global"])[0], q.get("name", [""])[0]
-                    )
-                    if err:
-                        utils.http_json(self, {"ok": False, "err": err})
-                        return
-                    text = fp.read_text(encoding="utf-8") if fp.is_file() else ""
-                    utils.http_json(
-                        self,
-                        {
-                            "ok": True,
-                            "path": str(fp),
-                            "text": text,
-                            "count": _glossary_count(text),
-                        },
-                    )
-                elif self.path == "/jobs":
-                    for j in home.jobs:
-                        if (
-                            j["proc"] is not None
-                            and j["st"] == "run"
-                            and j["proc"].poll() is not None
-                        ):
-                            j["st"] = "done" if j["proc"].returncode == 0 else "fail"
-                            _log(
-                                f"子进程结束:{j.get('label') or j.get('desc')}"
-                                f" -> {j['st']}(退出码 {j['proc'].returncode})"
-                            )
-                    utils.http_json(self, 
-                        {
-                            "n": len(home.jobs),
-                            "jobs": [
-                                {
-                                    "idx": i,
-                                    "st": j["st"],
-                                    "label": j["label"],
-                                    "line": j["line"],
-                                    "lines": j.get("lines", [])
-                                    if j.get("show")
-                                    else [],
-                                }
-                                for i, j in enumerate(home.jobs)
-                            ],
-                        }
-                    )
-                else:
-                    self.send_error(404)
-
-            def do_POST(self):
-                import shlex
-
-                n = int(self.headers.get("Content-Length", 0))
-                body = json.loads(self.rfile.read(n) or b"{}")
-                _log(f"操作 {self.path}:{body if body else ''}")
-                exe = [sys.executable, "-m", "jpsub.cli"]
-
-                def extra() -> list[str]:
-                    """自定义参数框:shlex 解析(支持引号),解析失败忽略。"""
-                    try:
-                        return shlex.split(str(body.get("extra", "")).strip())
-                    except ValueError:
-                        return []
-
-                try:
-                    if self.path == "/open":
-                        # 用系统文件管理器打开 output 目录(Windows/Linux/mac 兼容)
-                        import subprocess as sp
-
-                        if sys.platform == "win32":
-                            sp.Popen(["explorer", str(home.root)])
-                        elif sys.platform == "darwin":
-                            sp.Popen(["open", str(home.root)])
-                        else:
-                            sp.Popen(["xdg-open", str(home.root)])
-                        utils.http_json(self, {"ok": True})
-                    elif self.path == "/del":
-                        name = str(body.get("name", "")).strip()
-                        work = _work_of_name(home.root, name)
-                        if not name or not work.is_dir():
-                            utils.http_json(self, {"ok": False, "err": "工作目录不存在"})
-                            return
-                        import shutil
-
-                        shutil.rmtree(work)
-                        # 连带清理:根目录散落的同名视频文件,什么都不留
-                        for ext in VID_EXTS:
-                            v = home.root / (name + ext)
-                            if v.is_file():
-                                v.unlink()
-                        utils.http_json(self, {"ok": True})
-                    elif self.path == "/delvid":
-                        # 删除选定工作目录里的视频文件,保留字幕等其余文件
-                        name = str(body.get("name", "")).strip()
-                        work = _work_of_name(home.root, name)
-                        n = 0
-                        for ext in VID_EXTS:
-                            v = work / (name + ext)
-                            if v.is_file():
-                                v.unlink()
-                                n += 1
-                        if n == 0:
-                            utils.http_json(self, {"ok": False, "err": "没找到视频文件"})
-                            return
-                        utils.http_json(self, {"ok": True, "n": n})
-                    elif self.path == "/kill":
-                        idx = int(body.get("idx", -1))
-                        if not 0 <= idx < len(home.jobs):
-                            utils.http_json(self, {"ok": False, "err": "请先在 ④ 选中一个任务"})
-                            return
-                        j = home.jobs[idx]
-                        if j["proc"] is None:  # 内联任务:排队/运行中打取消标记
-                            j["cancel"] = True
-                            utils.http_json(self, {"ok": True, "note": "将在下一个 OCR 阶段终止"})
-                            return
-                        if j["proc"].poll() is not None:
-                            utils.http_json(self, {"ok": False, "err": "该任务已结束"})
-                            return
-                        _kill_tree(j["proc"])  # 连 yt-dlp 等子孙进程一起终止
-                        utils.http_json(self, {"ok": True})
-                    elif self.path == "/crop-save":
-                        # 保存/清除选中条目的字幕区参数(工作目录 crop.json)
-                        name = str(body.get("name", "")).strip()
-                        work = _work_of_name(home.root, name)
-                        if not name or not work.is_dir():
-                            utils.http_json(self, {"ok": False, "err": "工作目录不存在,请先抽取"})
-                            return
-                        crop = body.get("crop")
-                        cf = handoff.crop_path(work)
-                        if crop:
-                            cf.parent.mkdir(parents=True, exist_ok=True)
-                            cf.write_text(
-                                json.dumps({"crop": str(crop)}, ensure_ascii=False),
-                                encoding="utf-8",
-                            )
-                        elif cf.exists():
-                            cf.unlink()
-                        utils.http_json(self, {"ok": True})
-                    elif self.path == "/upload-prefix":
-                        # 保存标题前缀(settings.UPLOAD_PREFIX 运行时配置)
-                        from .upload import save_prefix
-
-                        save_prefix(str(body.get("prefix", "")))
-                        utils.http_json(self, {"ok": True})
-                    elif self.path == "/upload":
-                        # 投稿:表单确认后的标题/简介/标签转成 upload 子命令后台执行
-                        name = str(body.get("name", "")).strip()
-                        work = _work_of_name(home.root, name)
-                        if not name or not work.is_dir():
-                            utils.http_json(self, {"ok": False, "err": "工作目录不存在"})
-                            return
-                        args = ["upload", str(work)]
-                        if body.get("title"):
-                            args += ["--title", str(body["title"])]
-                        if "desc" in body:
-                            args += ["--desc", str(body.get("desc") or "")]
-                        if "tags" in body:
-                            args += ["--tags", str(body.get("tags") or "")]
-                        if body.get("tid"):
-                            args += ["--tid", str(int(body["tid"]))]
-                        if body.get("delay"):
-                            args += ["--delay", str(int(body["delay"]))]
-                        home.spawn(f"{name} 投稿", [*exe, *args], label=f"{name} 投稿")
-                        utils.http_json(self, {"ok": True})
-                    elif self.path.startswith("/page-close"):
-                        # 页面关闭信号:忽略,关闭页面不影响程序
-                        utils.http_json(self, {"ok": True})
-                    elif self.path == "/quit":
-                        utils.http_json(self, {"ok": True})
-                        if n == 0:
-                            # 页面卸载 beacon:忽略,不因页面关闭而退出
-                            _log("收到页面关闭信号,忽略(关闭页面不影响程序)")
-                            return
-                        # 网页「退出程序」按钮:延迟退出避免连接中断报错;先终止所有
-                        # 存活子进程(编辑/打码是独立子进程,不杀会残留),os._exit 连内联任务一起终止
-                        home.quitting = True
-
-                        def _quit_all():
-                            for j in home.jobs:
-                                if j["proc"] is not None and j["proc"].poll() is None:
-                                    _kill_tree(j["proc"])
-                            home.srv.shutdown()
-                            home.srv.server_close()
-                            os._exit(0)
-
-                        threading.Timer(0.3, _quit_all).start()
-                    elif self.path == "/script":
-                        text = str(body.get("text", ""))
-                        if not text.strip():
-                            utils.http_json(self, {"ok": False, "err": "脚本为空"})
-                            return
-                        path = home.root / ".home-batch.txt"
-                        path.write_text(text, encoding="utf-8")
-                        home.spawn(
-                            "批量脚本",
-                            [*exe, "-s", str(path)],
-                            label="批量脚本",
-                            show=True,
-                        )
-                        utils.http_json(self, {"ok": True})
-                    elif self.path == "/subtool":
-                        # 字幕文件工具:导入/合并/排版/转换(不吃选中条目的工作目录,
-                        # 除 import 需要 --work)
-                        from pathlib import Path as _P
-
-                        op = str(body.get("op", "")).strip()
-                        f = _P(str(body.get("file", "")).strip())
-                        if not op or not str(f):
-                            utils.http_json(self, {"ok": False, "err": "缺少 op 或文件路径"})
-                            return
-                        if not f.is_file():
-                            utils.http_json(self, {"ok": False, "err": f"文件不存在:{f}"})
-                            return
-                        if op == "import":
-                            work = _work_of_name(home.root, str(body.get("name", "")).strip())
-                            if not work.is_dir():
-                                utils.http_json(
-                                    self, {"ok": False, "err": "请先在 ② 选中一个工作目录条目"}
-                                )
-                                return
-                            argv = ["import", str(f), "--work", str(work), *extra()]
-                        elif op in ("submerge", "layout", "convert"):
-                            argv = [op, str(f), *extra()]
-                        else:
-                            utils.http_json(self, {"ok": False, "err": f"未知字幕操作:{op}"})
-                            return
-                        home.spawn(
-                            f"{f.name} {_OP.get(op, op)}",
-                            [*exe, *argv],
-                            label=f"{f.name} {_OP.get(op, op)}",
-                            show=True,
-                        )
-                        utils.http_json(self, {"ok": True})
-                    elif self.path == "/presets":
-                        # API 配置预设:action=save/use/del
-                        from . import aiassist as _a
-
-                        act = str(body.get("action", "")).strip()
-                        name = str(body.get("name", "")).strip()
-                        if act == "save":
-                            if not name:
-                                utils.http_json(self, {"ok": False, "err": "请填写预设名"})
-                                return
-                            old = _a.load_presets()["presets"].get(name) or {}
-                            cfg = {
-                                "api_base": str(body.get("api_base", "")).strip()
-                                or old.get("api_base", ""),
-                                "api_key": str(body.get("api_key", "")).strip()
-                                or old.get("api_key", ""),
-                                "model": str(body.get("model", "")).strip()
-                                or old.get("model", ""),
-                            }
-                            if not (cfg["api_base"] and cfg["model"]):
-                                utils.http_json(
-                                    self, {"ok": False, "err": "api_base 与 model 不能为空"}
-                                )
-                                return
-                            _a.set_preset(name, cfg)
-                            utils.http_json(self, {"ok": True, "current": name})
-                        elif act == "use":
-                            if not _a.get_preset(name):
-                                utils.http_json(self, {"ok": False, "err": f"不存在预设:{name}"})
-                                return
-                            d = _a.load_presets()
-                            d["current"] = name
-                            _a.save_presets(d)
-                            utils.http_json(self, {"ok": True, "current": name})
-                        elif act == "del":
-                            if not _a.delete_preset(name):
-                                utils.http_json(self, {"ok": False, "err": f"不存在预设:{name}"})
-                                return
-                            utils.http_json(self, {"ok": True})
-                        else:
-                            utils.http_json(self, {"ok": False, "err": f"未知操作:{act}"})
-                    elif self.path == "/glossary":
-                        # 保存术语表:整段文本原子写盘
-                        fp, err = _glossary_path(
-                            home.root,
-                            str(body.get("scope", "global")).strip(),
-                            str(body.get("name", "")).strip(),
-                        )
-                        if err:
-                            utils.http_json(self, {"ok": False, "err": err})
-                            return
-                        text = str(body.get("text", ""))
-                        try:
-                            fp.parent.mkdir(parents=True, exist_ok=True)
-                            tmp = fp.with_name(fp.name + ".tmp")
-                            tmp.write_text(text, encoding="utf-8")
-                            tmp.replace(fp)
-                        except OSError as e:
-                            utils.http_json(self, {"ok": False, "err": str(e)})
-                            return
-                        utils.http_json(self, {"ok": True, "count": _glossary_count(text)})
-                    elif self.path == "/runcmd":
-                        # 一次性自定义命令:整条命令 = jpsub 子命令 + 参数
-                        import shlex as _shlex
-
-                        text = str(body.get("text", "")).strip()
-                        try:
-                            toks = _shlex.split(text)
-                        except ValueError as e:
-                            utils.http_json(self, {"ok": False, "err": f"命令解析失败:{e}"})
-                            return
-                        if not toks:
-                            utils.http_json(self, {"ok": False, "err": "命令为空"})
-                            return
-                        home.spawn(
-                            " ".join(toks[:2]),
-                            [*exe, *toks],
-                            label=" ".join(toks[:2]),
-                            show=True,  # 输出保留到任务输出区
-                        )
-                        utils.http_json(self, {"ok": True})
-                    elif self.path == "/cmd":
-                        # 通用子命令入口:{sub, flags[], url, path, name}
-                        sub = str(body.get("sub", "")).strip()
-                        flags = [str(f) for f in body.get("flags", [])]
-                        if body.get("debug"):  # 主页 Debug 勾选:本次任务追加 --debug
-                            flags = [*flags, "--debug"]
-                        url = str(body.get("url", "")).strip()
-                        name = str(body.get("name", "")).strip()
-                        video = _named_video(home.root, name) or home.root / name
-                        work = _work_of_name(home.root, name)
-
-                        def need(cond: bool, err: str) -> bool:
-                            if not cond:
-                                utils.http_json(self, {"ok": False, "err": err})
-                                return False
-                            return True
-
-                        if sub in ("download", "run", "extract"):
-                            if sub == "download":
-                                if not need(bool(url), "请先在 ① 填写 sm 号或 URL"):
-                                    return
-                                home.spawn(
-                                    f"{url} {_OP[sub]}",
-                                    [
-                                        *exe,
-                                        "download",
-                                        url,
-                                        "-o",
-                                        str(home.root),
-                                        *flags,
-                                        *extra(),
-                                    ],
-                                    label=f"{url} {_OP[sub]}",
-                                )
-                            else:
-                                # 视频来源优先级:① 下拉框(名称或路径) > ② 选中条目
-                                v = str(body.get("path", "")).strip()
-                                p = Path(v) if v else None
-                                if p is not None and not p.is_file():
-                                    p = None  # 下拉框传的是名称,不是路径
-                                    name = v
-                                if p is None:
-                                    name = name or str(body.get("name", "")).strip()
-                                    p = _named_video(home.root, name)
-                                if not need(
-                                    p is not None,
-                                    "请先在 ① 选择视频,或在 ② 选中条目",
-                                ):
-                                    return
-                                # run/extract 进程内执行:OCR 模型只加载一次,复用
-                                _spawn_inline(
-                                    cli.prepare_run([sub, str(p), *flags, *extra()]),
-                                    op=_OP.get(sub, sub),
-                                )
-                        elif sub in ("render", "translate", "edit", "proofread"):
-                            if not need(work.is_dir(), "请先在 ② 选择有工作目录的条目"):
-                                return
-                            home.spawn(
-                                f"{name} {_OP[sub]}",
-                                [*exe, sub, str(work), *flags, *extra()],
-                                label=f"{name} {_OP[sub]}",
-                                kind="launch" if sub == "edit" else "long",
-                            )
-                        elif sub in ("mask", "maskapply", "burn"):
-                            if not need(video.is_file(), "请先在 ② 选择有视频的条目"):
-                                return
-                            if sub == "burn" and handoff.masks_path(work).is_file():
-                                # 链式:工作目录里有打码清单 → 先打码再烧字幕
-                                pre = ["maskapply", str(video), "--burn"]
-                                op = "打码+烧录"
-                            elif sub == "burn":
-                                pre = ["run", str(video), "--burn"]
-                                op = _OP[sub]
-                            else:
-                                pre = [sub, str(video)]
-                                op = _OP[sub]
-                            home.spawn(
-                                f"{name} {op}",
-                                [*exe, *pre, *flags, *extra()],
-                                label=f"{name} {op}",
-                            )
-                        else:
-                            utils.http_json(self, {"ok": False, "err": f"未知子命令:{sub}"})
-                            return
-                        utils.http_json(self, {"ok": True})
-                    else:
-                        self.send_error(404)
-                except Exception as e:  # noqa: BLE001
-                    utils.http_json(self, {"ok": False, "err": str(e)})
-
-        self.srv = utils.pick_server(H, range(8790, 8800))
+    @property
+    def srv(self):
+        """兼容既有调用点(退出流程、验收脚本)对 _Home.srv 的访问。"""
+        return self.app.srv
 
 
 def home_page(root: Path | None = None) -> None:
@@ -1667,13 +1736,8 @@ def home_page(root: Path | None = None) -> None:
     root = root or cli._output_root()
     root.mkdir(parents=True, exist_ok=True)
     h = _Home(root)
-    url = utils.open_browser(h.srv)
-    print(f"jpsub 主页:{url}(浏览器未自动打开时手动访问;Ctrl+C 退出)")
-    try:
-        h.srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
+
+    def _on_exit() -> None:
         h._log("主页退出")
         for j in h.jobs:  # home 退出时把还挂着的 edit/mask 等启动型子进程一并带走
             proc = j.get("proc")
@@ -1682,3 +1746,9 @@ def home_page(root: Path | None = None) -> None:
                     _kill_tree(proc)
                 except Exception:  # noqa: BLE001
                     pass
+
+    webapp.serve(
+        h.app,
+        "jpsub 主页:{url}(浏览器未自动打开时手动访问;Ctrl+C 退出)",
+        on_exit=_on_exit,
+    )

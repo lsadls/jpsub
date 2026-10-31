@@ -9,6 +9,8 @@
 
 - **流水线阶段抽成 `jpsub/pipeline.py`**：抽帧识别（`extract`）、AI 翻译（`translate`）、字幕渲染（`render`）与整条链路（`run`）不再读 `argparse` 命名空间，改为四个请求对象（`ExtractRequest` / `TranslateRequest` / `RenderRequest` / `RunRequest`）+ 四个阶段入口。命令行（`jpsub/cli.py`）、网页主页（`jpsub/home.py`）、译文调整器（`jpsub/edit.py`）与批量脚本（`jpsub/batch.py`）都退化为 adapter：把参数或 HTTP 请求转成请求对象，不再经 `parse_args` 往返调用阶段函数。依赖方向固定为 `cli / home / edit / batch → pipeline → frames / ocr / ai / ass / handoff`，`pipeline` 不 import `cli`（jpsub/pipeline.py、jpsub/cli.py、jpsub/home.py、jpsub/edit.py、jpsub/batch.py、jpsub/ai.py）
 - `ai.resolve_config` 除 `args` 外也接受 `api_base` / `api_key` / `model` / `preset` 关键字，供请求对象直接调用（jpsub/ai.py）
+- **三个本地网页工具收敛到 `jpsub/webapp.py`**：主页、打码选取器、译文调整器共用一个服务骨架——`App`（路由表 + 服务 + 生命周期）、`Route`、`Request`（query/body 解析 + `page`/`send_json`/`bytes`/`video`/`error` 响应方法）与 `serve()`。三个工具里 70 处 `self.path` 的 `if/elif` 链改为路由表（共 58 条 `Route`），`utils` 里重复的 HTTP 辅助（`pick_server`/`open_browser`/`IdleQuit`/`http_*`/`render_page`）迁入并删除；页面 HTML、端点路径、JSON 字段、端口范围、空闲退出阈值与命令行文案全部不变（jpsub/webapp.py、jpsub/home.py、jpsub/mask.py、jpsub/edit.py、jpsub/utils.py）
+- 新增 `tests/verify_webapp.py`：67 项断言，覆盖骨架接口、三个工具不再有 `self.path` 比较链与函数内 `import urllib.parse`、关键端点响应与改动前 golden 逐字节一致、页面关键标记、`/quit` 后的空闲退出、主页任务状态板（tests/verify_webapp.py、tests/fixtures/webapp_golden/）
 - `tests/verify_home_timeline.py` 的页面生命周期检查改为验证当前设计（关闭页面/多次关闭信号/launch 子进程退出都不联动主页退出）。原 `/page-open` 注册 + 「最后一个页面关闭即退出」的特性已废弃，`jpsub/home.py` 只保留 `/page-close` 并明确忽略，脚本不再断言不存在的路由（tests/verify_home_timeline.py）
 - 新增 `tests/verify_pipeline.py`：37 项断言，覆盖请求对象接口、`pipeline` 不依赖 `cli`/`argparse`、`home`/`edit` 不再解析命令行、进程内渲染、ASS/BCC 与重构前 golden 逐字节一致、`status`/`render` 的退出码与 stdout 与 golden 一致、`--force` 跳过/重跑 OCR 语义（tests/verify_pipeline.py、tests/fixtures/pipeline_golden/）
 

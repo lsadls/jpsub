@@ -17,9 +17,8 @@ import json
 import threading
 from pathlib import Path
 
-from . import ass, handoff, pipeline, utils
+from . import ass, handoff, pipeline, settings, utils, webapp
 from .mask import frame_jpeg, video_duration
-from . import settings
 
 _PAGE = """<!doctype html><html lang=zh><meta charset=utf-8>
 <title>译文调整</title><style>
@@ -694,10 +693,215 @@ def _ass2bcc(src: Path) -> Path:
     return out
 
 
+def _resolve_file(editor: _Editor, f: str) -> Path:
+    """按文件选择器的值找文件:绝对路径直用,否则在工作目录/工作目录旁找。"""
+    f = str(f).strip()
+    src = Path(f) if Path(f).is_absolute() else None
+    if src is None:
+        for base in (editor.work, editor.work.parent):
+            if (base / f).exists():
+                return base / f
+        src = editor.work / f
+    if not src.is_file():
+        raise FileNotFoundError(f"找不到文件:{src}")
+    return src
+
+
+# ---- GET ----
+
+def _h_ping(req: webapp.Request) -> None:
+    req.send_json({})
+
+
+def _h_trstatus(req: webapp.Request) -> None:
+    req.send_json({"busy": req.app.tr_busy, "log": req.app.tr_log[-8:]})
+
+
+def _h_backups(req: webapp.Request) -> None:
+    from .cli import _backup_names
+
+    names = _backup_names(req.app.work, "segments.json")
+    req.send_json({"ok": True, "names": names})
+
+
+def _h_index(req: webapp.Request) -> None:
+    req.page(_render_page(req.app))
+
+
+def _h_video(req: webapp.Request) -> None:
+    if not req.app.video:
+        req.error(404)
+        return
+    req.video(req.app.video)
+
+
+def _h_frame(req: webapp.Request) -> None:
+    t = float(req.q("t", "0"))
+    try:
+        data = frame_jpeg(req.app.video, t)
+    except Exception:
+        req.error(500)
+        return
+    req.bytes(data, "image/jpeg")
+
+
+# ---- POST ----
+
+def _h_quit(req: webapp.Request) -> None:
+    req.send_json({"ok": True})
+    req.app.idle.on_quit()
+
+
+def _h_save(req: webapp.Request) -> None:
+    try:
+        data = req.json()
+        rows = data["rows"]
+        cnt = _save_rows(
+            req.app.work, rows, name=str(data.get("name", "") or ""),
+            backup=not data.get("auto"),
+        )
+        req.app.render_msg = ""
+        req.send_json({"ok": True, "n": cnt})
+    except Exception as e:  # noqa: BLE001
+        req.send_json({"ok": False, "err": str(e)})
+
+
+def _h_unt(req: webapp.Request) -> None:
+    # 标为未译:删除缓存里的旧译文,之后主页「续翻」按钮只会重翻这句;
+    # 段落内容由客户端标脏后自动保存落盘
+    try:
+        b = req.json()
+        rows = b["rows"]
+        i = int(b["i"])
+        from .cache import TranslationCache
+
+        cache = TranslationCache(handoff.cache_path(req.app.work))
+        cache.remove(str(rows[i].get("src", "")))
+        cache.save()
+        req.send_json({"ok": True})
+    except Exception as e:  # noqa: BLE001
+        req.send_json({"ok": False, "err": str(e)})
+
+
+def _h_translate(req: webapp.Request) -> None:
+    # 后台线程跑翻译(续翻/重翻),进度经 /trstatus 轮询
+    if req.app.tr_busy:
+        req.send_json({"ok": False, "err": "已有翻译任务在进行"})
+    else:
+        b = req.json() if req.body else {}
+        tr_req = pipeline.TranslateRequest(
+            work=req.app.work,
+            long=bool(b.get("long")),
+            force=bool(b.get("force")),
+        )
+        threading.Thread(
+            target=_tr_worker, args=(req.app, tr_req), daemon=True
+        ).start()
+        req.send_json({"ok": True})
+
+
+def _h_conv(req: webapp.Request) -> None:
+    try:
+        src = _resolve_file(req.app, req.json().get("file", ""))
+        ext = src.suffix.lower()
+        if ext == ".bcc":
+            out = _bcc2ass(src, ass.read_style(req.app.work))
+        elif ext == ".ass":
+            out = _ass2bcc(src)
+        else:
+            raise ValueError("扩展名必须是 .bcc 或 .ass")
+        req.send_json({"ok": True, "out": str(out)})
+    except Exception as e:  # noqa: BLE001
+        req.send_json({"ok": False, "err": str(e)})
+
+
+def _h_render(req: webapp.Request) -> None:
+    try:
+        b = req.json() if req.body else {}
+        req.app.save_style(b.get("style"))
+        out = req.app.run_render(bcc=b.get("fmt", "bcc") == "bcc")
+        req.send_json({"ok": True, "out": str(out)})
+    except Exception as e:  # noqa: BLE001
+        req.send_json({"ok": False, "err": str(e)})
+
+
+def _h_style(req: webapp.Request) -> None:
+    try:
+        style = req.app.save_style(req.json().get("style"))
+        req.send_json({"ok": True, "style": style})
+    except Exception as e:  # noqa: BLE001
+        req.send_json({"ok": False, "err": str(e)})
+
+
+def _h_restore(req: webapp.Request) -> None:
+    try:
+        try:
+            name = str(req.json().get("name", "") or "").strip()
+        except ValueError:  # 非法 JSON 视为未指定备份(与改动前一致)
+            name = ""
+        if name:
+            from . import cli
+            from .segment import Segment as _Seg
+
+            src = cli._backup_src(req.app.work, name, "segments.json")
+
+            segs = handoff.read_segments(src)
+            cur = handoff.seg_path(req.app.work)
+            cli._backup(req.app.work, cur)  # 还原前备份当前状态
+            handoff.write_segments(
+                [
+                    _Seg(s.start, s.end, s.text, s.tr)
+                    for s in segs
+                ],
+                cur,
+                comment=handoff.read_meta(cur).get("comment"),
+                long=handoff.read_meta(handoff.seg_path(req.app.work)).get("long"),
+            )
+            n = len(segs)
+        else:
+            n = handoff.restore_from_orig(req.app.work)
+        req.send_json({"ok": True, "n": n})
+    except FileNotFoundError as e:
+        req.send_json({"ok": False, "err": str(e)})
+    except Exception as e:  # noqa: BLE001
+        req.send_json({"ok": False, "err": str(e)})
+
+
+def _h_burn(req: webapp.Request) -> None:
+    try:
+        b = req.json()
+        req.app.save_style(b.get("style"))
+        f = str(b.get("file", "") or "").strip()
+        ass_file = _resolve_file(req.app, f) if f else None
+        out = req.app.run_burn(ass_file)
+        req.send_json({"ok": True, "out": str(out)})
+    except Exception as e:  # noqa: BLE001
+        req.send_json({"ok": False, "err": str(e)})
+
+
+def _routes(editor: _Editor) -> list[webapp.Route]:
+    """译文调整器的端点表:顺序与改造前的 if/elif 链一致,兜底 404 由骨架负责。"""
+    return [
+        webapp.Route("GET", "/ping", _h_ping),
+        webapp.Route("GET", "/trstatus", _h_trstatus),
+        webapp.Route("GET", "/backups", _h_backups),
+        webapp.Route("GET", "/", _h_index),
+        webapp.Route("GET", "/video", _h_video),
+        webapp.Route("GET", "/frame?", _h_frame, prefix=True),
+        webapp.Route("POST", "/quit", _h_quit),
+        webapp.Route("POST", "/save", _h_save),
+        webapp.Route("POST", "/unt", _h_unt),
+        webapp.Route("POST", "/translate", _h_translate),
+        webapp.Route("POST", "/conv", _h_conv),
+        webapp.Route("POST", "/render", _h_render),
+        webapp.Route("POST", "/style", _h_style),
+        webapp.Route("POST", "/restore", _h_restore),
+        webapp.Route("POST", "/burn", _h_burn),
+    ]
+
+
 class _Editor:
     def __init__(self, work: Path):
-        from http.server import BaseHTTPRequestHandler
-
         self.work = work
         self.video = _find_video(work)
         self.duration = video_duration(self.video) if self.video else 0.0
@@ -705,181 +909,17 @@ class _Editor:
         self.tr_busy = False  # 翻译任务进行中标记
         self.tr_log: list[str] = []  # 翻译任务输出(进度)
 
-        self.idle = utils.IdleQuit()
-        editor = self
+        self.app = webapp.App(self, _routes(self), ports=range(8775, 8785), idle=True)
 
-        class H(BaseHTTPRequestHandler):
-            def log_message(self, *a):
-                pass
+    @property
+    def srv(self):
+        """HTTP 服务(由骨架持有);验收脚本与 ``editor()`` 读它。"""
+        return self.app.srv
 
-            def do_GET(self):
-                editor.idle.touch()
-                if self.path == "/ping":
-                    utils.http_json(self, {})
-                elif self.path == "/trstatus":
-                    utils.http_json(self, {"busy": editor.tr_busy, "log": editor.tr_log[-8:]})
-                elif self.path == "/backups":
-                    from .cli import _backup_names
-
-                    names = _backup_names(editor.work, "segments.json")
-                    utils.http_json(self, {"ok": True, "names": names})
-                elif self.path == "/":
-                    utils.http_page(self, _render_page(editor))
-                elif self.path == "/video":
-                    if not editor.video:
-                        self.send_error(404)
-                        return
-                    utils.http_video(self, editor.video)
-                elif self.path.startswith("/frame?"):
-                    import urllib.parse
-
-                    q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-                    t = float(q.get("t", ["0"])[0])
-                    try:
-                        data = frame_jpeg(editor.video, t)
-                    except Exception:
-                        self.send_error(500)
-                        return
-                    utils.http_bytes(self, data, "image/jpeg")
-                else:
-                    self.send_error(404)
-
-            def _resolve_file(self, f: str) -> Path:
-                """按文件选择器的值找文件:绝对路径直用,否则在工作目录/工作目录旁找。"""
-                f = str(f).strip()
-                src = Path(f) if Path(f).is_absolute() else None
-                if src is None:
-                    for base in (editor.work, editor.work.parent):
-                        if (base / f).exists():
-                            return base / f
-                    src = editor.work / f
-                if not src.is_file():
-                    raise FileNotFoundError(f"找不到文件:{src}")
-                return src
-
-            def do_POST(self):
-                editor.idle.touch()
-                n = int(self.headers.get("Content-Length", 0))
-                body = self.rfile.read(n)
-                if self.path == "/quit":
-                    utils.http_json(self, {"ok": True})
-                    editor.idle.on_quit()
-                elif self.path == "/save":
-                    try:
-                        data = json.loads(body)
-                        rows = data["rows"]
-                        cnt = _save_rows(
-                            editor.work, rows, name=str(data.get("name", "") or ""),
-                            backup=not data.get("auto"),
-                        )
-                        editor.render_msg = ""
-                        utils.http_json(self, {"ok": True, "n": cnt})
-                    except Exception as e:  # noqa: BLE001
-                        utils.http_json(self, {"ok": False, "err": str(e)})
-                elif self.path == "/unt":
-                    # 标为未译:删除缓存里的旧译文,之后主页「续翻」按钮只会重翻这句;
-                    # 段落内容由客户端标脏后自动保存落盘
-                    try:
-                        b = json.loads(body)
-                        rows = b["rows"]
-                        i = int(b["i"])
-                        from .cache import TranslationCache
-
-                        cache = TranslationCache(handoff.cache_path(editor.work))
-                        cache.remove(str(rows[i].get("src", "")))
-                        cache.save()
-                        utils.http_json(self, {"ok": True})
-                    except Exception as e:  # noqa: BLE001
-                        utils.http_json(self, {"ok": False, "err": str(e)})
-                elif self.path == "/translate":
-                    # 后台线程跑翻译(续翻/重翻),进度经 /trstatus 轮询
-                    if editor.tr_busy:
-                        utils.http_json(self, {"ok": False, "err": "已有翻译任务在进行"})
-                    else:
-                        b = json.loads(body) if body else {}
-                        req = pipeline.TranslateRequest(
-                            work=editor.work,
-                            long=bool(b.get("long")),
-                            force=bool(b.get("force")),
-                        )
-                        threading.Thread(
-                            target=_tr_worker, args=(editor, req), daemon=True
-                        ).start()
-                        utils.http_json(self, {"ok": True})
-                elif self.path == "/conv":
-                    try:
-                        src = self._resolve_file(json.loads(body).get("file", ""))
-                        ext = src.suffix.lower()
-                        if ext == ".bcc":
-                            out = _bcc2ass(src, ass.read_style(editor.work))
-                        elif ext == ".ass":
-                            out = _ass2bcc(src)
-                        else:
-                            raise ValueError("扩展名必须是 .bcc 或 .ass")
-                        utils.http_json(self, {"ok": True, "out": str(out)})
-                    except Exception as e:  # noqa: BLE001
-                        utils.http_json(self, {"ok": False, "err": str(e)})
-                elif self.path == "/render":
-                    try:
-                        b = json.loads(body) if body else {}
-                        editor.save_style(b.get("style"))
-                        out = editor.run_render(bcc=b.get("fmt", "bcc") == "bcc")
-                        utils.http_json(self, {"ok": True, "out": str(out)})
-                    except Exception as e:  # noqa: BLE001
-                        utils.http_json(self, {"ok": False, "err": str(e)})
-                elif self.path == "/style":
-                    try:
-                        style = editor.save_style(json.loads(body).get("style"))
-                        utils.http_json(self, {"ok": True, "style": style})
-                    except Exception as e:  # noqa: BLE001
-                        utils.http_json(self, {"ok": False, "err": str(e)})
-                elif self.path == "/restore":
-                    try:
-                        name = ""
-                        try:
-                            name = str(json.loads(body).get("name", "") or "").strip()
-                        except Exception:  # noqa: BLE001
-                            pass
-                        if name:
-                            from . import cli
-                            from .segment import Segment as _Seg
-
-                            src = cli._backup_src(editor.work, name, "segments.json")
-
-                            segs = handoff.read_segments(src)
-                            cur = handoff.seg_path(editor.work)
-                            cli._backup(editor.work, cur)  # 还原前备份当前状态
-                            handoff.write_segments(
-                                [
-                                    _Seg(s.start, s.end, s.text, s.tr)
-                                    for s in segs
-                                ],
-                                cur,
-                                comment=handoff.read_meta(cur).get("comment"),
-                                long=handoff.read_meta(handoff.seg_path(editor.work)).get("long"),
-                            )
-                            n = len(segs)
-                        else:
-                            n = handoff.restore_from_orig(editor.work)
-                        utils.http_json(self, {"ok": True, "n": n})
-                    except FileNotFoundError as e:
-                        utils.http_json(self, {"ok": False, "err": str(e)})
-                    except Exception as e:  # noqa: BLE001
-                        utils.http_json(self, {"ok": False, "err": str(e)})
-                elif self.path == "/burn":
-                    try:
-                        b = json.loads(body) if body else {}
-                        editor.save_style(b.get("style"))
-                        f = str(b.get("file", "") or "").strip()
-                        ass_file = self._resolve_file(f) if f else None
-                        out = editor.run_burn(ass_file)
-                        utils.http_json(self, {"ok": True, "out": str(out)})
-                    except Exception as e:  # noqa: BLE001
-                        utils.http_json(self, {"ok": False, "err": str(e)})
-                else:
-                    self.send_error(404)
-        self.srv = utils.pick_server(H, range(8775, 8785))
-        self.idle.srv = self.srv
+    @property
+    def idle(self):
+        """空闲退出控制器;骨架 ``idle=True`` 时已创建并绑定 srv。"""
+        return self.app.idle
 
     def rows(self) -> list[dict]:
         return _read_rows(self.work)
@@ -920,7 +960,7 @@ class _Editor:
 
 
 def _render_page(p: _Editor) -> str:
-    return utils.render_page(_PAGE, {
+    return webapp.render_page(_PAGE, {
         "@@TITLE@@": p.work.name,
         "@@STEM@@": handoff.item_stem(p.work),
         "@@DUR@@": f"{p.duration:.3f}" if p.video else "1",
@@ -951,9 +991,4 @@ def editor(target: Path) -> None:
     if not handoff.seg_path(target).exists():
         raise SystemExit(f"错误:{target} 里没有 segments.json,先运行 extract")
     e = _Editor(target)
-    url = utils.open_browser(e.srv)
-    print(f"译文调整器:{url}(浏览器未自动打开时手动访问;关闭页面即退出)")
-    try:
-        e.srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
+    webapp.serve(e.app, "译文调整器:{url}(浏览器未自动打开时手动访问;关闭页面即退出)")

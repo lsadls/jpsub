@@ -148,8 +148,8 @@ def backup_names(work: Path, fname: str) -> list[str]:
 
 def backup_src(work: Path, name: str, fname: str) -> Path:
     """按备份名取 fname 的可读路径:旧目录直接返回,tar.gz 解到临时文件。"""
-    import tempfile
     import tarfile
+    import tempfile
 
     p = handoff.backup_dir(work) / name
     if p.is_dir():
@@ -171,122 +171,6 @@ def backup_src(work: Path, name: str, fname: str) -> Path:
 
 
 # ---- 浏览器页面公共服务助手(home / edit / mask 共用) ----
-
-
-def http_bytes(handler, data: bytes, ctype: str, code: int = 200) -> None:
-    """发送字节响应(统一 Content-Length)。"""
-    handler.send_response(code)
-    handler.send_header("Content-Type", ctype)
-    handler.send_header("Content-Length", str(len(data)))
-    handler.end_headers()
-    handler.wfile.write(data)
-
-
-def http_json(handler, obj) -> None:
-    """发送 JSON 响应。"""
-    import json
-
-    http_bytes(
-        handler,
-        json.dumps(obj, ensure_ascii=False).encode(),
-        "application/json",
-    )
-
-
-def http_page(handler, html: str) -> None:
-    """发送 HTML 页面。"""
-    http_bytes(handler, html.encode(), "text/html; charset=utf-8")
-
-
-def http_video(handler, fp: Path) -> None:
-    """带 Range 的视频流式响应(供 <video> 元素 seek 取帧)。
-    开放区间一次性发完余量(浏览器读够会自行断连);支持 Range 使 seek 不用从头传。
-    不要限小块:小块会让浏览器缓冲一放完就断流重连,播放卡顿且频繁重试。"""
-    size = fp.stat().st_size
-    start, end, code = 0, size - 1, 200
-    rng = handler.headers.get("Range") or ""
-    if rng.startswith("bytes="):
-        a, _, b = rng.partition("=")[2].partition("-")
-        if a or b:
-            start = int(a) if a else 0
-            end = min(int(b), size - 1) if b else size - 1
-            code = 206
-    handler.send_response(code)
-    handler.send_header("Content-Type", "video/mp4")
-    handler.send_header("Accept-Ranges", "bytes")
-    if code == 206:
-        handler.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-    handler.send_header("Content-Length", str(end - start + 1))
-    handler.end_headers()
-    with fp.open("rb") as f:
-        f.seek(start)
-        left = end - start + 1
-        while left > 0:
-            chunk = f.read(min(1 << 16, left))
-            if not chunk:
-                break
-            try:
-                handler.wfile.write(chunk)
-            except Exception:  # noqa: BLE001  拖动时浏览器会中断连接
-                return
-            left -= len(chunk)
-
-
-def render_page(page: str, mapping: dict) -> str:
-    """@@TOKEN@@ 占位符替换(不能用 %-formatting:CSS/JS 的 % 会冲突)。"""
-    for key, val in mapping.items():
-        page = page.replace(key, val)
-    return page
-
-
-def pick_server(handler_cls, ports: range):
-    """在端口区间里挑一个空闲端口起 ThreadingHTTPServer。"""
-    from http.server import ThreadingHTTPServer
-
-    for p in ports:
-        try:
-            return ThreadingHTTPServer(("127.0.0.1", p), handler_cls)
-        except OSError:
-            continue
-    raise SystemExit(f"错误:{ports.start}~{ports.stop - 1} 端口都被占用")
-
-
-def open_browser(srv, delay: float = 0.3) -> str:
-    """延迟打开浏览器,返回服务 URL。"""
-    import threading
-    import webbrowser
-
-    url = f"http://127.0.0.1:{srv.server_address[1]}/"
-    threading.Timer(delay, lambda: webbrowser.open(url)).start()
-    return url
-
-
-class IdleQuit:
-    """页面关闭即退出:pagehide 发 /quit 后调 on_quit,超时窗口内无新请求才 shutdown
-    (排除刷新误触);handler 里每次请求前调 touch()。"""
-
-    def __init__(self, timeout: float = 1.5):
-        import time
-
-        self.timeout = timeout
-        self._last = time.time()
-        self.srv = None  # 服务起来后再绑
-
-    def touch(self) -> None:
-        import time
-
-        self._last = time.time()
-
-    def on_quit(self) -> None:
-        import threading
-
-        threading.Timer(2.0, self._check).start()
-
-    def _check(self) -> None:
-        import time
-
-        if time.time() - self._last > self.timeout:
-            self.srv.shutdown()
 
 
 # 浏览器编辑器通用自动保存:操作只标脏,60 秒(或页面隐藏)才真正落盘。

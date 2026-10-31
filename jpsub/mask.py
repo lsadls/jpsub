@@ -17,7 +17,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import settings, utils
+from . import settings, utils, webapp
 
 
 @dataclass
@@ -712,152 +712,17 @@ class _Picker:
         self.duration = video_duration(video)
         self.apply_msg = "空闲"
         self._img_seq = 0
-        self.idle = utils.IdleQuit()
+        self.app = webapp.App(self, _routes(self), ports=range(8765, 8775), idle=True)
 
-        from http.server import BaseHTTPRequestHandler
+    @property
+    def srv(self):
+        """HTTP 服务(``picker()`` 与验收脚本读它);实际由骨架持有。"""
+        return self.app.srv
 
-        picker = self
-
-        class H(BaseHTTPRequestHandler):
-            def log_message(self, *a):  # 静默访问日志
-                pass
-
-            def do_GET(self):
-                picker.idle.touch()
-                if self.path == "/":
-                    utils.http_page(self, _render_page(picker))
-                elif self.path == "/video":
-                    utils.http_video(self, video)
-                elif self.path == "/backups":  # GET:历史备份列表(前端 loadBks 用 GET)
-                    from .cli import _backup_names
-
-                    names = _backup_names(picker.work, "masks.json")
-                    utils.http_json(self, {"ok": True, "names": names})
-                elif self.path.startswith("/frame?"):
-                    import json
-                    import urllib.parse
-
-                    q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-                    t = float(q.get("t", ["0"])[0])
-                    try:
-                        data = frame_jpeg(video, t)
-                    except subprocess.CalledProcessError:
-                        self.send_error(500)
-                        return
-                    utils.http_bytes(self, data, "image/jpeg")
-                elif self.path.startswith("/img?"):
-                    import urllib.parse
-
-                    name = Path(
-                        urllib.parse.parse_qs(
-                            urllib.parse.urlparse(self.path).query
-                        ).get("name", [""])[0]
-                    ).name
-                    fp = _upload_dir() / name
-                    if not name or not fp.exists() or not fp.is_file():
-                        self.send_error(404)
-                        return
-                    body = fp.read_bytes()
-                    ctype = "image/png" if fp.suffix.lower() == ".png" else "image/jpeg"
-                    utils.http_bytes(self, body, ctype)
-                elif self.path == "/apply-status":
-                    utils.http_json(self, {"msg": picker.apply_msg})
-                elif self.path == "/exists":
-                    out = picker.video.with_name(picker.video.stem + ".masked.mp4")
-                    utils.http_json(self, {"exists": out.exists()})
-                else:
-                    self.send_error(404)
-
-            def do_POST(self):
-                import json
-
-                picker.idle.touch()
-                n = int(self.headers.get("Content-Length", 0))
-                body = self.rfile.read(n)
-                if self.path == "/quit":
-                    utils.http_json(self, {"ok": True})
-                    picker.idle.on_quit()
-                elif self.path == "/save":
-                    data = json.loads(body)
-                    items = [
-                        MaskEntry(
-                            float(m["start"]),
-                            float(m["end"]),
-                            int(m["x"]),
-                            int(m["y"]),
-                            int(m["w"]),
-                            int(m["h"]),
-                            str(m["effect"]),
-                            float(m.get("vol", 1.0)),
-                        )
-                        for m in data["items"]
-                    ]
-                    if not data.get("auto"):  # 自动保存只落盘,不建备份
-                        from .cli import _backup
-
-                        _backup(
-                            picker.work,
-                            picker.masks_path,
-                            name=str(data.get("name", "") or ""),
-                        )
-                    save_masks(items, picker.masks_path)
-                    utils.http_json(self, {"ok": True})
-                elif self.path == "/backups":
-                    from .cli import _backup_names
-
-                    names = _backup_names(picker.work, "masks.json")
-                    utils.http_json(self, {"ok": True, "names": names})
-                elif self.path == "/restore":
-                    try:
-                        name = ""
-                        try:
-                            name = str(json.loads(body).get("name", "") or "").strip()
-                        except Exception:  # noqa: BLE001
-                            pass
-                        if name:
-                            from .cli import _backup, _backup_src
-
-                            src = _backup_src(picker.work, name, "masks.json")
-                            if not src.is_file():
-                                raise FileNotFoundError(f"找不到备份:{src}")
-                            from .cli import _backup
-
-                            _backup(  # 还原前备份当前状态
-                                picker.work, picker.masks_path
-                            )
-                            picker.masks_path.write_bytes(src.read_bytes())
-                        else:  # 不选备份:还原到打开选取器时的状态
-                            if picker._initial:
-                                picker.masks_path.write_bytes(picker._initial)
-                            elif picker.masks_path.exists():
-                                picker.masks_path.unlink()
-                        utils.http_json(self, {"ok": True})
-                    except Exception as e:  # noqa: BLE001
-                        utils.http_json(self, {"ok": False, "err": str(e)})
-                elif self.path == "/upload":
-                    ctype = self.headers.get("Content-Type", "")
-                    if "boundary=" not in ctype:
-                        self.send_error(400)
-                        return
-                    # 手动解析 multipart(只取第一个文件部分)
-                    boundary = ctype.partition("boundary=")[2].encode()
-                    name = picker._save_upload(body, boundary)
-                    utils.http_json(self, {"name": name})
-                elif self.path == "/apply":
-                    threading.Thread(target=picker._apply, daemon=True).start()
-                    utils.http_json(self, {"ok": True})
-                elif self.path == "/cutclip":
-                    b2 = json.loads(body or b"{}")
-                    span = (float(b2["start"]), float(b2["end"]))
-                    threading.Thread(
-                        target=picker._cutclip, args=(span,), daemon=True
-                    ).start()
-                    utils.http_json(self, {"ok": True})
-                else:
-                    self.send_error(404)
-
-        self.srv = utils.pick_server(H, range(8765, 8775))
-        self.idle.srv = self.srv
+    @property
+    def idle(self):
+        """空闲退出(骨架创建);页面关闭/应用完成后触发关闭。"""
+        return self.app.idle
 
     def entries(self) -> list[MaskEntry]:
         return parse_masks(self.masks_path) if self.masks_path.exists() else []
@@ -944,8 +809,8 @@ def _entries_json(entries: list[MaskEntry]) -> str:
     )
 
 
-def _render_page(p: "_Picker") -> str:
-    return utils.render_page(_PAGE, {
+def _render_page(p: _Picker) -> str:
+    return webapp.render_page(_PAGE, {
         "@@TITLE@@": p.video.name,
         "@@DURF@@": fmt_t(p.duration),
         "@@DUR@@": f"{p.duration:.3f}",
@@ -954,6 +819,162 @@ def _render_page(p: "_Picker") -> str:
         "@@MASKS@@": _entries_json(p.entries()),
         "@@AUTOSAVE@@": utils.AUTOSAVE_JS,
     })
+
+
+# ---------------------------------------------------------------- 路由表
+# 每个端点一个模块级处理函数;路径/顺序与旧 do_GET/do_POST 的 if/elif 链一致。
+# 未命中由 webapp.App 统一回 404,故不再有兜底分支。
+
+
+def _h_index(req: webapp.Request) -> None:
+    req.page(_render_page(req.app))
+
+
+def _h_video(req: webapp.Request) -> None:
+    req.video(req.app.video)
+
+
+def _h_backups_get(req: webapp.Request) -> None:
+    """GET:历史备份列表(前端 loadBks 用 GET)。"""
+    from .cli import _backup_names
+
+    req.send_json({"ok": True, "names": _backup_names(req.app.work, "masks.json")})
+
+
+def _h_frame(req: webapp.Request) -> None:
+    try:
+        data = frame_jpeg(req.app.video, float(req.q("t", "0")))
+    except subprocess.CalledProcessError:
+        req.error(500)
+        return
+    req.bytes(data, "image/jpeg")
+
+
+def _h_img(req: webapp.Request) -> None:
+    name = Path(req.q("name", "")).name
+    fp = _upload_dir() / name
+    if not name or not fp.exists() or not fp.is_file():
+        req.error(404)
+        return
+    ctype = "image/png" if fp.suffix.lower() == ".png" else "image/jpeg"
+    req.bytes(fp.read_bytes(), ctype)
+
+
+def _h_apply_status(req: webapp.Request) -> None:
+    req.send_json({"msg": req.app.apply_msg})
+
+
+def _h_exists(req: webapp.Request) -> None:
+    out = req.app.video.with_name(req.app.video.stem + ".masked.mp4")
+    req.send_json({"exists": out.exists()})
+
+
+def _h_quit(req: webapp.Request) -> None:
+    req.send_json({"ok": True})
+    req.app.idle.on_quit()
+
+
+def _h_save(req: webapp.Request) -> None:
+    data = json.loads(req.body)
+    items = [
+        MaskEntry(
+            float(m["start"]),
+            float(m["end"]),
+            int(m["x"]),
+            int(m["y"]),
+            int(m["w"]),
+            int(m["h"]),
+            str(m["effect"]),
+            float(m.get("vol", 1.0)),
+        )
+        for m in data["items"]
+    ]
+    if not data.get("auto"):  # 自动保存只落盘,不建备份
+        from .cli import _backup
+
+        _backup(
+            req.app.work,
+            req.app.masks_path,
+            name=str(data.get("name", "") or ""),
+        )
+    save_masks(items, req.app.masks_path)
+    req.send_json({"ok": True})
+
+
+def _h_backups_post(req: webapp.Request) -> None:
+    from .cli import _backup_names
+
+    req.send_json({"ok": True, "names": _backup_names(req.app.work, "masks.json")})
+
+
+def _h_restore(req: webapp.Request) -> None:
+    try:
+        name = ""
+        try:
+            name = str(json.loads(req.body).get("name", "") or "").strip()
+        except Exception:  # noqa: BLE001
+            pass
+        if name:
+            from .cli import _backup, _backup_src
+
+            src = _backup_src(req.app.work, name, "masks.json")
+            if not src.is_file():
+                raise FileNotFoundError(f"找不到备份:{src}")
+
+            _backup(  # 还原前备份当前状态
+                req.app.work, req.app.masks_path
+            )
+            req.app.masks_path.write_bytes(src.read_bytes())
+        else:  # 不选备份:还原到打开选取器时的状态
+            if req.app._initial:
+                req.app.masks_path.write_bytes(req.app._initial)
+            elif req.app.masks_path.exists():
+                req.app.masks_path.unlink()
+        req.send_json({"ok": True})
+    except Exception as e:  # noqa: BLE001
+        req.send_json({"ok": False, "err": str(e)})
+
+
+def _h_upload(req: webapp.Request) -> None:
+    ctype = req.header("Content-Type")
+    if "boundary=" not in ctype:
+        req.error(400)
+        return
+    # 手动解析 multipart(只取第一个文件部分)
+    boundary = ctype.partition("boundary=")[2].encode()
+    req.send_json({"name": req.app._save_upload(req.body, boundary)})
+
+
+def _h_apply(req: webapp.Request) -> None:
+    threading.Thread(target=req.app._apply, daemon=True).start()
+    req.send_json({"ok": True})
+
+
+def _h_cutclip(req: webapp.Request) -> None:
+    b2 = json.loads(req.body or b"{}")
+    span = (float(b2["start"]), float(b2["end"]))
+    threading.Thread(target=req.app._cutclip, args=(span,), daemon=True).start()
+    req.send_json({"ok": True})
+
+
+def _routes(picker: _Picker) -> list[webapp.Route]:
+    """端点表(顺序与旧 if/elif 链一致);``picker`` 即 ``req.app``。"""
+    return [
+        webapp.Route("GET", "/", _h_index),
+        webapp.Route("GET", "/video", _h_video),
+        webapp.Route("GET", "/backups", _h_backups_get),
+        webapp.Route("GET", "/frame?", _h_frame, prefix=True),
+        webapp.Route("GET", "/img?", _h_img, prefix=True),
+        webapp.Route("GET", "/apply-status", _h_apply_status),
+        webapp.Route("GET", "/exists", _h_exists),
+        webapp.Route("POST", "/quit", _h_quit),
+        webapp.Route("POST", "/save", _h_save),
+        webapp.Route("POST", "/backups", _h_backups_post),
+        webapp.Route("POST", "/restore", _h_restore),
+        webapp.Route("POST", "/upload", _h_upload),
+        webapp.Route("POST", "/apply", _h_apply),
+        webapp.Route("POST", "/cutclip", _h_cutclip),
+    ]
 
 
 def fmt_t(t: float) -> str:
@@ -983,8 +1004,8 @@ def frame_jpeg(video: Path, t: float) -> bytes:
 
 def default_masks_path(video: Path) -> Path:
     """masks.json 默认放在视频工作目录的隐藏子目录 .jpsub/ 下。"""
-    from .cli import _work_of
     from . import handoff
+    from .cli import _work_of
 
     return handoff.masks_path(_work_of(video))
 
@@ -1307,11 +1328,7 @@ def picker(video: Path, masks_path: Path | None = None) -> None:
     masks_path = masks_path or default_masks_path(video)
     masks_path.parent.mkdir(parents=True, exist_ok=True)
     p = _Picker(video, masks_path)
-    url = utils.open_browser(p.srv)
-    print(
-        f"打码选取器:{url}(浏览器未自动打开时手动访问;关闭页面即退出;应用打码完成后自动退出)"
+    webapp.serve(
+        p.app,
+        "打码选取器:{url}(浏览器未自动打开时手动访问;关闭页面即退出;应用打码完成后自动退出)",
     )
-    try:
-        p.srv.serve_forever()
-    except KeyboardInterrupt:
-        pass

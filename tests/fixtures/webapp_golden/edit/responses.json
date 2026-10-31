@@ -1,0 +1,43 @@
+{
+ "endpoints": [
+  {
+   "method": "GET",
+   "path": "/",
+   "status": 200,
+   "ctype": "text/html; charset=utf-8",
+   "sha_len": [
+    26758,
+    "fdf92759ce5d04938edb6c680e235764e21a3396e6a095a6e182a9a85091573c"
+   ],
+   "body": null
+  },
+  {
+   "method": "GET",
+   "path": "/ping",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{}"
+  },
+  {
+   "method": "GET",
+   "path": "/trstatus",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{\"busy\": false, \"log\": []}"
+  },
+  {
+   "method": "GET",
+   "path": "/backups",
+   "status": 200,
+   "ctype": "application/json",
+   "body": "{\"ok\": true, \"names\": []}"
+  },
+  {
+   "method": "GET",
+   "path": "/no-such-endpoint",
+   "status": 404,
+   "ctype": "text/html;charset=utf-8",
+   "body": "<!DOCTYPE HTML>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        <style type=\"text/css\">\n            :root {\n                color-scheme: light dark;\n            }\n        </style>\n        <title>Error response</title>\n    </head>\n    <body>\n        <h1>Error response</h1>\n        <p>Error code: 404</p>\n        <p>Message: Not Found.</p>\n        <p>Error code explanation: 404 - Nothing matches the given URI.</p>\n    </body>\n</html>\n"
+  }
+ ]
+}
