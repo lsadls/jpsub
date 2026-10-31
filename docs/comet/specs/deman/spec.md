@@ -1,79 +1,102 @@
-# 自动去人（deman）：肤色 + 像素分布检测
+# 自动去人（deman）：从打码 UI 模块里独立出来
 
 ## Overview
 
-`jpsub` 提供自动去人能力 `deman`：对输入视频按固定粒度抽样，用肤色判据 + 像素分布判据定位肤色区域，输出与既有 `masks.json` 同构的矩形覆盖条目，交给既有 `jpsub maskapply` 应用。自动结果只写独立文件，不修改手工掩膜。
+`jpsub` 的打码有两条链路：手工选取器（`jpsub/mask.py` 的 `_Picker` + `apply_masks`）与自动去人（肤色 + 像素分布检测）。后者今天也住在 `jpsub/mask.py` 里（`jpsub/mask.py:997-1306`，约 310 行），与 1000 行 UI 代码混在一起。
 
-本次优化扩大肤色判据的召回范围：现行 RGB 规则与 YCbCr 规则取交集的判据对深色/阴影/暖色调皮肤漏检严重（参考片人工基线框内 `rgb_rule` 命中率中位数仅 27.8%）。优化后两条规则改为并集，并相应放宽像素分布筛选，在保持「不整屏误覆盖」底线的前提下提升召回。
+本 capability 把自动去人拆成 `jpsub.deman`：检测算法（肤色掩膜、区域筛选、跟踪合并）与它唯一对外入口 `detect_masks` 独立成模块，`mask.py` 只留手工工具链。ffprobe 的两个帮助函数 `video_size`/`video_duration` 移到 `jpsub/frames.py`（ffmpeg 层），使 `deman` 不必为了量尺寸而 import 打码 UI 模块。
 
-## 入口
+本 capability 不改变任何检测行为：算法、阈值、输出文件、条目结构、进度条与报错文案全部逐字保持原样。
 
-`jpsub mask --auto [video]` 非交互执行自动检测；不带 `--auto` 时 `jpsub mask` 仍是原手工选取器，行为与输出不变。
+## Requirement: 模块边界
 
-## Requirement: 肤色判据
+自动去人的实现只存在于 `jpsub/deman.py`。
 
-肤色掩膜由 RGB 肤色规则与 YCbCr 肤色规则**取并集**得到：任一规则判为肤色即视为肤色像素。两条规则的阈值相对现行版本下调，以纳入深色/阴影/暖色调皮肤；仍要求像素偏暖（R 通道不低于 G、B）以排除中性灰/冷色区域。不引入模型权重、外部服务或新增第三方依赖。检测目标是画面中所有满足判据的肤色区域，不预设 ROI，也不区分实拍或渲染来源。
+- `jpsub/deman.py` 公开：`detect_masks(video, fps=1.0, show_progress=True) -> list[MaskEntry]`、`auto_masks_path(video) -> Path`。
+- `jpsub/deman.py` 私有：`_SKIN_*` 阈值常量、`_require_numpy`、`_skin_mask`、`_skin_regions`、`_rect_overlap`、`_rect_iou`、`_union_rect`、`_sample_frames`、`_merge_tracks`。
+- `jpsub/mask.py` 保留：`build_filter`、`apply_masks`、`_Picker`、`picker`、`frame_jpeg`、`_upload_dir`。
+- `mask.py` 不得 import `deman`。
 
-### Scenario: 命中实拍真人肤色区域
+## Requirement: masks.json 数据层独立
 
-- WHEN 对参考片（`TAKUYA -タイト- 4話(終)`）执行 `jpsub mask --auto`
-- THEN 在人工基线覆盖的 16s、56s、1172s 时刻，输出各至少有一条时间区间覆盖该时刻的条目
-- AND 该时刻至少一条输出条目与同刻人工基线框相交面积大于 0
+`masks.json` 的格式与默认位置只有一处：`jpsub/masks.py`。
 
-### Scenario: 提升对照集召回
+- `jpsub/masks.py` 公开：`MaskEntry`、`parse_masks`、`save_masks`、`default_masks_path`。
+- 它不依赖 ffmpeg、PIL、`webapp`，也不 import `mask`/`deman`。
+- `mask.py`、`sensitive.py`、`cli.py`、`tests/verify_deman.py` 改为从 `masks` 导入；`mask.py` 不再重新导出这些名字。
 
-- WHEN 对 `output/` 下全部含人工标注的片子（8 部，共 251 个基线秒）执行 `jpsub mask --auto`
-- THEN 与人工基线相交命中的基线秒比例 ≥ 35%（现行实现实测 16%）
-- AND 覆盖基线框内 ≥ 50% 面积的命中比例 ≥ 15%（现行实现实测 5%）
+理由：`deman` 只需要 `MaskEntry`，若它仍从 `mask.py` 取，就会连带 import `webapp`，「检测逻辑可脱离浏览器单测」不成立。
 
-### Scenario: 无肤色内容时不覆盖
+### Scenario: deman 不拉起网页骨架
 
-- WHEN 对参考片执行 `jpsub mask --auto`
-- THEN 在 1200s、600s（画面无肤色内容）不存在覆盖该时刻的条目，或覆盖面积小于整帧 5%
+- WHEN 在干净进程执行 `python -c "import jpsub.deman, sys; print('jpsub.webapp' in sys.modules, 'jpsub.mask' in sys.modules)"`
+- THEN 输出 `False False`
+Acceptance: A2
 
-## Requirement: 区域筛选
+### Scenario: 算法代码只在 deman
 
-在肤色掩膜之上按像素分布筛选连通区域：块级连通、面积下限、外接矩形上限、填充率、灰度梯度上下限、亮度上限、亮度标准差上限、HSV 饱和度上限。筛选阈值随肤色判据放宽而相应放宽，但保留「不整屏误覆盖」底线：单条条目外接矩形面积必须小于整帧 60%。
+- WHEN 检索 `jpsub/mask.py`
+- THEN 不再出现 `_SKIN_`、`_skin_mask`、`_skin_regions`、`_merge_tracks`、`_sample_frames`、`detect_masks`、`auto_masks_path` 的定义
+- AND `jpsub/mask.py` 里没有 `import deman`
+Acceptance: A1
 
-### Scenario: 单条条目不整屏
+## Requirement: ffprobe 帮助函数下沉到 frames
 
-- WHEN 对对照集任意片子执行 `jpsub mask --auto`
-- THEN 每条输出条目的外接矩形面积小于整帧 60%
+`video_size(video)` 与 `video_duration(video)` 从 `jpsub/mask.py` 移到 `jpsub/frames.py`，实现逐字不变。
 
-## Requirement: 输出格式与落盘
+- `mask.py`、`edit.py`、`home.py`、`sensitive.py`、`tests/verify_deman.py` 改为从 `jpsub.frames` 导入。
+- `deman.py` 从 `jpsub.frames` 导入这两个函数（不再依赖 `mask` 的 UI 部分）。
 
-输出写入被处理视频同目录的 `.jpsub/masks.auto.json`，与 `masks.json` 同构（`start`/`end`/`x`/`y`/`w`/`h`/`effect`/`vol`），可被 `jpsub.mask.parse_masks` 解析。不修改、不删除、不合并手工 `masks.json`。
+### Scenario: 导入 deman 不拉起网页骨架
 
-### Scenario: 产出可解析的独立掩膜文件
+- WHEN 在干净进程执行 `python -c "import jpsub.deman, sys; print('jpsub.webapp' in sys.modules, 'numpy' in sys.modules)"`
+- THEN 输出 `False False`
+- AND `numpy` 只在 `detect_masks` 调用时通过 `_require_numpy()` 延迟导入
+Acceptance: A2
 
-- WHEN 对验证视频执行 `jpsub mask --auto`
-- THEN 生成 `<video_dir>/.jpsub/masks.auto.json`
-- AND `jpsub.mask.parse_masks` 可成功解析该文件，条目数大于 0
-- AND 每条含合法 `start < end`、`w > 0`、`h > 0` 与 `effect` 字段
-- AND 手工 `masks.json` 内容未被修改
+## Requirement: 检测行为逐字不变
 
-## Requirement: 采样粒度
+算法、阈值、输出与文案完全保持改动前的实现。
 
-按每秒 1 帧抽样检测；连续命中的采样时刻合并为秒级连续区间条目。
+- `detect_masks` 的抽样粒度（`fps` 默认 1.0）、进度条（`tqdm`，`desc="自动去人检测"`，`unit="帧"`）、条目生成规则与排序键 `(start, x, y)` 不变。
+- `auto_masks_path(video)` 仍是 `<work>/.jpsub/masks.auto.json`（与 `masks.json`、`masks.sensitive.json` 同目录、不同名）。
+- 缺 numpy 时的 `SystemExit` 文案逐字不变：`自动去人需要 numpy(可选依赖)。安装:\`pip install "jpsub[auto]"\` 或 \`pip install numpy\``。
 
-### Scenario: 每秒抽样并合并区间
+### Scenario: 数值等价
 
-- WHEN 自动检测在连续多个采样秒都命中肤色区域
-- THEN 输出把这些采样秒合并为覆盖该连续时间段的一条区间条目，而非逐秒的碎片条目
+- WHEN 用同一批合成 RGB 帧与同一组采样秒，分别跑改动前（`git show HEAD:jpsub/mask.py` 的私有函数）与改动后的 `jpsub.deman`
+- THEN `_skin_mask` 输出的布尔掩膜逐元素相同
+- AND `_skin_regions` 的矩形列表相同
+- AND `_merge_tracks` 的条目（时间区间 + 矩形 + effect）相同
+- AND `auto_masks_path` 与 `default_masks_path` 的相对位置相同
+Acceptance: A3
 
-## Requirement: 覆盖应用
+## Requirement: 命令行行为不变
 
-自动条目可由既有 `jpsub maskapply` 直接应用，默认效果为 `color:000000`。
+- `jpsub mask --auto` 的参数解析、执行路径与输出位置不变；`--masks`/`--output` 覆盖仍生效。
+- `jpsub maskapply` 的行为与文案不变。
+- 手工选取器（端口 8765-8775、页面、14 条路由、空闲退出）不变。
 
-### Scenario: 应用后目标区域被覆盖
+### Scenario: 缺 numpy 的报错不变
 
-- WHEN 用自动掩膜执行 `jpsub maskapply <参考片>`
-- THEN 生成 `.masked.mp4`
-- AND 采样时刻 16s、56s、1172s 下，同刻手工基线框区域内至少 80% 像素为纯黑（RGB 各通道 ≤ 8）
-- AND 输出视频时长 1261.27s（±0.5s）与 30fps 同原片一致
+- WHEN 在没有 numpy 的环境执行 `jpsub mask <video> --auto`
+- THEN 报上述安装提示并以非零退出码结束
+Acceptance: A4
 
-## 不变量
+## Requirement: 文档与回归
 
-- 既有无参 `jpsub mask` 选取器与 `jpsub maskapply` 的行为与输出保持不变。
-- `masks.json` 字段格式与 `MaskEntry`/`parse_masks`/`save_masks`/`build_filter`/`apply_masks` 实现不变。
-- 不新增第三方依赖，不访问外部服务。
+- `docs/mask.md` 的「自动去人」小节补充实现位置（`jpsub/deman.py`）；`CHANGELOG.md` 记录拆分。
+- 既有验收脚本全部通过，`ruff check jpsub/` 无新增告警。
+
+### Scenario: 文档记录
+
+- WHEN 查看 `docs/mask.md` 的「自动去人」小节与 `CHANGELOG.md`
+- THEN 都能看到自动去人的实现位置（`jpsub/deman.py`）与本次拆分记录
+Acceptance: A5
+
+### Scenario: 全量回归
+
+- WHEN 依次运行 `tests/verify_pipeline.py`、`tests/verify_port_tools.py`、`tests/verify_webapp.py`、`tests/verify_home_timeline.py`、`tests/verify_upload_local.py`、`tests/verify_workdir.py`、`tests/verify_deman_split.py`、`python -m py_compile jpsub/*.py`
+- THEN 全部退出码为 0
+- AND `ruff check jpsub/` 的告警数不高于改动前
+Acceptance: A6
