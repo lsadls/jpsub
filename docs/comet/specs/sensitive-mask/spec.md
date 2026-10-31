@@ -1,102 +1,84 @@
-# 敏感文字自动打码（sensitive-mask）
+# 敏感词表：只有文件一个来源（sensitive-words-file）
 
 ## Overview
 
-`jpsub mask --sensitive` 依据独立敏感词清单，自动把画面内烧录/绘制的日文文本中的敏感词用遮挡块盖掉，产出与手工打码同构的条目到独立掩膜文件，由既有 `jpsub maskapply` 应用。定位优先使用百度 OCR 含位置版接口；含位置版额度或可用性用尽后降级为算法定位。本能力不改变既有手工打码与自动去人（`--auto`）的行为。
+`jpsub mask --sensitive` 的词表原先有三个来源：`--sensitive-words`、`<工作目录>/sensitive.txt`、`<程序目录>/sensitive.txt`，都不存在时回退到 `jpsub/sensitive.py` 里硬编码的 24 个词。
 
-## 词表来源
+本 capability 删掉内置表，词表只从文件读；找不到词表就报错。这样「现在按哪份词表打码」永远只有一个答案，用户增删 `sensitive.txt` 里的词即刻生效，也不会出现「删掉某个词后它反而被内置表命中」。
 
-代码里**没有**内置词条。词表一律来自文件，按以下优先级取第一个存在且非空的：
+匹配、定位、合并逻辑与输出文件都不变。
 
-1. `--sensitive-words <path>`（显式指定）
-2. `<工作目录>/sensitive.txt`
-3. `<程序目录>/sensitive.txt`（随仓库分发，与 `glossary.txt` 同类）
+## Requirement: 无内置词表
 
-都没有时命令 `SystemExit`，提示放词表或用 `--sensitive-words` 指定。词表为 UTF-8 文本，每行一词，`#` 起始为注释，空行忽略；匹配是精确子串匹配，词表可含 OCR 常见错字变体以免漏判。
+代码里不再有任何默认词条。
 
-## Requirement: word-list 敏感词清单与匹配
+- `jpsub/sensitive.py` 不含 `DEFAULT_WORDS`，也不含等价的硬编码词条列表。
+- 仓库根的 `sensitive.txt` 是程序级词表，随仓库分发（与 `glossary.txt` 同类）；它是数据文件，不是代码里的默认值。
 
-敏感判定只依据敏感词清单，不对全部汉字打码，也不复用 glossary。词表按「词表来源」一节的优先级取一个文件。词表文件为 UTF-8 文本，每行一个词，`#` 起始为注释，空行忽略。匹配规则为对画面 OCR 原文的**精确子串匹配**，命中即为一个需要打码的词实例；词表内容不含某文字时该文字永不被框选。
+### Scenario: 删词即失效
 
-### Scenario: 词表生效与边界
+- WHEN 从生效词表文件中删除某个词
+- THEN 该词不再产生任何遮挡条目
+- AND 不会因为「内置表里还有」而继续命中
+Acceptance: A1
 
-- WHEN 工作目录存在 `sensitive.txt` 且未指定 `--sensitive-words`
-- THEN 该文件内容整体作为生效词表（不再有任何内置词条兜底）
-- AND 未列入词表的普通文字（如画面标题、普通对白用词）不产生任何遮挡条目
+## Requirement: 找不到词表就报错
 
-## Requirement: text-source 复用已有 OCR 原文
+`load_words(work, path=None)` 按以下顺序找词表，取第一个存在且非空的文件：
 
-打码流程总在 OCR 之后执行，并复用工作目录已有的 OCR 文本，不额外做全量逐帧 OCR：优先读取 `<工作目录>/.jpsub/segments.json` 中各段的 `text`（画面 OCR 原文）作为匹配输入；该文件缺失时，才对工作目录中的帧执行既有无位置版 OCR 取得文本。匹配对象只有画面原文，不匹配本程序烧录的中文字幕译文（`tr`）。
+1. `path`（`--sensitive-words`，显式指定）
+2. `<work>/sensitive.txt`
+3. `<程序目录>/sensitive.txt`
 
-### Scenario: 复用已有文本不重复消耗额度
+都没有时 `raise SystemExit`，文案：`错误:找不到敏感词表。请在工作目录或程序目录放 sensitive.txt(每行一词,# 注释),或用 --sensitive-words 指定。`
 
-- WHEN 工作目录已存在 `segments.json`
-- THEN 命令不调用无位置版 OCR 接口读取文本
-- AND 敏感判定结果只由 `text` 字段（原文）产生，`tr` 字段不参与匹配
+- `--sensitive-words` 指向不存在的文件时报错（文案含该路径），不回退到其它候选。
+- 词表文件存在但只有注释/空行时，按「没有词表」处理（同样报错，不静默按空表跑）。
 
-## Requirement: position-ocr 含位置版定位
+### Scenario: 无词表时报错而非静默
 
-敏感词的像素框优先由百度 OCR 含位置版接口（`accurate`、`general`）给出：对存在命中的时间区间取代表帧（区间中点），该帧只发起一次含位置版请求，取得按行的文字与行框；在命中词所在行的行框内，按该行文本的字符序号与词长占行宽的比例切出**命中词整体一个框**（粒度见 D6），并把框裁剪到画面范围内。含位置版请求只在有命中的区间发起，同一时刻的帧只识别一次。
+- WHEN 工作目录与程序目录都没有 `sensitive.txt`，且未指定 `--sensitive-words`
+- THEN 命令以 `SystemExit` 结束，文案含「找不到敏感词表」与 `--sensitive-words`
+- AND 不写出任何 `masks.sensitive.json`
+Acceptance: A2
 
-### Scenario: 含位置版给出整词框
+## Requirement: 词表文件格式与优先级
 
-- WHEN 某字幕段原文含词表中的词且含位置版接口有可用额度
-- THEN 该段产出的遮挡框覆盖该词在该帧中的文字区域
-- AND 每个被定位的帧只发起一次含位置版请求
+- UTF-8 文本，每行一个词；`#` 起始的行是注释，空行忽略；行首尾空白去掉。
+- 工作目录 `sensitive.txt` 优先于程序目录 `sensitive.txt`（同名不同内容时以工作目录为准）。
+- 匹配仍是对画面 OCR 原文的精确子串匹配，不区分大小写以外的任何规则变化。
 
-## Requirement: algo-fallback 算法降级定位
+### Scenario: 工作目录覆盖程序目录
 
-`--sensitive-locate` 取 `auto`（默认）、`ocr`、`algo`：`auto` 在含位置版接口额度/可用性用尽（如额度耗尽或接口报错）时自动降级；`algo` 强制使用算法定位；`ocr` 强制使用含位置版。算法定位不调用含位置版接口，在帧内复用主流程的文字掩膜（局部对比 + 亮度门槛）做水平投影分组、检测文字行并按 y 排序，再按「行宽 ÷ 行高」估算的行容量把该段 OCR 原文的各行对应到容量刚好匹配的行框（容量差异过大则跳过该行），在行框内按字符序号比例切出命中词框。对应不上或检测不到文字行时跳过（宁可漏框，不误盖）。位置版不可用不得导致命令失败。
+- WHEN 工作目录与程序目录都存在 `sensitive.txt` 且内容不同
+- THEN `load_words` 返回工作目录那份的词条
+Acceptance: A3
 
-### Scenario: 位置版用尽仍产出掩膜
+## Requirement: 文档与帮助文案一致
 
-- WHEN 以 `--sensitive-locate algo` 运行（或含位置版额度已用尽时以 `auto` 运行）
-- THEN 命令正常结束并产出合格掩膜文件
-- AND 该次运行不调用含位置版接口
+- `jpsub mask --sensitive-words` 的 help 不再提「内置词表」。
+- `docs/mask.md` 的敏感词小节说明词表只有文件来源，并列出查找顺序。
+- `CHANGELOG.md` 记录本次行为变化（删掉内置表；缺词表时报错）。
 
-## Requirement: time-align 时间区间与字幕段对齐
+### Scenario: 文案与行为一致
 
-遮挡条目的时间区间以 `segments.json` 的字幕段为单位：命中段的区间 = 该段 `start - pad` 到 `end + pad`，`pad` 由 `--sensitive-pad` 指定，默认 0.5 秒；区间下界不小于 0，上界不超过视频时长。相邻段中位置高度重合且命中同一敏感词的框合并为一条，避免产生大量碎条目。
+- WHEN 查看 `jpsub mask --help` 与 `docs/mask.md`
+- THEN 都不再出现「内置默认词表」的说法
+Acceptance: A4
 
-### Scenario: 时间区间随字幕段外扩
+## Requirement: 回归
 
-- WHEN 命中段的 `start`/`end` 为给定值且 `--sensitive-pad` 使用默认值
-- THEN 产出条目的时间区间为该段 `start-0.5` 到 `end+0.5`
-- AND 时间区间连续且位置与词相同的相邻段只产生一条条目
+- `tests/verify_sensitive_words.py` 覆盖：无 `DEFAULT_WORDS`、无词表报错、`--sensitive-words` 指向不存在文件报错、工作目录优先、注释与空行跳过、`sensitive.txt` 入库且能被 `load_words` 读到。
+- 既有验收脚本与 `py_compile` 全部通过，`ruff check jpsub/` 无新增告警。
 
-## Requirement: output-file 输出独立掩膜文件
+### Scenario: sensitive.txt 入库并被读到
 
-结果写入 `<工作目录>/.jpsub/masks.sensitive.json`，结构为与手工 `masks.json` 相同的条目数组（`start`/`end`/`x`/`y`/`w`/`h`/`effect`/`vol`），条目按 `start` 升序排列，`effect` 为 `color:000000`、`vol` 为 1.0，可被 `jpsub.mask.parse_masks` 解析并由 `jpsub maskapply` 应用，也可人工增删改。命令不修改、不覆盖、不删除手工 `masks.json` 及其它既有工作目录文件。
+- WHEN 在仓库根运行 `load_words`（工作目录无 `sensitive.txt`）
+- THEN 返回程序目录 `sensitive.txt` 的词条，且该文件被 git 跟踪
+Acceptance: A5
 
-### Scenario: 输出可解析且不覆盖既有文件
+### Scenario: 全量回归
 
-- WHEN 工作目录含手工 `masks.json` 时运行 `jpsub mask --sensitive`
-- THEN 生成 `.jpsub/masks.sensitive.json` 且可被 `parse_masks` 解析为合法条目
-- AND 手工 `masks.json` 的内容与哈希保持不变
-
-## Requirement: cli-switch CLI 开关与共存
-
-入口为既有 `jpsub mask` 子命令上的非交互开关：`--sensitive` 触发自动敏感打码，`--sensitive-words <path>`、`--sensitive-pad <sec>`、`--sensitive-locate auto|ocr|algo` 为可选参数。未给出 `--sensitive` 时命令行为与既有版本一致（仍进入交互选取器，不产生任何新文件）。与另一 change 的自动去人开关 `--auto` 在设计上各自独立：本 change 只新增 `--sensitive*` 参数，且仅在 `--sensitive` 为真时生效，不改动 `--auto` 相关代码路径；两类结果写入不同文件，互不覆盖。（`--auto` 属另一 change，本 change 的分支内不含该参数。）
-
-### Scenario: 开关独立且默认行为不变
-
-- WHEN 不带 `--sensitive` 运行 `jpsub mask`
-- THEN 不产生 `.jpsub/masks.sensitive.json`，既有交互打码与结果文件行为不变
-- AND 本 change 对 `jpsub mask` 的改动只在 `--sensitive` 为真时生效（`--auto` 与其它既有分支不受影响）
-
-## Requirement: docs-sync 文档同步
-
-`docs/mask.md` 记录新开关、词表维护方式（`sensitive.txt` / `--sensitive-words`）与降级行为；`changelog.md` 记录本次新增能力。
-
-### Scenario: 文档与实现一致
-
-- WHEN 查阅 `docs/mask.md` 与 `changelog.md`
-- THEN 能查到 `--sensitive`、`--sensitive-words`、`--sensitive-pad`、`--sensitive-locate` 的说明与词表维护方式
-- AND 文档描述的默认值与实现一致
-
-## 不变量
-
-- 手工 `masks.json`、`MaskEntry`/`parse_masks`/`save_masks` 契约与 `jpsub maskapply` 行为不变。
-- 百度 OCR 侧只新增「含位置版定位」调用路径：不改动 `_call` 既有传参、语言设置、额度状态文件机制与 QPS 重试逻辑，不新增接口。
-- 未指定新开关时，`jpsub mask` 与 `jpsub run` 的既有行为完全不变。
-- 遮挡只覆盖命中敏感词的小框，不整块覆盖画面；无法可靠定位时漏框而不是误盖。
+- WHEN 运行 `tests/verify_sensitive_words.py` 与既有六个验收脚本
+- THEN 全部退出码 0
+Acceptance: A6
