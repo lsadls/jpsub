@@ -20,13 +20,9 @@ import tempfile
 from pathlib import Path
 
 from . import handoff, workdir
-from .mask import (
-    MaskEntry,
-    frame_jpeg,
-    save_masks,
-    video_duration,
-    video_size,
-)
+from .frames import video_duration, video_size
+from .mask import frame_jpeg
+from .masks import MaskEntry, save_masks
 
 # 内置默认敏感词表(多字词;单字通用词如「死」「堕」「雌」误盖风险高,默认不启用)
 DEFAULT_WORDS: tuple[str, ...] = (

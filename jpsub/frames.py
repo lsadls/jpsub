@@ -14,6 +14,47 @@ from . import settings
 _DIFF_SIZE = (128, 32)
 
 
+def video_size(video: Path) -> tuple[int, int]:
+    r = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=p=0",
+            str(video),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    w, h = r.stdout.strip().split(",")[:2]
+    return int(w), int(h)
+
+
+def video_duration(video: Path) -> float:
+    r = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
+            str(video),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return float(r.stdout.strip())
+
+
 def extract_frames(
     video: Path,
     out_dir: Path,

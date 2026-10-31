@@ -1,0 +1,321 @@
+schema: comet.native.v4
+name: deman
+language: zh-CN
+phase: archive
+status: active
+state_version: 10
+brief: brief.md
+document_constraints_version: 3
+shape_confirmation_hash: ea530e443e15724c8a16e9e8db771a98d76e43408217c96c76886f62b9820ddb
+spec_changes:
+  - capability: deman
+    operation: modify
+    source: specs/deman/spec.md
+workspace:
+  isolation: current
+  change_branch: main
+  target_branch: main
+  finish: null
+loop:
+  stage: archive-ready
+  goal_cycle: 2
+  iteration: 1
+  attempt: 1
+  retry_epoch: 0
+  failed_iteration_count: 0
+  no_progress_count: 0
+  execution_failure_count: 0
+  previous_unresolved_ids: []
+  next_action: archive
+acceptance:
+  - id: A1
+    source: brief.md
+    text: A1：模块边界：`jpsub/deman.py` 存在并公开 `detect_masks` 与
+      `auto_masks_path`；`mask.py` 里不再有
+      `_SKIN_*`、`_skin_mask`、`_skin_regions`、`_merge_tracks`、`_sample_frames`、`detect_masks`、`auto_masks_path`；`mask.py`
+      不 import `deman`；`masks.json` 数据层在
+      `masks.py`，`video_size`/`video_duration` 在 `frames.py`。
+    result: passed
+    reason:
+      text: deman.py:23,254 公开 auto_masks_path/detect_masks；mask.py 无
+        _SKIN_*/_skin_mask/_skin_regions/_merge_tracks/_sample_frames/detect_masks/auto_masks_path
+        定义；mask.py 从 .masks 取数据层、从 .frames 取 ffprobe、无 import deman；masks.py 提供
+        MaskEntry/parse_masks/_parse_items/save_masks/default_masks_path；frames.py
+        的 video_size/video_duration 与 HEAD 逐字相同
+      truncated: false
+  - id: A2
+    source: brief.md
+    text: A2：导入隔离：干净进程 `import jpsub.deman` 不触发 `import numpy`；`sys.modules` 不含
+      `jpsub.webapp`。
+    result: passed
+    reason:
+      text: 干净进程 import jpsub.deman → numpy False、webapp False、mask
+        False；_require_numpy 只在 detect_masks/_sample_frames 路径调用；masks.py 只依赖
+        json/dataclass/Path/workdir；依赖图
+        deman→masks/frames/workdir、mask→masks/frames、masks→workdir 无环
+      truncated: false
+  - id: A3
+    source: brief.md
+    text: A3：数值等价：改动前捕获的 golden（同一批合成 RGB 帧、同一组采样秒）在
+      `_skin_mask`/`_skin_regions`/`_merge_tracks` 上与改动后逐项相同；`auto_masks_path` 与
+      `default_masks_path` 的相对位置不变。
+    result: passed
+    reason:
+      text: AST 对比：deman 25/27、masks 5/5、frames 2/2 与 HEAD 一致（唯一差异 auto_masks_path
+        的等价内联 + 新增 AUTO_NAME）；数值对比 49 帧 × _skin_mask/_skin_regions、300 组矩形工具、200
+        组 _merge_tracks 全 0 差异；golden 用 HEAD 函数独立重算一致；端到端 3 秒合成视频 detect_masks
+        旧=新；auto_masks_path 相对位置不变
+      truncated: false
+  - id: A4
+    source: brief.md
+    text: A4：命令行行为不变：`jpsub mask --auto` 缺 numpy 时的 `SystemExit` 文案逐字不变；带
+      `--masks`/`--output` 时落盘位置不变；`maskapply` 行为不变。
+    result: passed
+    reason:
+      text: 真跑 CLI：旧包与工作区 mask --auto 的输出文案、tqdm desc/unit/total、落盘 JSON 逐字节相同；缺 numpy
+        的 SystemExit 文案两侧逐字相同；maskapply 仍走 mask.apply_masks +
+        masks.default_masks_path；picker 默认路径仍为
+        WorkDir.of(video).masks，verify_webapp 71 项通过
+      truncated: false
+  - id: A5
+    source: brief.md
+    text: A5：文档与 CHANGELOG 记录本次拆分。
+    result: passed
+    reason:
+      text: docs/deman.md 存在并列入 docs/index.md；docs/mask.md 指明实现位置
+        jpsub/deman.py；CHANGELOG 记录拆分与新增测试/golden
+      truncated: false
+  - id: A6
+    source: brief.md
+    text: A6：全量回归：`verify_pipeline`/`verify_port_tools`/`verify_webapp`/`verify_home_timeline`/`verify_upload_local`/`verify_workdir`/`py_compile`
+      全部通过，`ruff check jpsub/` 无新增告警。
+    result: passed
+    reason:
+      text: 8 个验收脚本全绿（deman_split 45、workdir 121、pipeline 37、port_tools 35、webapp
+        71、home_timeline、upload_local）+ py_compile 0；ruff 48 条与 HEAD 一致，仅 F821
+        np 从 mask.py 位移到 deman.py
+      truncated: false
+builder_handoff:
+  candidate_id: 4f0e607e-c5f1-4c64-a498-e1df969ab116
+  identity_provider: skill-coordinated
+  builder_execution_ref: skill-coordinated:builder:e3a1ce5a-ddb2-4e53-baae-28857216853e
+  iteration: 1
+  summary:
+    text: 把自动去人（310 行、15 个阈值常量）从 jpsub/mask.py 拆成 jpsub/deman.py；为让 deman 不依赖打码
+      UI，masks.json 数据层（MaskEntry/parse_masks/save_masks/default_masks_path）独立到
+      jpsub/masks.py，ffprobe 的 video_size/video_duration 下沉到
+      jpsub/frames.py。算法、阈值、输出文件、进度条与缺 numpy 的报错文案逐字不变，数值由改动前捕获的 golden 钉住。
+    truncated: false
+  addressed_acceptance_ids:
+    - A1
+    - A2
+    - A3
+    - A4
+    - A5
+    - A6
+  acceptance_review:
+    - id: A1
+      status: implemented-with-evidence
+      evidence:
+        - jpsub/deman.py
+        - jpsub/masks.py
+        - jpsub/mask.py
+        - jpsub/frames.py
+        - tests/verify_deman_split.py:74-130
+      note: deman.py 公开 detect_masks/auto_masks_path，私有
+        _SKIN_*/_skin_*/_rect_*/_sample_frames/_merge_tracks 共 309 行；mask.py 从
+        1322 行降到 968 行，只留
+        build_filter/apply_masks/_Picker/picker/frame_jpeg/_upload_dir；masks.py
+        承载 masks.json 数据层；frames.py 承载 video_size/video_duration。AST 检查确认 deman
+        不 import mask/webapp，mask 不 import deman，masks 不 import mask/deman。
+    - id: A2
+      status: implemented-with-evidence
+      evidence:
+        - jpsub/deman.py:1-20
+        - tests/verify_deman_split.py:134-160
+      note: numpy 只在 detect_masks/_sample_frames 内经 _require_numpy() 延迟导入；干净子进程 import
+        jpsub.deman 后 numpy/webapp/mask 均不在 sys.modules（实测 False False False）；伪造
+        sys.modules['numpy']=None 时 SystemExit 文案与改动前逐字相同。
+    - id: A3
+      status: implemented-with-evidence
+      evidence:
+        - tests/fixtures/deman_golden/numeric.json
+        - tests/verify_deman_split.py:166-230
+      note: 改动前用 jpsub.mask 的私有函数在 6 张合成帧（肤色块/深色皮肤/中性灰/双块/固定种子噪点/整屏肤色）上捕获
+        skin_true、skin 掩膜 sha、_skin_regions 矩形，以及一组 _merge_tracks
+        结果；拆分后逐项相等。masks.auto.json 仍与 masks.json 同目录（.jpsub/）不同名。
+    - id: A4
+      status: implemented-with-evidence
+      evidence:
+        - jpsub/cli.py:1229-1232
+        - tests/verify_deman_split.py:234-252
+      note: cli 的 --auto 分支改从 deman 取
+        auto_masks_path/detect_masks，save_masks/default_masks_path 改从 masks
+        取；argparse 的 --auto 解析结果不变（True/False）；maskapply 仍走 mask.apply_masks +
+        masks.default_masks_path。
+    - id: A5
+      status: implemented-with-evidence
+      evidence:
+        - docs/deman.md
+        - docs/index.md:9
+        - docs/mask.md:62-64
+        - CHANGELOG.md:11-12
+      note: 新增 docs/deman.md（入口、流程、15 个阈值表、依赖隔离），docs/index.md 列入，docs/mask.md
+        的自动去人小节补实现位置，CHANGELOG 记录拆分与新验收脚本。
+    - id: A6
+      status: implemented-with-evidence
+      evidence:
+        - tests/verify_deman_split.py
+        - tests/verify_port_tools.py
+        - tests/verify_webapp.py
+        - tests/verify_workdir.py
+        - tests/verify_pipeline.py
+        - tests/verify_home_timeline.py
+        - tests/verify_upload_local.py
+      note: verify_deman_split 45 项、port_tools 35、webapp 71、workdir 121、pipeline
+        37、home_timeline、upload_local 全部 exit 0；py_compile 全模块通过；ruff check
+        jpsub/ 48 条，与改动前一致（无新增）。
+  checks:
+    - name:
+        text: verify_deman_split.py
+        truncated: false
+      result: passed
+      note:
+        text: 45 项,失败 0 项
+        truncated: false
+    - name:
+        text: verify_port_tools.py
+        truncated: false
+      result: passed
+      note:
+        text: 35 项,失败 0 项
+        truncated: false
+    - name:
+        text: verify_webapp.py
+        truncated: false
+      result: passed
+      note:
+        text: 71 项,失败 0 项
+        truncated: false
+    - name:
+        text: verify_workdir.py
+        truncated: false
+      result: passed
+      note:
+        text: 121 项,失败 0 项
+        truncated: false
+    - name:
+        text: verify_pipeline.py
+        truncated: false
+      result: passed
+      note:
+        text: 37 项,失败 0 项
+        truncated: false
+    - name:
+        text: verify_home_timeline.py
+        truncated: false
+      result: passed
+      note:
+        text: exit 0
+        truncated: false
+    - name:
+        text: verify_upload_local.py
+        truncated: false
+      result: passed
+      note:
+        text: exit 0
+        truncated: false
+    - name:
+        text: py_compile jpsub/*.py
+        truncated: false
+      result: passed
+      note:
+        text: exit 0
+        truncated: false
+    - name:
+        text: ruff check jpsub/
+        truncated: false
+      result: passed
+      note:
+        text: 48 条,与改动前基线一致,无新增
+        truncated: false
+    - name:
+        text: import jpsub.deman 隔离
+        truncated: false
+      result: passed
+      note:
+        text: numpy/webapp/mask 均不在 sys.modules
+        truncated: false
+  checks_truncated: false
+  known_limits:
+    - text: tests/verify_deman.py（端到端准确率对照）需要真实参考视频，本次未运行
+      truncated: false
+    - text: jpsub/ 仍有 48 条 ruff 告警，均为改动前既有；其中 deman.py 的 F821 np 是原 mask.py
+        里同样的注解写法（from __future__ import annotations 下不报错）
+      truncated: false
+    - text: home 列表的 ass 字段仍用 name 而非 stem（改动前既有不一致，未在本次范围）
+      truncated: false
+  known_limits_truncated: false
+  review: null
+  submitted_at: 2026-10-31T04:12:56.519Z
+blockers: []
+verification:
+  candidate_id: 4f0e607e-c5f1-4c64-a498-e1df969ab116
+  identity_provider: skill-coordinated
+  verifier_execution_ref: skill-coordinated:verifier:2b281216-8673-4576-9eff-ae6da7a8fc03
+  iteration: 1
+  attempt: 1
+  assurance: skill-coordinated
+  verdict: pass
+  checks: []
+  summary:
+    text: 纯搬运成立：33 个待迁符号中 32 个与 HEAD 逐字（AST）一致，唯一源码差异是 auto_masks_path 的等价内联；数值等价在
+      49 帧/300 矩形/200 合并用例上零差异；CLI 参数、进度条文案、落盘内容、缺 numpy 文案全部逐字不变；模块边界与依赖方向符合
+      brief/spec；全量回归与 ruff 无新增。判 pass。
+    truncated: false
+  risks:
+    - text: deman.py 的 -> np.ndarray 注解靠 from __future__ import annotations 才不报错（HEAD
+        mask.py 同一条 F821 位移），去掉 future 导入会 NameError
+      truncated: false
+    - text: verify_deman_split 的 A4 只做 argparse/源码文本断言，未真跑 mask --auto 与缺 numpy 的 CLI
+        路径
+      truncated: false
+    - text: deman_golden 只有 6 张 128×72 固定帧，覆盖不到 8 像素网格边界与非整倍数尺寸
+      truncated: false
+  risks_truncated: false
+  completed_at: 2026-10-31T04:15:53.466Z
+history:
+  - goal_cycle: 1
+    iteration: 1
+    attempt: 0
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: Native confirmed acceptance criteria changed
+      truncated: false
+    completed_at: 2026-10-31T04:12:49.532Z
+  - goal_cycle: 2
+    iteration: 1
+    attempt: 1
+    outcome: pass
+    unresolved_ids: []
+    summary:
+      text: 纯搬运成立：33 个待迁符号中 32 个与 HEAD 逐字（AST）一致，唯一源码差异是 auto_masks_path 的等价内联；数值等价在
+        49 帧/300 矩形/200 合并用例上零差异；CLI 参数、进度条文案、落盘内容、缺 numpy 文案全部逐字不变；模块边界与依赖方向符合
+        brief/spec；全量回归与 ruff 无新增。判 pass。
+      truncated: false
+    completed_at: 2026-10-31T04:15:53.466Z
+history_overflow:
+  dropped_entries: 0
+  first_dropped_at: null
+  last_dropped_at: null
+  outcome_counts:
+    pass: 0
+    fail: 0
+    blocked: 0
+    execution-error: 0
+    recovery: 0
+verification_result: pass
+verification_report: verification.md
+archived: false
+created_at: 2026-10-31T04:07:14.479Z

@@ -6,6 +6,7 @@
 - faq.md 常见问题
 - home.md 浏览器主页
 - install.md 源码运行准备
+- deman.md 自动去人检测（肤色 + 像素分布）
 - mask.md 打码与静音
 - perf.md 翻译性能调优
 - settings.md .env 配置详解

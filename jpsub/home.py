@@ -959,7 +959,7 @@ def _h_crop_meta(req: webapp.Request) -> None:
     if not name or video is None:
         req.send_json({"ok": False, "err": "该条目没有视频文件"})
         return
-    from .mask import video_duration, video_size
+    from .frames import video_duration, video_size
 
     try:
         vw, vh = video_size(video)

@@ -90,7 +90,8 @@ def truth_path(video: Path, masks_path: Path) -> Path:
 
 def reference_cases():
     """对照集: output/ 下含人工标注的片子(排除 old.mp4/.cut 等副本)。"""
-    from jpsub.mask import default_masks_path, parse_masks, video_duration
+    from jpsub.frames import video_duration
+    from jpsub.masks import default_masks_path, parse_masks
 
     cases = []
     for mf in sorted(OUTPUT_DIR.glob("*/.jpsub/masks.json")):
@@ -110,12 +111,9 @@ def reference_cases():
 
 
 def main() -> int:
-    from jpsub.mask import (
-        auto_masks_path,
-        default_masks_path,
-        parse_masks,
-        video_duration,
-    )
+    from jpsub.deman import auto_masks_path
+    from jpsub.frames import video_duration
+    from jpsub.masks import default_masks_path, parse_masks
 
     ref = Path(sys.argv[1]) if len(sys.argv) > 1 else REF_VIDEO
     if not ref.exists():

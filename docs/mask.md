@@ -60,6 +60,8 @@ masks.json 为 JSON 数组，每条含起止秒、像素坐标与效果，可直
 ## 自动去人（肤色检测）
 
 > 该功能属于可选依赖（`jpsub[auto]`，引入 numpy）。未安装时执行 `--auto` 会提示安装；其余打码功能不受影响。
+>
+> 实现位于 `jpsub/deman.py`（检测算法与阈值），本文件的打码清单读写与掩膜应用在 `jpsub/masks.py` / `jpsub/mask.py`；`import jpsub.deman` 不加载 numpy，也不加载网页骨架。
 
 `jpsub mask output/sm43168834.mp4 --auto` 非交互执行，按固定粒度（每秒 1 帧）抽样，用肤色判据 + 像素分布判据定位画面里的真人肤色区域，结果写工作目录 `.jpsub/masks.auto.json`（与手工 `masks.json`、`masks.sensitive.json` 相互独立），再用 `jpsub maskapply <视频> .jpsub/masks.auto.json` 应用。
 

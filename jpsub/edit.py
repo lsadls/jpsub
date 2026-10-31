@@ -18,7 +18,8 @@ import threading
 from pathlib import Path
 
 from . import ass, handoff, pipeline, settings, utils, webapp, workdir
-from .mask import frame_jpeg, video_duration
+from .frames import video_duration
+from .mask import frame_jpeg
 
 _PAGE = """<!doctype html><html lang=zh><meta charset=utf-8>
 <title>译文调整</title><style>

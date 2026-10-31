@@ -1,0 +1,73 @@
+{
+ "frames": {
+  "skin_block": {
+   "skin_true": 1200,
+   "skin_sha": "8c3115b2d8773065",
+   "regions": [
+    [
+     4,
+     0,
+     72,
+     52
+    ]
+   ]
+  },
+  "dark_skin": {
+   "skin_true": 1200,
+   "skin_sha": "0d692ceb198491c8",
+   "regions": [
+    [
+     44,
+     20,
+     72,
+     52
+    ]
+   ]
+  },
+  "neutral_gray": {
+   "skin_true": 0,
+   "skin_sha": "4cf9816ed1062189",
+   "regions": []
+  },
+  "two_blocks": {
+   "skin_true": 9216,
+   "skin_sha": "452f63993c530741",
+   "regions": []
+  },
+  "noise": {
+   "skin_true": 2392,
+   "skin_sha": "b908a2f0889183ad",
+   "regions": []
+  },
+  "full_skin": {
+   "skin_true": 9216,
+   "skin_sha": "452f63993c530741",
+   "regions": []
+  }
+ },
+ "merge": [
+  {
+   "start": 0.0,
+   "end": 3.0,
+   "x": 20,
+   "y": 10,
+   "w": 40,
+   "h": 30,
+   "effect": "color:000000"
+  },
+  {
+   "start": 3.0,
+   "end": 4.0,
+   "x": 90,
+   "y": 40,
+   "w": 20,
+   "h": 20,
+   "effect": "color:000000"
+  }
+ ],
+ "paths": {
+  "auto_vs_default": "masks.auto.json",
+  "default_name": "masks.json",
+  "auto_name": "masks.auto.json"
+ }
+}

@@ -1226,7 +1226,9 @@ def _dispatch(args) -> Path | None:
         return None
     if args.command == "mask":
         from . import sensitive
-        from .mask import auto_masks_path, detect_masks, picker, save_masks
+        from .deman import auto_masks_path, detect_masks
+        from .mask import picker
+        from .masks import save_masks
 
         video = _video_arg(args.video)
         if args.auto:  # 自动去人:只写独立文件,手工 masks.json 保持不动
@@ -1250,7 +1252,8 @@ def _dispatch(args) -> Path | None:
         picker(video, args.masks)
         return None
     if args.command == "maskapply":
-        from .mask import apply_masks, default_masks_path
+        from .mask import apply_masks
+        from .masks import default_masks_path
 
         args.video = _video_arg(args.video)
         masks = args.masks or default_masks_path(args.video)
