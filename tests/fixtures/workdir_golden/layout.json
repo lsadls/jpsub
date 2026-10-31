@@ -1,0 +1,194 @@
+{
+ "backup": {
+  "backup_names": [
+   "<ts>.tar.gz",
+   "固定名-1.tar.gz",
+   "固定名.tar.gz"
+  ],
+  "backup_src_exists": true,
+  "names": [
+   "<ts>.tar.gz",
+   "固定名-1.tar.gz",
+   "固定名.tar.gz"
+  ]
+ },
+ "layout": {
+  "bare_video": {
+   "ass_path": "output/条目F/条目F.ass",
+   "backup_dir": "output/条目F/.jpsub/backup",
+   "cache_path": "output/条目F/.jpsub/cache.json",
+   "comment_path": "output/条目F/.jpsub/comment.txt",
+   "crop_path": "output/条目F/.jpsub/crop.json",
+   "find_video": "output/条目F/条目F.mp4",
+   "hidden_dir": "output/条目F/.jpsub",
+   "is_work_broad": true,
+   "item_stem": "条目F",
+   "load_tags": "",
+   "masks_path": "output/条目F/.jpsub/masks.json",
+   "ocr_cache_path": "output/条目F/.jpsub/ocr-cache.json",
+   "orig_path": "output/条目F/.jpsub/segments.orig.json",
+   "read_work_crop": null,
+   "resolve_crop_default": "0.78:0.02:0.01:0.01",
+   "seg_path": "output/条目F/.jpsub/segments.json",
+   "style_path": "output/条目F/.jpsub/style.json"
+  },
+  "cover_only": {
+   "ass_path": "output/条目E/条目E.ass",
+   "backup_dir": "output/条目E/.jpsub/backup",
+   "cache_path": "output/条目E/.jpsub/cache.json",
+   "comment_path": "output/条目E/.jpsub/comment.txt",
+   "crop_path": "output/条目E/.jpsub/crop.json",
+   "find_video": null,
+   "hidden_dir": "output/条目E/.jpsub",
+   "is_work_broad": true,
+   "item_stem": "条目E",
+   "load_tags": "",
+   "masks_path": "output/条目E/.jpsub/masks.json",
+   "ocr_cache_path": "output/条目E/.jpsub/ocr-cache.json",
+   "orig_path": "output/条目E/.jpsub/segments.orig.json",
+   "read_work_crop": null,
+   "resolve_crop_default": "0.78:0.02:0.01:0.01",
+   "seg_path": "output/条目E/.jpsub/segments.json",
+   "style_path": "output/条目E/.jpsub/style.json"
+  },
+  "empty_dir": {
+   "ass_path": "output/条目G/条目G.ass",
+   "backup_dir": "output/条目G/.jpsub/backup",
+   "cache_path": "output/条目G/.jpsub/cache.json",
+   "comment_path": "output/条目G/.jpsub/comment.txt",
+   "crop_path": "output/条目G/.jpsub/crop.json",
+   "find_video": null,
+   "hidden_dir": "output/条目G/.jpsub",
+   "is_work_broad": false,
+   "item_stem": "条目G",
+   "load_tags": "",
+   "masks_path": "output/条目G/.jpsub/masks.json",
+   "ocr_cache_path": "output/条目G/.jpsub/ocr-cache.json",
+   "orig_path": "output/条目G/.jpsub/segments.orig.json",
+   "read_work_crop": null,
+   "resolve_crop_default": "0.78:0.02:0.01:0.01",
+   "seg_path": "output/条目G/.jpsub/segments.json",
+   "style_path": "output/条目G/.jpsub/style.json"
+  },
+  "full": {
+   "ass_path": "output/条目A_sm12345/条目A.ass",
+   "backup_dir": "output/条目A_sm12345/.jpsub/backup",
+   "cache_path": "output/条目A_sm12345/.jpsub/cache.json",
+   "comment_path": "output/条目A_sm12345/.jpsub/comment.txt",
+   "crop_path": "output/条目A_sm12345/.jpsub/crop.json",
+   "find_video": "output/条目A_sm12345/条目A_sm12345.mp4",
+   "hidden_dir": "output/条目A_sm12345/.jpsub",
+   "is_work_broad": true,
+   "item_stem": "条目A_sm12345",
+   "load_tags": "",
+   "masks_path": "output/条目A_sm12345/.jpsub/masks.json",
+   "ocr_cache_path": "output/条目A_sm12345/.jpsub/ocr-cache.json",
+   "orig_path": "output/条目A_sm12345/.jpsub/segments.orig.json",
+   "read_work_crop": null,
+   "resolve_crop_default": "0.78:0.02:0.01:0.01",
+   "seg_path": "output/条目A_sm12345/.jpsub/segments.json",
+   "style_path": "output/条目A_sm12345/.jpsub/style.json"
+  },
+  "hidden_only": {
+   "ass_path": "output/条目B/条目B.ass",
+   "backup_dir": "output/条目B/.jpsub/backup",
+   "cache_path": "output/条目B/.jpsub/cache.json",
+   "comment_path": "output/条目B/.jpsub/comment.txt",
+   "crop_path": "output/条目B/.jpsub/crop.json",
+   "find_video": "output/条目B/条目B.mp4",
+   "hidden_dir": "output/条目B/.jpsub",
+   "is_work_broad": true,
+   "item_stem": "条目B",
+   "load_tags": "",
+   "masks_path": "output/条目B/.jpsub/masks.json",
+   "ocr_cache_path": "output/条目B/.jpsub/ocr-cache.json",
+   "orig_path": "output/条目B/.jpsub/segments.orig.json",
+   "read_work_crop": null,
+   "resolve_crop_default": "0.78:0.02:0.01:0.01",
+   "seg_path": "output/条目B/.jpsub/segments.json",
+   "style_path": "output/条目B/.jpsub/style.json"
+  },
+  "info_only": {
+   "ass_path": "output/条目C/条目C.ass",
+   "backup_dir": "output/条目C/.jpsub/backup",
+   "cache_path": "output/条目C/.jpsub/cache.json",
+   "comment_path": "output/条目C/.jpsub/comment.txt",
+   "crop_path": "output/条目C/.jpsub/crop.json",
+   "find_video": "output/条目C/条目C.mp4",
+   "hidden_dir": "output/条目C/.jpsub",
+   "is_work_broad": true,
+   "item_stem": "条目C",
+   "load_tags": "",
+   "masks_path": "output/条目C/.jpsub/masks.json",
+   "ocr_cache_path": "output/条目C/.jpsub/ocr-cache.json",
+   "orig_path": "output/条目C/.jpsub/segments.orig.json",
+   "read_work_crop": null,
+   "resolve_crop_default": "0.78:0.02:0.01:0.01",
+   "seg_path": "output/条目C/.jpsub/segments.json",
+   "style_path": "output/条目C/.jpsub/style.json"
+  },
+  "segments_only": {
+   "ass_path": "output/条目D/条目D.ass",
+   "backup_dir": "output/条目D/.jpsub/backup",
+   "cache_path": "output/条目D/.jpsub/cache.json",
+   "comment_path": "output/条目D/.jpsub/comment.txt",
+   "crop_path": "output/条目D/.jpsub/crop.json",
+   "find_video": "output/条目D/v.mp4",
+   "hidden_dir": "output/条目D/.jpsub",
+   "is_work_broad": true,
+   "item_stem": "条目D",
+   "load_tags": "",
+   "masks_path": "output/条目D/.jpsub/masks.json",
+   "ocr_cache_path": "output/条目D/.jpsub/ocr-cache.json",
+   "orig_path": "output/条目D/.jpsub/segments.orig.json",
+   "read_work_crop": null,
+   "resolve_crop_default": "0.78:0.02:0.01:0.01",
+   "seg_path": "output/条目D/.jpsub/segments.json",
+   "style_path": "output/条目D/.jpsub/style.json"
+  }
+ },
+ "misc": {
+  "ass_strip": {
+   "a_b_c_sm9": "a_b_c.ass",
+   "x_SM99": "x_SM99.ass",
+   "下划线_": "下划线_.ass",
+   "尾_sm12_sm34": "尾_sm12.ass",
+   "普通名": "普通名.ass",
+   "条目_sm12345": "条目.ass"
+  },
+  "default_work": "output:视频名",
+  "output_root": "output_root",
+  "product_out": "output/条目A_sm12345/条目A_sm12345.masked.mp4",
+  "product_out_bare": "output:other/other.burn.mp4",
+  "work_of_name": "output/条目A_sm12345"
+ },
+ "scan_output": [
+  {
+   "name": "条目A_sm12345"
+  },
+  {
+   "name": "条目B"
+  },
+  {
+   "name": "条目C"
+  },
+  {
+   "name": "条目D"
+  },
+  {
+   "name": "条目E"
+  },
+  {
+   "name": "条目F"
+  }
+ ],
+ "video_cases": {
+  "bare_video:output/条目F/条目F.mp4": "output:条目F",
+  "full:output/条目A_sm12345/条目A_sm12345.mp4": "output/条目A_sm12345",
+  "hidden_only:output/条目B/条目B.mp4": "output/条目B",
+  "info_only:output/条目C/条目C.mp4": "output/条目C",
+  "loose:output/散.mp4": "output:散",
+  "nested:output/条目H/sub/x.mp4": "output:x",
+  "segments_only:output/条目D/v.mp4": "output/条目D"
+ }
+}

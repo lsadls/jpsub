@@ -10,4 +10,5 @@
 - perf.md 翻译性能调优
 - settings.md .env 配置详解
 - update.md 更新方式
+- workdir.md 工作目录布局与判定
 - upload.md B 站投稿

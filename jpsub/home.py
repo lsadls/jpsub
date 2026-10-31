@@ -19,7 +19,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import cli, handoff, pipeline, progress, utils, webapp
+from . import cli, handoff, pipeline, progress, utils, webapp, workdir
 
 VID_EXTS = utils.VID_EXTS
 
@@ -738,8 +738,8 @@ setInterval(refresh,3000);setInterval(refreshJobs,1000);
 
 
 def _work_of_name(root: Path, name: str) -> Path:
-    """按列表名找工作目录:<name> 目录。"""
-    return utils.work_of_name(root, name)
+    """按列表名找工作目录:<root>/<name>。"""
+    return root / name
 
 
 def _glossary_count(text: str) -> int:
@@ -769,19 +769,7 @@ def _scan_output(root: Path) -> list[dict]:
         if p.name.startswith(("_", ".")):
             continue
         if p.is_dir():
-            if (
-                (p / handoff.HIDDEN_DIR).is_dir()
-                or (p / "segments.json").is_file()
-                or any(
-                    (p / f).is_file()
-                    for f in ("info.txt", "cover.jpg")
-                )
-                or any(
-                    q.suffix.lower() in VID_EXTS
-                    for q in p.iterdir()
-                    if q.is_file()
-                )
-            ):
+            if workdir.WorkDir.is_work(p):
                 stems.setdefault(p.name, {"name": p.name})
         elif p.is_file() and p.suffix.lower() in VID_EXTS:
             d = stems.setdefault(p.stem, {"name": p.stem})  # 散视频条目
@@ -793,19 +781,20 @@ def _scan_output(root: Path) -> list[dict]:
         video = _named_video(root, name)
         d["video"] = video is not None
         d.setdefault("work", work.is_dir())
-        d["crop"] = cli._read_crop(work) if work.is_dir() else None
+        d["crop"] = workdir.WorkDir.at(work).read_crop() if work.is_dir() else None
         d["ass"] = (work / (name + ".ass")).exists() or (
             root / (name + ".ass")
         ).exists()
         unt = 0
         if work.is_dir():
-            seg_file = handoff.seg_path(work)
+            wd = workdir.WorkDir.at(work)
+            seg_file = wd.segments
             if seg_file.exists():
                 try:
                     segs = handoff.read_segments(seg_file)
                     from .cache import TranslationCache
 
-                    cache = TranslationCache(handoff.cache_path(work))
+                    cache = TranslationCache(wd.cache)
                     unt = sum(
                         1
                         for s in segs
@@ -839,9 +828,9 @@ def _scan_output_cached(home: _Home) -> list[dict]:
                     "segments.json",
                     "cache.json",
                     "crop.json",
-                    handoff.HIDDEN_DIR + "/segments.json",
-                    handoff.HIDDEN_DIR + "/cache.json",
-                    handoff.HIDDEN_DIR + "/crop.json",
+                    workdir.HIDDEN_DIR + "/segments.json",
+                    workdir.HIDDEN_DIR + "/cache.json",
+                    workdir.HIDDEN_DIR + "/crop.json",
                 ):
                     fp = p / f
                     if fp.exists():
@@ -858,8 +847,8 @@ def _scan_output_cached(home: _Home) -> list[dict]:
 
 
 def _named_video(root: Path, name: str) -> Path | None:
-    """按条目名找视频,复用 utils.named_video。"""
-    return utils.named_video(root, name)
+    """按条目名找视频。"""
+    return workdir.WorkDir.at(root / name).video()
 
 
 def _on_error(req: webapp.Request, exc: Exception) -> None:
@@ -983,7 +972,7 @@ def _h_crop_meta(req: webapp.Request) -> None:
             "vw": vw,
             "vh": vh,
             "dur": dur,
-            "crop": cli._read_crop(work) if work.is_dir() else None,
+            "crop": workdir.WorkDir.at(work).read_crop() if work.is_dir() else None,
         }
     )
 
@@ -1096,7 +1085,7 @@ def _h_glossary_candidates(req: webapp.Request) -> None:
     # 从选中工作目录的原文自动识别候选角色名
 
     name = req.q("name")
-    seg_file = handoff.seg_path(_work_of_name(req.app.root, name))
+    seg_file = workdir.WorkDir.at(_work_of_name(req.app.root, name)).segments
     if not seg_file.is_file():
         req.send_json({"ok": False, "err": f"找不到 {seg_file.name}"})
         return
@@ -1232,7 +1221,7 @@ def _h_crop_save(req: webapp.Request) -> None:
         req.send_json({"ok": False, "err": "工作目录不存在,请先抽取"})
         return
     crop = body.get("crop")
-    cf = handoff.crop_path(work)
+    cf = workdir.WorkDir.at(work).crop_file
     if crop:
         cf.parent.mkdir(parents=True, exist_ok=True)
         cf.write_text(
@@ -1511,7 +1500,7 @@ def _h_cmd(req: webapp.Request) -> None:
     elif sub in ("mask", "maskapply", "burn"):
         if not need(video.is_file(), "请先在 ② 选择有视频的条目"):
             return
-        if sub == "burn" and handoff.masks_path(work).is_file():
+        if sub == "burn" and workdir.WorkDir.of(work).masks.is_file():
             # 链式:工作目录里有打码清单 → 先打码再烧字幕
             pre = ["maskapply", str(video), "--burn"]
             op = "打码+烧录"
@@ -1733,7 +1722,7 @@ class _Home:
 
 def home_page(root: Path | None = None) -> None:
     """启动浏览器主页。root = 产物根目录(默认 output/)。"""
-    root = root or cli._output_root()
+    root = root or workdir.WorkDir.output_root().root
     root.mkdir(parents=True, exist_ok=True)
     h = _Home(root)
 

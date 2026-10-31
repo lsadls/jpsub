@@ -17,7 +17,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import settings, utils, webapp
+from . import settings, utils, webapp, workdir
 
 
 @dataclass
@@ -700,12 +700,12 @@ syncList();loadFrame();
 
 
 class _Picker:
-    def __init__(self, video: Path, masks_path: Path):
+    def __init__(self, video: Path, masks_path: Path, work: workdir.WorkDir):
         self.video = video
         self.masks_path = masks_path
-        # 备份统一落在工作目录的 .jpsub/backup/(与 edit 一致);masks 默认在
-        # <work>/.jpsub/masks.json,故父目录的父目录即工作目录。
-        self.work = masks_path.parent.parent
+        # 备份统一落在工作目录的 .jpsub/backup/(与 edit 一致);工作目录由调用方
+        # 显式给出(自定义 --masks 时备份跟着自定义路径,与改动前一致)
+        self.work = work
         # 打开时的初始快照:还原改动(不选备份)时用
         self._initial = masks_path.read_bytes() if masks_path.is_file() else b""
         self.vw, self.vh = video_size(video)
@@ -744,9 +744,7 @@ class _Picker:
     def _apply(self):
         try:
             self.apply_msg = "应用打码中..."
-            from .cli import _product_out
-
-            out = _product_out(self.video, ".masked.mp4")
+            out = workdir.WorkDir.of(self.video).product(self.video, ".masked.mp4")
             apply_masks(
                 self.video,
                 self.masks_path,
@@ -836,9 +834,7 @@ def _h_video(req: webapp.Request) -> None:
 
 def _h_backups_get(req: webapp.Request) -> None:
     """GET:历史备份列表(前端 loadBks 用 GET)。"""
-    from .cli import _backup_names
-
-    req.send_json({"ok": True, "names": _backup_names(req.app.work, "masks.json")})
+    req.send_json({"ok": True, "names": req.app.work.backup_names("masks.json")})
 
 
 def _h_frame(req: webapp.Request) -> None:
@@ -890,10 +886,7 @@ def _h_save(req: webapp.Request) -> None:
         for m in data["items"]
     ]
     if not data.get("auto"):  # 自动保存只落盘,不建备份
-        from .cli import _backup
-
-        _backup(
-            req.app.work,
+        req.app.work.backup(
             req.app.masks_path,
             name=str(data.get("name", "") or ""),
         )
@@ -902,9 +895,7 @@ def _h_save(req: webapp.Request) -> None:
 
 
 def _h_backups_post(req: webapp.Request) -> None:
-    from .cli import _backup_names
-
-    req.send_json({"ok": True, "names": _backup_names(req.app.work, "masks.json")})
+    req.send_json({"ok": True, "names": req.app.work.backup_names("masks.json")})
 
 
 def _h_restore(req: webapp.Request) -> None:
@@ -915,15 +906,11 @@ def _h_restore(req: webapp.Request) -> None:
         except Exception:  # noqa: BLE001
             pass
         if name:
-            from .cli import _backup, _backup_src
-
-            src = _backup_src(req.app.work, name, "masks.json")
+            src = req.app.work.backup_src(name, "masks.json")
             if not src.is_file():
                 raise FileNotFoundError(f"找不到备份:{src}")
 
-            _backup(  # 还原前备份当前状态
-                req.app.work, req.app.masks_path
-            )
+            req.app.work.backup(req.app.masks_path)  # 还原前备份当前状态
             req.app.masks_path.write_bytes(src.read_bytes())
         else:  # 不选备份:还原到打开选取器时的状态
             if req.app._initial:
@@ -1004,10 +991,7 @@ def frame_jpeg(video: Path, t: float) -> bytes:
 
 def default_masks_path(video: Path) -> Path:
     """masks.json 默认放在视频工作目录的隐藏子目录 .jpsub/ 下。"""
-    from . import handoff
-    from .cli import _work_of
-
-    return handoff.masks_path(_work_of(video))
+    return workdir.WorkDir.of(video).masks
 
 
 def auto_masks_path(video: Path) -> Path:
@@ -1325,9 +1309,13 @@ def picker(video: Path, masks_path: Path | None = None) -> None:
     """启动浏览器框选取景器;masks.json 默认在视频工作目录的 .jpsub/ 下。"""
     if not video.exists():
         raise SystemExit(f"错误:视频不存在:{video}")
-    masks_path = masks_path or default_masks_path(video)
+    if masks_path:
+        work = workdir.WorkDir.of_masks(masks_path)  # 自定义路径:备份跟着它
+    else:
+        work = workdir.WorkDir.of(video)
+        masks_path = work.masks
     masks_path.parent.mkdir(parents=True, exist_ok=True)
-    p = _Picker(video, masks_path)
+    p = _Picker(video, masks_path, work)
     webapp.serve(
         p.app,
         "打码选取器:{url}(浏览器未自动打开时手动访问;关闭页面即退出;应用打码完成后自动退出)",

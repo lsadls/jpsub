@@ -1,12 +1,9 @@
-"""跨模块复用的小工具:产物目录定位、工作目录/视频查找、info 标签读取、
-浏览器页面(http.server)公共服务助手。"""
+"""跨模块复用的小工具:调试日志、视频扩展名、浏览器编辑器自动保存脚本。"""
 from __future__ import annotations
 
 import json
 import time
 from pathlib import Path
-
-from . import handoff
 
 VID_EXTS = (".mp4", ".mkv", ".webm")
 
@@ -35,142 +32,6 @@ def dbg(evt: dict) -> None:
             f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {line}\n")
     except OSError:
         pass
-
-
-def output_root() -> Path:
-    """统一产物根目录:项目根(包上一级)下的 output/,与运行时 cwd 无关。"""
-    return Path(__file__).resolve().parent.parent / "output"
-
-
-def default_work(video: Path) -> Path:
-    """默认工作目录:output/ 下以视频名新建。"""
-    return output_root() / video.stem
-
-
-def work_of(video: Path) -> Path:
-    """视频所属工作目录:视频已在工作目录内则为其所在目录,否则默认目录。
-    parent 统一转绝对路径:相对路径(如在 work 目录内传 <视频>.mp4 得到 ".")
-    会让 item_stem 变空串,产物文件名退化成 ".ass" 这类无扩展名路径。"""
-    p = video.parent.resolve()
-    if (
-        (p / handoff.HIDDEN_DIR).is_dir()
-        or (p / "info.txt").is_file()  # download 新布局 <标题>_<id>/ 内必有 info.txt
-        or (p / "segments.json").is_file()
-    ):
-        return p
-    return default_work(video)
-
-
-def work_of_name(root: Path, name: str) -> Path:
-    """按列表名找工作目录:<name> 目录。"""
-    return root / name
-
-
-def find_video(work: Path) -> Path | None:
-    """找工作目录内的视频:优先与目录同名,否则取目录内第一个视频文件。"""
-    stem = handoff.item_stem(work)
-    for ext in VID_EXTS:
-        v = work / (stem + ext)
-        if v.exists():
-            return v
-    for ext in VID_EXTS:
-        for v in sorted(work.glob(f"*{ext}")):
-            if v.is_file():
-                return v
-    return None
-
-
-def named_video(root: Path, name: str) -> Path | None:
-    """按条目名找视频:同 find_video。"""
-    return find_video(work_of_name(root, name))
-
-
-def load_tags(work: Path) -> str:
-    """读工作目录 info.txt 的「标签:」行,返回逗号分隔串(无则空串)。"""
-    f = work / "info.txt"
-    if not f.is_file():
-        return ""
-    for ln in f.read_text(encoding="utf-8").splitlines():
-        if ln.startswith("标签:"):
-            return ln.partition("标签:")[2].strip()
-    return ""
-
-
-# ---- 备份(cli/edit/mask 共用) ----
-
-
-def backup(work: Path, *files: Path, name: str = "") -> None:
-    """覆盖前把存在的文件打包为 work/backup/<备份名|时间戳>.tar.gz,防止误操作。
-
-    name 为空用时间戳(人可读格式),指定则用自定义名;同秒/同名追加 -n 序号。"""
-    import tarfile
-    import time
-
-    ts = name.strip() or time.strftime("%Y%m%d-%H%M%S")
-    ts = "".join(c if c not in '\\/:*?"<>|' else "-" for c in ts).strip("- ")
-    bdir = handoff.backup_dir(work)
-    bdir.mkdir(parents=True, exist_ok=True)
-    dest = bdir / f"{ts}.tar.gz"
-    n = 1
-    while dest.exists():  # 同一秒多次保存:追加序号,保证每次备份独立
-        dest = bdir / f"{ts}-{n}.tar.gz"
-        n += 1
-    flist = [f for f in files if f.is_file()]
-    if not flist:
-        return
-    with tarfile.open(dest, "w:gz") as tf:
-        for f in flist:
-            tf.add(f, arcname=f.name)
-
-
-def backup_names(work: Path, fname: str) -> list[str]:
-    """backup/ 下含 fname 的备份(tar.gz 归档),按备份时间(mtime)新→旧排序。"""
-    import tarfile
-
-    bdir = handoff.backup_dir(work)
-    if not bdir.is_dir():
-        return []
-    out = []
-    for p in sorted(
-        bdir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True
-    ):
-        if p.is_file() and p.name.endswith(".tar.gz"):
-            try:
-                with tarfile.open(p, "r:gz") as tf:
-                    if fname in tf.getnames():
-                        out.append(p.name)
-            except (tarfile.TarError, OSError):
-                continue
-        elif p.is_dir() and (p / fname).is_file():
-            out.append(p.name)
-    return out
-
-
-def backup_src(work: Path, name: str, fname: str) -> Path:
-    """按备份名取 fname 的可读路径:旧目录直接返回,tar.gz 解到临时文件。"""
-    import tarfile
-    import tempfile
-
-    p = handoff.backup_dir(work) / name
-    if p.is_dir():
-        src = p / fname
-        if src.is_file():
-            return src
-    elif p.is_file() and p.name.endswith(".tar.gz"):
-        with tarfile.open(p, "r:gz") as tf:
-            m = tf.extractfile(fname)
-            if m is None:
-                raise FileNotFoundError(f"找不到备份:{p / fname}")
-            tmp = tempfile.NamedTemporaryFile(
-                delete=False, suffix=Path(fname).suffix
-            )
-            tmp.write(m.read())
-            tmp.close()
-            return Path(tmp.name)
-    raise FileNotFoundError(f"找不到备份:{p / fname}")
-
-
-# ---- 浏览器页面公共服务助手(home / edit / mask 共用) ----
 
 
 # 浏览器编辑器通用自动保存:操作只标脏,60 秒(或页面隐藏)才真正落盘。

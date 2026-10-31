@@ -14,6 +14,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import workdir
+
 # 支持的编码候选:自动探测时按 \uFFFD 最少者择优
 ENCODINGS = ("utf-8", "gb18030", "shift_jis", "euc-kr", "big5", "utf-16le", "utf-16be")
 ENC_LABELS = {
@@ -622,8 +624,9 @@ def import_to_work(
         for e in entries:
             e.text = layout_convert(e.text, space=layout_space, newline=layout_newline)
     segs = [_Seg(e.start, e.end, e.text) for e in entries if e.text.strip()]
-    seg_file = handoff.seg_path(work)
+    wd = workdir.WorkDir.at(work)
+    seg_file = wd.segments
     work.mkdir(parents=True, exist_ok=True)
     handoff.write_segments(segs, seg_file, comment=None)
-    handoff.save_orig(segs, work)
+    wd.save_orig(segs)
     return seg_file, len(segs)

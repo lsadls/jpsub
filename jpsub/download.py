@@ -11,7 +11,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import settings
+from . import settings, workdir
 
 WATCH_RE = re.compile(r"(?:https?://(?:www\.)?nicovideo\.jp/watch/)?(sm\d+)", re.I)
 
@@ -363,9 +363,7 @@ def download(
             encoding="utf-8",
         )
     if comment:
-        from . import handoff
-
-        comment_path = handoff.comment_path(work_dir)
+        comment_path = workdir.WorkDir.at(work_dir).comment
         comment_path.parent.mkdir(parents=True, exist_ok=True)
         comment_path.write_text(comment, encoding="utf-8")
         _say(f"视频描述:{comment} -> {comment_path}")

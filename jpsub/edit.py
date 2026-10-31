@@ -17,7 +17,7 @@ import json
 import threading
 from pathlib import Path
 
-from . import ass, handoff, pipeline, settings, utils, webapp
+from . import ass, handoff, pipeline, settings, utils, webapp, workdir
 from .mask import frame_jpeg, video_duration
 
 _PAGE = """<!doctype html><html lang=zh><meta charset=utf-8>
@@ -522,9 +522,10 @@ $('quit').onclick=()=>{if(confirm('退出译文编辑器?'))fetch('/quit',{metho
 def _read_rows(work: Path) -> list[dict]:
     """读 segments.json 为行列表,按时间排序;未译段显示占位标记。
     另附 sents(长文切句+缓存单句译文),供页面勾「长文」时展开显示。"""
-    segs = handoff.read_segments(handoff.seg_path(work))
+    wd = workdir.WorkDir.at(work)
+    segs = handoff.read_segments(wd.segments)
     cache = None
-    cp = handoff.cache_path(work)
+    cp = wd.cache
     if cp.exists():
         from .cache import TranslationCache
 
@@ -558,9 +559,9 @@ def _save_rows(
     """行列表写回 segments.json:译文置空/删除行 = 删除该字幕;
     译文为占位标记 = 保持未译。新增行(src 为空)文本即译文。
     backup=False 用于自动保存:只落盘,不建备份。"""
-    from . import cli
     from .segment import Segment
 
+    wd = workdir.WorkDir.at(work)
     cache = None
     segs: list[Segment] = []
     for r in rows:
@@ -579,14 +580,14 @@ def _save_rows(
         if r.get("long") and src:  # 长文拆分句:译文进缓存,长文续翻直接复用
             from .cache import TranslationCache
 
-            cache = cache or TranslationCache(handoff.cache_path(work))
+            cache = cache or TranslationCache(wd.cache)
             cache.put(src, t)
     segs.sort(key=lambda s: s.start)
     if cache is not None:
         cache.save()
-    sp = handoff.seg_path(work)
+    sp = wd.segments
     if backup:
-        cli._backup(work, sp, name=name)  # 覆盖前备份(自动保存不建)
+        wd.backup(sp, name=name)  # 覆盖前备份(自动保存不建)
     handoff.write_segments(
         segs,
         sp,
@@ -630,9 +631,7 @@ def _tr_worker(editor, req: pipeline.TranslateRequest) -> None:
 
 def _find_video(work: Path) -> Path | None:
     """新布局:视频在工作目录内。"""
-    from . import utils
-
-    return utils.find_video(work)
+    return workdir.WorkDir.at(work).video()
 
 
 def _make_ass_style(subs, style_conf: dict | None = None) -> None:
@@ -698,10 +697,10 @@ def _resolve_file(editor: _Editor, f: str) -> Path:
     f = str(f).strip()
     src = Path(f) if Path(f).is_absolute() else None
     if src is None:
-        for base in (editor.work, editor.work.parent):
+        for base in (editor.work.root, editor.work.root.parent):
             if (base / f).exists():
                 return base / f
-        src = editor.work / f
+        src = editor.work.root / f
     if not src.is_file():
         raise FileNotFoundError(f"找不到文件:{src}")
     return src
@@ -718,9 +717,7 @@ def _h_trstatus(req: webapp.Request) -> None:
 
 
 def _h_backups(req: webapp.Request) -> None:
-    from .cli import _backup_names
-
-    names = _backup_names(req.app.work, "segments.json")
+    names = req.app.work.backup_names("segments.json")
     req.send_json({"ok": True, "names": names})
 
 
@@ -757,7 +754,7 @@ def _h_save(req: webapp.Request) -> None:
         data = req.json()
         rows = data["rows"]
         cnt = _save_rows(
-            req.app.work, rows, name=str(data.get("name", "") or ""),
+            req.app.work.root, rows, name=str(data.get("name", "") or ""),
             backup=not data.get("auto"),
         )
         req.app.render_msg = ""
@@ -775,7 +772,7 @@ def _h_unt(req: webapp.Request) -> None:
         i = int(b["i"])
         from .cache import TranslationCache
 
-        cache = TranslationCache(handoff.cache_path(req.app.work))
+        cache = TranslationCache(req.app.work.cache)
         cache.remove(str(rows[i].get("src", "")))
         cache.save()
         req.send_json({"ok": True})
@@ -790,7 +787,7 @@ def _h_translate(req: webapp.Request) -> None:
     else:
         b = req.json() if req.body else {}
         tr_req = pipeline.TranslateRequest(
-            work=req.app.work,
+            work=req.app.work.root,
             long=bool(b.get("long")),
             force=bool(b.get("force")),
         )
@@ -805,7 +802,7 @@ def _h_conv(req: webapp.Request) -> None:
         src = _resolve_file(req.app, req.json().get("file", ""))
         ext = src.suffix.lower()
         if ext == ".bcc":
-            out = _bcc2ass(src, ass.read_style(req.app.work))
+            out = _bcc2ass(src, ass.read_style(req.app.work.root))
         elif ext == ".ass":
             out = _ass2bcc(src)
         else:
@@ -840,14 +837,13 @@ def _h_restore(req: webapp.Request) -> None:
         except ValueError:  # 非法 JSON 视为未指定备份(与改动前一致)
             name = ""
         if name:
-            from . import cli
             from .segment import Segment as _Seg
 
-            src = cli._backup_src(req.app.work, name, "segments.json")
+            src = req.app.work.backup_src(name, "segments.json")
 
             segs = handoff.read_segments(src)
-            cur = handoff.seg_path(req.app.work)
-            cli._backup(req.app.work, cur)  # 还原前备份当前状态
+            cur = req.app.work.segments
+            req.app.work.backup(cur)  # 还原前备份当前状态
             handoff.write_segments(
                 [
                     _Seg(s.start, s.end, s.text, s.tr)
@@ -855,11 +851,11 @@ def _h_restore(req: webapp.Request) -> None:
                 ],
                 cur,
                 comment=handoff.read_meta(cur).get("comment"),
-                long=handoff.read_meta(handoff.seg_path(req.app.work)).get("long"),
+                long=handoff.read_meta(cur).get("long"),
             )
             n = len(segs)
         else:
-            n = handoff.restore_from_orig(req.app.work)
+            n = req.app.work.restore_from_orig()
         req.send_json({"ok": True, "n": n})
     except FileNotFoundError as e:
         req.send_json({"ok": False, "err": str(e)})
@@ -902,7 +898,7 @@ def _routes(editor: _Editor) -> list[webapp.Route]:
 
 class _Editor:
     def __init__(self, work: Path):
-        self.work = work
+        self.work = workdir.WorkDir.at(work)
         self.video = _find_video(work)
         self.duration = video_duration(self.video) if self.video else 0.0
         self.render_msg = ""
@@ -922,20 +918,18 @@ class _Editor:
         return self.app.idle
 
     def rows(self) -> list[dict]:
-        return _read_rows(self.work)
+        return _read_rows(self.work.root)
 
     def run_render(self, bcc: bool = False) -> Path:
-        return pipeline.render(pipeline.RenderRequest(work=self.work, bcc=bcc))
+        return pipeline.render(pipeline.RenderRequest(work=self.work.root, bcc=bcc))
 
     def save_style(self, style: dict | None) -> dict:
         """保存页面传来的字幕样式;style 为空时只读当前生效样式。"""
         if style is None:
-            return ass.read_style(self.work)
-        return ass.save_style(self.work, style)
+            return ass.read_style(self.work.root)
+        return ass.save_style(self.work.root, style)
 
     def run_burn(self, ass_file: Path | None = None) -> Path:
-        from . import cli
-
         if not self.video:
             raise SystemExit("错误:找不到视频文件,无法烧录")
         if ass_file is None:
@@ -948,11 +942,11 @@ class _Editor:
                 else ass_file
             )
         video = self.video
-        masks = handoff.masks_path(self.work)
+        masks = self.work.masks
         if masks.is_file():  # 与 home「烧录」一致:先打码再烧字幕
             from .mask import apply_masks
 
-            out = cli._product_out(video, ".masked.mp4")
+            out = self.work.product(video, ".masked.mp4")
             print(f"先应用打码:{masks} -> {out}")
             apply_masks(video, masks, out)
             video = out
@@ -962,18 +956,17 @@ class _Editor:
 def _render_page(p: _Editor) -> str:
     return webapp.render_page(_PAGE, {
         "@@TITLE@@": p.work.name,
-        "@@STEM@@": handoff.item_stem(p.work),
         "@@DUR@@": f"{p.duration:.3f}" if p.video else "1",
         "@@NOVID@@": "" if p.video else "hidden",
         "@@HASVID@@": "true" if p.video else "false",
         "@@BURN@@": ('<button id=burn>烧录进视频</button>' if p.video else ""),
-        "@@STYLE@@": json.dumps(ass.read_style(p.work), ensure_ascii=False),
+        "@@STYLE@@": json.dumps(ass.read_style(p.work.root), ensure_ascii=False),
         "@@STYLE_DEFAULT@@": json.dumps(ass.default_style(), ensure_ascii=False),
         "@@ROWS@@": json.dumps(
             [{k: r[k] for k in ("start", "end", "src", "text", "sents")} for r in p.rows()],
             ensure_ascii=False,
         ),
-        "@@LONG@@": "true" if handoff.read_meta(handoff.seg_path(p.work)).get("long") else "false",
+        "@@LONG@@": "true" if handoff.read_meta(p.work.segments).get("long") else "false",
         "@@AUTOSAVE@@": utils.AUTOSAVE_JS,
         "@@RATE@@": str(max(0.1, float(getattr(settings, "EDIT_PLAYBACK_RATE", 1.0) or 1.0))),
     })
@@ -983,12 +976,10 @@ def editor(target: Path) -> None:
     """启动浏览器译文调整器。target = 工作目录或视频文件。"""
     target = Path(target)
     if target.is_file():
-        from .cli import _work_of
-
-        target = _work_of(target)
+        target = workdir.WorkDir.of(target).root
     if not target.is_dir():
         raise SystemExit(f"错误:工作目录不存在:{target}")
-    if not handoff.seg_path(target).exists():
+    if not workdir.WorkDir.at(target).segments.exists():
         raise SystemExit(f"错误:{target} 里没有 segments.json,先运行 extract")
     e = _Editor(target)
     webapp.serve(e.app, "译文调整器:{url}(浏览器未自动打开时手动访问;关闭页面即退出)")

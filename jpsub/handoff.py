@@ -75,63 +75,6 @@ def split_sents(t: str) -> list[str]:
     return [p for p in parts if p.strip()]
 
 
-# OCR 产物原始备份(仅 text,无 tr):译文调整器「还原改动」的数据源
-ORIG_NAME = "segments.orig.json"
-
-# 工作目录布局:内部工作文件(segments/cache/comment/masks/ocr 缓存/backup 等)
-# 统一收进工作目录下的隐藏子目录,用户在目录里只看到视频、info.txt、cover.jpg、字幕。
-HIDDEN_DIR = ".jpsub"
-
-
-def hidden_dir(work: Path) -> Path:
-    """工作目录里收内部文件的隐藏子目录。"""
-    return work / HIDDEN_DIR
-
-
-def seg_path(work: Path) -> Path:
-    """segments.json 路径。"""
-    return hidden_dir(work) / "segments.json"
-
-
-def orig_path(work: Path) -> Path:
-    return hidden_dir(work) / ORIG_NAME
-
-
-def cache_path(work: Path) -> Path:
-    return hidden_dir(work) / "cache.json"
-
-
-def comment_path(work: Path) -> Path:
-    return hidden_dir(work) / "comment.txt"
-
-
-def masks_path(work: Path) -> Path:
-    return hidden_dir(work) / "masks.json"
-
-
-def ocr_cache_path(work: Path) -> Path:
-    return hidden_dir(work) / "ocr-cache.json"
-
-
-def crop_path(work: Path) -> Path:
-    return hidden_dir(work) / "crop.json"
-
-
-def style_path(work: Path) -> Path:
-    """字幕样式文件:edit 页设置的字色/描边/位置,渲染与烧录共用。"""
-    return hidden_dir(work) / "style.json"
-
-
-def backup_dir(work: Path) -> Path:
-    """防误操作备份目录(始终在隐藏子目录里)。"""
-    return work / HIDDEN_DIR / "backup"
-
-
-def item_stem(work: Path) -> str:
-    """工作目录的展示名。"""
-    return work.name
-
-
 def is_untranslated(text: str) -> bool:
     """判断一段译文是否为未译占位标记(或为空)。"""
     return not text or text.strip() == UNTRANSLATED_MARK
@@ -305,27 +248,3 @@ def resolve(segments: list[Segment], cache: TranslationCache) -> list[str]:
                 break
         out.append(cand)
     return out
-
-
-def save_orig(segments: list[Segment], work: Path) -> Path:
-    """OCR 完成后把原始段落(仅原文,无译文)备份到 segments.orig.json。"""
-    path = orig_path(work)
-    write_segments(
-        [Segment(s.start, s.end, s.text) for s in segments], path, comment=None
-    )
-    return path
-
-
-def restore_from_orig(work: Path) -> int:
-    """从原始备份还原 segments.json 的改动(文本/译文/增删全部回到 OCR 原始状态)。
-
-    返回还原的段数;没有备份文件时抛 FileNotFoundError。
-    """
-    orig = orig_path(work)
-    if not orig.exists():
-        raise FileNotFoundError(orig)
-    segs = read_segments(orig)
-    cur = seg_path(work)
-    comment = read_meta(cur).get("comment") if cur.exists() else None
-    write_segments(segs, cur, comment=comment)
-    return len(segs)

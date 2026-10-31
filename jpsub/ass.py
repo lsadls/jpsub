@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pysubs2
 
-from . import handoff, settings
+from . import settings, workdir
 from .segment import Segment
 
 import re as _re
@@ -145,7 +145,7 @@ def normalize_style(data) -> dict:
 
 def read_style(work: Path) -> dict:
     """读工作目录样式文件;缺失或损坏时回退默认。"""
-    path = handoff.style_path(work)
+    path = workdir.WorkDir.at(work).style
     if not path.is_file():
         return default_style()
     try:
@@ -157,7 +157,7 @@ def read_style(work: Path) -> dict:
 def save_style(work: Path, data) -> dict:
     """把样式写入工作目录(规整后落盘),返回实际生效的样式。"""
     style = normalize_style(data)
-    path = handoff.style_path(work)
+    path = workdir.WorkDir.at(work).style
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(style, ensure_ascii=False, indent=1), encoding="utf-8")
     return style

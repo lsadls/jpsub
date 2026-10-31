@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import tempfile
 from dataclasses import dataclass, field
@@ -19,7 +18,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import ai, ass, frames, handoff, segment, settings, trigger, utils
+from . import ai, ass, frames, handoff, segment, settings, trigger, utils, workdir
 from .cache import TranslationCache
 
 # ---- 请求对象 ----
@@ -31,7 +30,7 @@ class ExtractRequest:
     """抽帧 → 关键帧筛选 → OCR → segments.json。"""
 
     video: Path
-    work: Path | None = None  # None = 按视频路径推导(utils.work_of)
+    work: Path | None = None  # None = 按视频路径推导(workdir.WorkDir.of)
     fps: float = field(default_factory=lambda: settings.FPS)
     crop: str = field(default_factory=lambda: settings.CROP)  # 已由 resolve_crop 生效
     start: float | None = None
@@ -93,50 +92,6 @@ class RunRequest:
     render: RenderRequest | None = None  # None = 单视频模式交给译文调整器
     burn: bool = False
     batch: bool = False
-
-
-# ---- 工作目录内的产物命名 ----
-
-
-def ass_path(work: Path) -> Path:
-    """工作目录内的 ASS 路径:以条目名命名(去掉尾部视频 id 如 _sm29889006)。"""
-    stem = re.sub(r"_[a-z]{2}\d+$", "", handoff.item_stem(work))
-    return Path(work) / (stem + ".ass")
-
-
-def product_out(video: Path, suffix: str) -> Path:
-    """打码/烧录产物路径:工作目录内,以视频名命名。"""
-    return utils.work_of(video) / (Path(video).stem + suffix)
-
-
-def read_work_crop(work: Path) -> str | None:
-    """读工作目录里保存的字幕区参数(crop.json {"crop": "上:下:左:右"}),无则 None。"""
-    f = handoff.crop_path(work)
-    if not f.is_file():
-        return None
-    try:
-        v = json.loads(f.read_text(encoding="utf-8")).get("crop")
-        return str(v) if v else None
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def resolve_crop(work: Path, crop: str) -> str:
-    """抽帧前生效字幕区:显式指定的 crop(不等于默认值)优先,否则
-    工作目录 crop.json > tag 匹配 settings.TAG_CROP(标签含关键词即命中)。"""
-    if crop != str(settings.CROP):
-        return crop
-    wc = read_work_crop(work)
-    if wc:
-        return wc
-    tags = utils.load_tags(work)
-    if not tags:
-        return crop
-    presets = settings.CROP_PRESETS or {}
-    for key, val in (settings.TAG_CROP or {}).items():
-        if key in tags:
-            return presets.get(val, val)
-    return crop
 
 
 # ---- OCR ----
@@ -370,7 +325,7 @@ def ocr_segments(
     key_idx = [k for _, _, k in spans]
     # 无字帧靠 predict 内部跳过 rec,空文本在 build_segments 里被丢弃,无需额外检测
     # OCR 缓存:已识别过的帧序号/文本存工作目录,重跑时直接复用(--force 时忽略,全部重识别)
-    ocr_cache_path = handoff.ocr_cache_path(work) if work else None
+    ocr_cache_path = workdir.WorkDir.at(work).ocr_cache if work else None
     ocr_cache: dict[str, str] = _load_ocr_cache(ocr_cache_path, req.force)
     todo = [
         (masks[k].tobytes(), paths[k])
@@ -445,7 +400,7 @@ def ocr_batch_stage(
         if not quiet:
             print(msg)
 
-    bdir = handoff.hidden_dir(work) / "_batch"
+    bdir = workdir.WorkDir.at(work).hidden / "_batch"
     meta = json.loads((bdir / "meta.json").read_text(encoding="utf-8"))
     fps = meta["fps"]
     offset = meta["offset"]
@@ -454,7 +409,7 @@ def ocr_batch_stage(
     frames_ = [bdir / f for f in meta["frames"]]
     hashes = meta["hashes"]
 
-    ocr_cache_path = handoff.ocr_cache_path(work)
+    ocr_cache_path = workdir.WorkDir.at(work).ocr_cache
     ocr_cache: dict[str, str] = _load_ocr_cache(ocr_cache_path, force)
     todo = [(h, p) for h, p in zip(hashes, frames_) if p.name not in ocr_cache]
     if len(todo) < len(frames_):
@@ -523,15 +478,16 @@ def save_work(
 
     原文/译文统一以 segments.json 为准。
     """
-    cache = TranslationCache(req.cache or handoff.cache_path(work))
-    comment_path = handoff.comment_path(work)  # download --comment 写入的视频描述
+    wd = workdir.WorkDir.at(work)
+    cache = TranslationCache(req.cache or wd.cache)
+    comment_path = wd.comment  # download --comment 写入的视频描述
     comment = (
         comment_path.read_text(encoding="utf-8").strip()
         if comment_path.exists()
         else None
     )
-    seg_file = handoff.seg_path(work)
-    orig_file = work / handoff.ORIG_NAME
+    seg_file = wd.segments
+    orig_file = wd.segments_orig
     if seg_file.exists():
         # 已有识别结果:同键同原文的段保留旧 tr 快照(重跑免重翻,含 --force)
         # 键用纯秒数表示(0.01s 精度),旧军方时间键体系已废弃
@@ -540,7 +496,7 @@ def save_work(
             o = old.get(f"{s.start:.2f}-{s.end:.2f}")
             if o and o.text == s.text and not handoff.is_untranslated(o.tr or ""):
                 s.tr = o.tr
-    utils.backup(work, seg_file, orig_file)  # 覆盖前备份
+    wd.backup(seg_file, orig_file)  # 覆盖前备份
     handoff.write_segments(
         segs,
         seg_file,
@@ -548,7 +504,7 @@ def save_work(
         long=handoff.read_meta(seg_file).get("long") if seg_file.exists() else None,
     )
     if fresh or not orig_file.exists():
-        handoff.save_orig(segs, work)  # OCR 原始备份(调整器「还原改动」用)
+        wd.save_orig(segs)  # OCR 原始备份(调整器「还原改动」用)
     if not req.quiet:
         print(f"工作目录:{work}")
         todo = handoff.pending_texts(segs, cache)
@@ -709,11 +665,11 @@ def expand_long_segments(
 
 def has_pending(work: Path) -> bool:
     """segments.json 是否有未翻译的句子。"""
-    p = handoff.seg_path(work)
-    if not p.exists():
+    wd = workdir.WorkDir.at(work)
+    if not wd.segments.exists():
         return False
-    segs = handoff.read_segments(p)
-    cache = TranslationCache(handoff.cache_path(work))
+    segs = handoff.read_segments(wd.segments)
+    cache = TranslationCache(wd.cache)
     return bool(handoff.pending_texts(segs, cache))
 
 
@@ -724,7 +680,7 @@ def burn(video: Path, ass_file: Path) -> Path:
     """用 ffmpeg 把 ASS 字幕烧录进视频,输出工作目录内 <视频名>.burned.mp4。"""
     import subprocess
 
-    out = product_out(video, ".burned.mp4")
+    out = workdir.WorkDir.of(video).product(video, ".burned.mp4")
     # filter 级双重转义(filtergraph 层 + 选项层):反斜杠、引号、分隔符都要转
     escaped = str(ass_file)
     for _ in range(2):
@@ -762,7 +718,7 @@ def burn(video: Path, ass_file: Path) -> Path:
 
 def extract(req: ExtractRequest) -> Path:
     """抽帧 → 筛选 → OCR,产出工作目录内的 segments.json;预览模式只留帧。"""
-    work = Path(req.work) if req.work else utils.work_of(req.video)
+    work = Path(req.work) if req.work else workdir.WorkDir.of(req.video).root
     work.mkdir(parents=True, exist_ok=True)
     # --extract-only 或 --selected-only 任一出现:只抽帧不 OCR,并保留截图
     preview = req.preview or req.selected_only
@@ -806,7 +762,7 @@ def extract(req: ExtractRequest) -> Path:
                 shutil.copy2(fp, keep / fp.name)
             print(f"保留 {len(saved_frames)} 帧 -> {keep}")
         else:
-            seg_file = handoff.seg_path(work)
+            seg_file = workdir.WorkDir.at(work).segments
             if seg_file.exists() and not req.force:
                 # 已有识别结果:跳过抽帧/OCR,直接沿用(--force 可强制重跑)
                 print(f"已有 {seg_file},跳过 OCR(--force 可强制重跑)")
@@ -828,10 +784,11 @@ def translate(req: TranslateRequest) -> Path:
     """翻译工作目录里的 segments.json:待翻句子发给 AI,译文写回段的 tr 并落盘。"""
     quiet = req.quiet
     work = Path(req.work)
-    seg_file = handoff.seg_path(work)
+    wd = workdir.WorkDir.at(work)
+    seg_file = wd.segments
     if not seg_file.exists():
         raise SystemExit(f"错误:找不到 {seg_file},先运行 extract")
-    cache = TranslationCache(req.cache or handoff.cache_path(work))
+    cache = TranslationCache(req.cache or wd.cache)
     segs = handoff.read_segments(seg_file)
 
     def _expand_and_write() -> None:
@@ -851,7 +808,7 @@ def translate(req: TranslateRequest) -> Path:
             print(f"长文拆句:{n} 条已展开为单句段")
 
     if req.force:
-        utils.backup(work, seg_file)  # 重翻会覆盖全部译文,先备份
+        wd.backup(seg_file)  # 重翻会覆盖全部译文,先备份
         texts = list(dict.fromkeys(s.text for s in segs if s.text))
     else:
         # 段上缺译文但缓存有的(如手工删了 tr):直接回填,不当作待翻重花钱
@@ -874,7 +831,7 @@ def translate(req: TranslateRequest) -> Path:
             _expand_and_write()  # 旧版 long 产物仍是整条,这里补展开
         return seg_file
     items = [(t, t) for t in texts]  # 键即原文,译文按原文回填各段
-    utils.backup(work, seg_file)  # 翻译结果会写回 segments,先备份
+    wd.backup(seg_file)  # 翻译结果会写回 segments,先备份
     cfg = req.cfg or ai.resolve_config(
         api_base=req.api_base,
         api_key=req.api_key,
@@ -884,7 +841,7 @@ def translate(req: TranslateRequest) -> Path:
     comment = req.comment  # 命令行/请求显式指定优先
     if comment is None:
         comment = handoff.read_meta(seg_file).get("comment")
-    tags = utils.load_tags(work)  # 原视频标签:随 system 一次性发给 AI 供参考题材风格
+    tags = wd.tags()  # 原视频标签:随 system 一次性发给 AI 供参考题材风格
     if tags and not quiet:
         print(f"视频标签:{tags}")
     if not long_flag:
@@ -1014,10 +971,11 @@ def translate(req: TranslateRequest) -> Path:
 def render(req: RenderRequest) -> Path:
     """用 segments.json + 缓存生成 ASS(或 BCC);完全没有译文时用日文原文。"""
     work = Path(req.work)
-    seg_file = handoff.seg_path(work)
-    cache = TranslationCache(req.cache or handoff.cache_path(work))
+    wd = workdir.WorkDir.at(work)
+    seg_file = wd.segments
+    cache = TranslationCache(req.cache or wd.cache)
     segs = handoff.read_segments(seg_file)
-    out = Path(req.output) if req.output else ass_path(work)
+    out = Path(req.output) if req.output else wd.ass
     if req.bcc:
         out = out.with_suffix(".bcc")
     trs = handoff.resolve(segs, cache)
@@ -1057,11 +1015,15 @@ def render(req: RenderRequest) -> Path:
 def run(req: RunRequest) -> Path:
     """整条链路:已有 ASS 且要求烧录时直接烧录,否则先 extract 再交给 finish。"""
     video = req.extract.video
-    work = Path(req.extract.work) if req.extract.work else utils.work_of(video)
+    work = (
+        Path(req.extract.work)
+        if req.extract.work
+        else workdir.WorkDir.of(video).root
+    )
     # 已有 ASS 且要求烧录:跳过流水线直接烧录
     if req.burn and not req.extract.force:
         ass_file = Path(req.render.output) if req.render and req.render.output else None
-        ass_file = ass_file or ass_path(work)
+        ass_file = ass_file or workdir.WorkDir.at(work).ass
         if ass_file.exists():
             print(f"已有字幕 {ass_file},跳过流水线直接烧录")
             return burn(video, ass_file)

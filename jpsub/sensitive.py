@@ -19,7 +19,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from . import handoff
+from . import handoff, workdir
 from .mask import (
     MaskEntry,
     frame_jpeg,
@@ -67,7 +67,7 @@ FPS = 1.0  # 兜底逐帧 OCR 的抽帧率(仅 segments.json 缺失时使用)
 
 def masks_path(work: Path) -> Path:
     """自动敏感打码结果文件路径(与手工 masks.json 区分)。"""
-    return handoff.hidden_dir(work) / "masks.sensitive.json"
+    return workdir.WorkDir.at(work).hidden / "masks.sensitive.json"
 
 
 def words_file(work: Path) -> Path:
@@ -251,7 +251,7 @@ def _segments_from_frames(video: Path, work: Path, engine, quiet: bool) -> list:
 
     if not quiet:
         print("[sensitive] 未找到 segments.json,回退到逐帧 OCR 取文本(消耗 OCR 额度)")
-    tmp = handoff.hidden_dir(work) / "sensitive_frames"
+    tmp = workdir.WorkDir.at(work).hidden / "sensitive_frames"
     try:
         paths = frames_mod.extract_frames(video, tmp, fps=FPS, crop="1", quiet=quiet)
         texts = engine.run_many(paths, lines=True)
@@ -286,14 +286,13 @@ def detect(
     algo=只用算法定位(不调用含位置版接口)。
     """
     from . import ocr
-    from .cli import _work_of
 
     video = Path(video)
     if not video.is_file():
         raise SystemExit(f"错误:视频不存在:{video}")
-    work = work or _work_of(video)
+    work = work or workdir.WorkDir.of(video).root
     engine = None
-    seg_file = handoff.seg_path(work)
+    seg_file = workdir.WorkDir.at(work).segments
     if seg_file.is_file():
         segments = handoff.read_segments(seg_file)  # 复用已有原文,不再消耗 OCR 额度
     else:

@@ -13,7 +13,7 @@ import shutil
 import time
 from pathlib import Path
 
-from . import settings, utils
+from . import settings, utils, workdir
 from .bili import BiliBili, Data
 
 
@@ -116,7 +116,7 @@ def _find_upload_video(work: Path) -> Path:
     ]
     if masked:
         return masked[0]
-    v = utils.find_video(work)
+    v = workdir.WorkDir.at(work).video()
     if v is None:
         raise SystemExit(f"错误:{work} 里没有视频文件")
     return v

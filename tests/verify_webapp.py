@@ -150,12 +150,13 @@ def build_home(tmp: Path):
 
 def build_mask(tmp: Path):
     from jpsub import mask as mask_mod
+    from jpsub import workdir
 
     video = tmp / "clip.mp4"
     shutil.copyfile(GOLDEN / "mask" / "clip.mp4", video)
     masks = tmp / "maskwork" / ".jpsub" / "masks.json"
     masks.parent.mkdir(parents=True, exist_ok=True)
-    return mask_mod._Picker(video, masks)
+    return mask_mod._Picker(video, masks, workdir.WorkDir.at(masks.parent.parent))
 
 
 def build_edit(tmp: Path):

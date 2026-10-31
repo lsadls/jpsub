@@ -1,0 +1,435 @@
+schema: comet.native.v4
+name: workdir
+language: zh-CN
+phase: archive
+status: active
+state_version: 19
+brief: brief.md
+document_constraints_version: 3
+shape_confirmation_hash: 6907c111786721522703565018bb68ebd8ebab4140b77c605f7fb4160c364108
+spec_changes:
+  - capability: workdir
+    operation: create
+    source: specs/workdir/spec.md
+workspace:
+  isolation: current
+  change_branch: main
+  target_branch: main
+  finish: null
+loop:
+  stage: archive-ready
+  goal_cycle: 3
+  iteration: 2
+  attempt: 1
+  retry_epoch: 0
+  failed_iteration_count: 2
+  no_progress_count: 0
+  execution_failure_count: 0
+  previous_unresolved_ids: []
+  next_action: archive
+acceptance:
+  - id: A1
+    source: brief.md
+    text: A1：`jpsub/workdir.py` 存在并公开 `WorkDir`；两种工作目录判定（`WorkDir.of`
+      问「视频的归属」、`WorkDir.is_work` 问「这目录算不算条目」）都只存在于 `workdir.py`，`utils` 与 `home`
+      里不再有各自的内联判定。
+    result: passed
+    reason:
+      text: WorkDir 公开 of/at/default/named/output_root/is_work/of_masks + 13 个布局属性 +
+        内容方法；判定只在 workdir 内（utils.py 无内联判定，home.py:772 用 WorkDir.is_work）；干净进程
+        import jpsub.workdir 无上层模块泄漏
+      truncated: false
+  - id: A2
+    source: brief.md
+    text: A2：`utils` / `handoff` / `pipeline` / `cli`
+      中不再有工作目录相关的转发或重复实现：`output_root`、`default_work`、`work_of`、`work_of_name`、`find_video`、`backup`、`backup_names`、`backup_src`、`hidden_dir`、`seg_path`、`orig_path`、`cache_path`、`comment_path`、`masks_path`、`ocr_cache_path`、`crop_path`、`style_path`、`backup_dir`、`item_stem`、`save_orig`、`restore_from_orig`、`ass_path`、`product_out`、`read_work_crop`、`resolve_crop`、`utils.named_video`
+      与 `cli` 的 9 个 `_xxx` 转发（含
+      `_backup`/`_backup_names`/`_backup_src`/`_load_tags`）都不再存在；`mask` 里不再出现
+      `parent.parent` 反推。
+    result: passed
+    reason:
+      text: 30 个旧函数 + 12 个 cli 转发在 jpsub/ 下 rg 0 命中；mask.py 无 parent.parent；全仓 .work
+        实参扫描无「WorkDir 当 Path」
+      truncated: false
+  - id: A3
+    source: brief.md
+    text: A3：行为不变——新增 `tests/verify_workdir.py` 覆盖判定表、布局表、条目名（含 `_sm<id>`
+      去尾与边界）、备份/还原、crop
+      解析；`tests/verify_pipeline.py`、`verify_port_tools.py`、`verify_webapp.py`、`verify_home_timeline.py`、`verify_upload_local.py`
+      全部通过。
+    result: passed
+    reason:
+      text: 旧实现 vs 新实现 44 个等价性键 0 漂移（布局 13 路径 × 7 种目录名、ass/stem
+        去尾、product、tags、read_crop 含损坏
+        JSON、resolve_crop、backup/backup_names/backup_src 含 -n
+        与缺备份抛错、save_orig/restore_from_orig、is_work 7 组、of 4
+        组、named/of_masks/output_root/default）；选片 11 组全 same，含上一轮 5 组
+        DRIFT（video() 首选已回到目录全名）
+      truncated: false
+  - id: A4
+    source: brief.md
+    text: A4：真实目录冒烟（临时目录 + 现有夹具，进程内、不开浏览器）：`mask` 从视频定位到 `masks.json` 与备份目录，`edit`
+      读写 `segments.json`/`style.json`，`home` 把该目录列为一个条目。
+    result: passed
+    reason:
+      text: 真实目录冒烟（进程内未开浏览器）：POST /save → ok,n=3
+        并落盘+生成备份；/render、/conv(.bcc)、/translate（缓存回填完成）、/burn(file)、/style、GET /
+        全部正常
+      truncated: false
+  - id: A5
+    source: brief.md
+    text: A5：新增 `docs/workdir.md`（布局表、判定规则、备份与依赖方向）并在 `docs/index.md`
+      列出，`CHANGELOG.md` 记录本次重构。
+    result: passed
+    reason:
+      text: docs/workdir.md 存在且 docs/index.md 列出；CHANGELOG 记录 save_work 的 OCR
+        原始备份位置修复；spec 标注为本次唯一允许的用户可见行为变化
+      truncated: false
+  - id: A6
+    source: brief.md
+    text: A6：`python -m py_compile jpsub/*.py` 通过，`ruff check jpsub/` 相对改动前无新增告警。
+    result: passed
+    reason:
+      text: py_compile 0；6 个验收脚本全绿（workdir 121、pipeline 37、port_tools 35、webapp
+        71、home_timeline、upload_local）；ruff HEAD 52 → 工作区 48，无新增
+      truncated: false
+builder_handoff:
+  candidate_id: 1e53ff52-2820-483c-a924-a070a274d15a
+  identity_provider: skill-coordinated
+  builder_execution_ref: skill-coordinated:builder:bf1e366b-4b4a-416d-b010-3387c49f32f3
+  iteration: 2
+  summary:
+    text: 「工作目录」收敛到 jpsub/workdir.py 的 WorkDir 值对象：判定（of / is_work / of_masks /
+      named / default / output_root）、布局（.jpsub/ 下 11 个内部路径 + ASS + 产物 +
+      备份目录）、命名（去尾部视频 id）、备份（打包/列举/取回）与字幕区解析集中一处；utils 的 10 个、handoff 的 13
+      个、pipeline 的 4 个路径函数与 cli 的 9 个纯转发全部删除。第三轮修正了验收发现的 7 处回归：edit 里 4 处把
+      WorkDir 当 Path 传入（保存译文/续翻/格式转换/指定文件烧录全部失败）、WorkDir.video() 选片语义与旧
+      utils.find_video 不等价、mask --masks 自定义路径时打码产物目录漂移；并统一了 save_work 的 OCR
+      原始备份位置（唯一允许的用户可见变化，已记录并断言）。
+    truncated: false
+  addressed_acceptance_ids:
+    - A1
+    - A2
+    - A3
+    - A4
+    - A5
+    - A6
+  acceptance_review:
+    - id: A1
+      status: implemented-with-evidence
+      evidence:
+        - jpsub/workdir.py:32-340
+        - jpsub/workdir.py:58-100
+        - jpsub/utils.py:1-47
+        - jpsub/home.py:772
+        - tests/verify_workdir.py:56-118
+      note: workdir 公开 WorkDir/HIDDEN_DIR/ORIG_NAME；两种判定（of 问视频归属、is_work
+        问这目录算不算条目）都只在 workdir.py 内实现，home._scan_output 改调 WorkDir.is_work，utils
+        里已无 .jpsub/segments.json/info.txt/cover.jpg 任一内联判定（utils 只剩 47 行）。干净进程
+        import jpsub.workdir 后 sys.modules 不含
+        cli/home/mask/edit/webapp/pipeline。
+    - id: A2
+      status: implemented-with-evidence
+      evidence:
+        - jpsub/utils.py:1-47
+        - jpsub/handoff.py
+        - jpsub/cli.py:626-641
+        - jpsub/mask.py:1315
+        - tests/verify_workdir.py:122-146
+      note: utils 的 10 个、handoff 的 13 个、pipeline 的 4 个、cli 的 9 个纯转发（外加
+        _backup/_backup_names/_backup_src/_load_tags）均已删除，全仓 grep 无引用。mask 里
+        parent.parent 反推改为 WorkDir.of_masks(masks_path)，自定义 --masks
+        时备份仍跟着自定义路径。cli 只保留 _video_arg（含裸条目名定位的真实逻辑）。
+    - id: A3
+      status: implemented-with-evidence
+      evidence:
+        - tests/fixtures/workdir_golden/layout.json
+        - tests/verify_workdir.py:149-330
+        - jpsub/workdir.py:161-345
+        - jpsub/edit.py:700-703
+        - jpsub/edit.py:757
+        - jpsub/edit.py:790
+        - jpsub/edit.py:805
+        - jpsub/mask.py:747
+        - jpsub/pipeline.py:490-520
+      note: '布局等价：改动前用旧实现在 8 类合成目录上捕获 layout.json，再用 WorkDir 重算逐项全等（11
+        个内部路径、ASS、产物命名、去尾 id 6
+        个边界、备份命名与去重序号、backup_names/backup_src、主页扫描）。选片语义逐字恢复旧
+        utils.find_video：首选 `<目录全名><ext>`（不去尾部 id），落空后 `for ext in VID_EXTS:
+        sorted(glob(f"*{ext}"))`（扩展名顺序敏感、大小写敏感）；11 组对抗用例（混合扩展名/大写扩展名/混合
+        info/webm 优先/仅隐藏文件 + 带 _sm<id> 目录的 masked/burned 产物与首选落空）全等。edit 的 4 处
+        WorkDir 当 Path 误用已改 .root 并经 HTTP 实测；mask 产物回到
+        WorkDir.of(video).product(...)；save_work 的 OCR 原始备份统一到
+        .jpsub/segments.orig.json 并只在 fresh 或缺失时写（唯一允许的行为变化，已在
+        CHANGELOG/brief/spec 记录并由断言钉住）。'
+    - id: A4
+      status: implemented-with-evidence
+      evidence:
+        - tests/verify_workdir.py:310-400
+        - jpsub/home.py:772
+        - jpsub/edit.py:903
+        - jpsub/mask.py:708
+      note: 进程内冒烟（不启动浏览器）：home._scan_output 列出工作目录且带 crop；_Editor.work 是
+        WorkDir，rows()/save_style(None) 正常；新增 edit 写路径断言 POST /save（成功 + 落盘到
+        .jpsub/segments.json）、POST /translate（桩替掉真实翻译，钉「请求里的 work 是 Path」）、POST
+        /conv（.bcc→.ass 不再 AttributeError、非字幕扩展名照旧拒绝）；mask 备份落在
+        <work>/.jpsub/backup/冒烟.tar.gz。
+    - id: A5
+      status: implemented-with-evidence
+      evidence:
+        - docs/workdir.md
+        - docs/index.md:13
+        - CHANGELOG.md:11-14
+        - tests/verify_workdir.py:415-423
+      note: 新增 docs/workdir.md（布局表、两种判定、of_masks、命名、备份、依赖方向），docs/index.md
+        列出该文档，CHANGELOG 记录收敛、save_work 修复与新增测试/文档。
+    - id: A6
+      status: implemented-with-evidence
+      evidence:
+        - tests/verify_workdir.py:426-437
+      note: py_compile 全部模块通过；verify_workdir 121 项、verify_pipeline
+        37、verify_port_tools 35、verify_webapp
+        71、verify_home_timeline、verify_upload_local 全部退出码 0；ruff check jpsub/
+        由改动前 52 条降到 48 条（无新增，剩下的都是改动前既有告警）。
+  checks:
+    - name:
+        text: tests/verify_workdir.py
+        truncated: false
+      result: passed
+      note:
+        text: 通过 121 项，失败 0 项
+        truncated: false
+    - name:
+        text: tests/verify_pipeline.py
+        truncated: false
+      result: passed
+      note:
+        text: 通过 37 项，失败 0 项
+        truncated: false
+    - name:
+        text: tests/verify_port_tools.py
+        truncated: false
+      result: passed
+      note:
+        text: 通过 35 项，失败 0 项
+        truncated: false
+    - name:
+        text: tests/verify_webapp.py
+        truncated: false
+      result: passed
+      note:
+        text: 通过 71 项，失败 0 项
+        truncated: false
+    - name:
+        text: tests/verify_home_timeline.py
+        truncated: false
+      result: passed
+      note:
+        text: 退出码 0
+        truncated: false
+    - name:
+        text: tests/verify_upload_local.py
+        truncated: false
+      result: passed
+      note:
+        text: 退出码 0
+        truncated: false
+    - name:
+        text: py_compile jpsub/*.py
+        truncated: false
+      result: passed
+      note:
+        text: 全部模块通过
+        truncated: false
+    - name:
+        text: ruff check jpsub/
+        truncated: false
+      result: passed
+      note:
+        text: 52 → 48 条，均为改动前既有告警，无新增
+        truncated: false
+    - name:
+        text: 命令行冒烟：render / status / edit 报错路径
+        truncated: false
+      result: passed
+      note:
+        text: render 在 /tmp 工作目录产出 条目.ass；status 读到 3 段 3 译；edit 不存在目录时报「错误:工作目录不存在」
+        truncated: false
+    - name:
+        text: edit 写路径 HTTP 冒烟（/save /translate /conv）
+        truncated: false
+      result: passed
+      note:
+        text: 均在进程内、未开浏览器；/save 落盘、/translate 请求 work 为 Path、/conv .bcc→.ass 正常
+        truncated: false
+    - name:
+        text: tests/verify_deman.py
+        truncated: false
+      result: not-run
+      note:
+        text: 需要真实参考视频，未在本次范围
+        truncated: false
+  checks_truncated: false
+  known_limits:
+    - text: verify_deman.py 未运行（需要真实参考视频）
+      truncated: false
+    - text: jpsub/ 仍有 48 条 ruff 告警，均为改动前既有（未在本次范围内清理）
+      truncated: false
+    - text: home 的条目 ass 判定仍用 name 而非 stem（改动前既有不一致，本次未引入也未修）
+      truncated: false
+  known_limits_truncated: false
+  review: null
+  submitted_at: 2026-10-31T04:04:33.178Z
+blockers: []
+verification:
+  candidate_id: 1e53ff52-2820-483c-a924-a070a274d15a
+  identity_provider: skill-coordinated
+  verifier_execution_ref: skill-coordinated:verifier:efc26ca0-435f-4568-a242-110bf2a60c9a
+  iteration: 2
+  attempt: 1
+  assurance: skill-coordinated
+  verdict: pass
+  checks:
+    - id: verify-workdir
+      name:
+        text: 工作目录布局等价与迁移彻底性验收
+        truncated: false
+      argv_display:
+        - text: tests/verify_workdir.py
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 2197
+    - id: verify-pipeline
+      name:
+        text: pipeline 接口与 golden 等价验收
+        truncated: false
+      argv_display:
+        - text: tests/verify_pipeline.py
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 877
+    - id: verify-port-tools
+      name:
+        text: 既有移植工具验收
+        truncated: false
+      argv_display:
+        - text: tests/verify_port_tools.py
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 121
+    - id: verify-webapp
+      name:
+        text: 网页骨架与三工具 HTTP 等价验收
+        truncated: false
+      argv_display:
+        - text: tests/verify_webapp.py
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 11322
+    - id: verify-home-timeline
+      name:
+        text: 主页页面关闭与字幕时间轴验收
+        truncated: false
+      argv_display:
+        - text: tests/verify_home_timeline.py
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 7132
+  summary:
+    text: 本轮修复到位：video() 首选分支回到 self.name，与旧 utils.find_video 逐字一致，11 组对抗用例全
+      same；删除死占位符 @@STEM@@ 后 edit 页渲染与 HEAD 逐字节相同（23510 字节 / sha
+      895ff824458e8937）；WorkDir 全部方法与旧实现逐项等价；edit 端点实测通过；判 pass。
+    truncated: false
+  risks:
+    - text: save_work 的 OCR 原始备份从「每次重跑都覆盖」变为「仅 fresh 或缺失时写」是本次唯一有意的用户可见行为变化，已在
+        spec/CHANGELOG 记录并被「二次 save_work 不覆盖」断言钉住
+      truncated: false
+    - text: 带 _sm<id> 的目录里同时存在原片与打码产物时选片结果仍是产物（改动前既有语义，本次刻意保持）
+      truncated: false
+    - text: home 列表的 ass 字段用 name 而 WorkDir.ass 用 stem（改动前既有不一致，本次未引入也未修）
+      truncated: false
+  risks_truncated: false
+  completed_at: 2026-10-31T04:06:36.288Z
+history:
+  - goal_cycle: 1
+    iteration: 1
+    attempt: 0
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: Native confirmed acceptance criteria changed
+      truncated: false
+    completed_at: 2026-10-31T03:52:57.304Z
+  - goal_cycle: 2
+    iteration: 1
+    attempt: 1
+    outcome: fail
+    unresolved_ids:
+      - A3
+      - A4
+    summary:
+      text: 模块化本身干净:workdir.py 的布局/判定/备份与旧实现逐项等价,旧函数与转发层清理彻底,文档与 ruff/编译达标。但 edit.py 有
+        4 处把 WorkDir 当 Path 传入导致保存/续翻/转换/烧录全部失败,另有 video() 选片、mask --masks
+        产物目录、save_work 原始备份三处语义漂移,判 fail。
+      truncated: false
+    completed_at: 2026-10-31T03:59:59.395Z
+  - goal_cycle: 2
+    iteration: 2
+    attempt: 0
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: Native Shape artifacts changed
+      truncated: false
+    completed_at: 2026-10-31T04:00:41.070Z
+  - goal_cycle: 3
+    iteration: 1
+    attempt: 1
+    outcome: fail
+    unresolved_ids:
+      - A3
+    summary:
+      text: 上一轮 6 个问题中 5 个修好并经实测通过；但 video() 首选分支被改成去 id 的 stem，与旧实现不等价，5
+        组对抗漂移且可导致选中打码产物，判 fail。改回 self.name 即可通过。
+      truncated: false
+    completed_at: 2026-10-31T04:04:30.094Z
+  - goal_cycle: 3
+    iteration: 2
+    attempt: 1
+    outcome: pass
+    unresolved_ids: []
+    summary:
+      text: 本轮修复到位：video() 首选分支回到 self.name，与旧 utils.find_video 逐字一致，11 组对抗用例全
+        same；删除死占位符 @@STEM@@ 后 edit 页渲染与 HEAD 逐字节相同（23510 字节 / sha
+        895ff824458e8937）；WorkDir 全部方法与旧实现逐项等价；edit 端点实测通过；判 pass。
+      truncated: false
+    completed_at: 2026-10-31T04:06:36.288Z
+history_overflow:
+  dropped_entries: 0
+  first_dropped_at: null
+  last_dropped_at: null
+  outcome_counts:
+    pass: 0
+    fail: 0
+    blocked: 0
+    execution-error: 0
+    recovery: 0
+verification_result: pass
+verification_report: verification.md
+archived: false
+created_at: 2026-10-31T03:41:13.644Z

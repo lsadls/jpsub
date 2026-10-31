@@ -7,8 +7,7 @@ import json
 import re
 from pathlib import Path
 
-
-from . import ai, handoff, pipeline, settings, utils
+from . import ai, handoff, pipeline, settings, utils, workdir
 from .cache import TranslationCache
 
 
@@ -624,57 +623,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
-def _output_root() -> Path:
-    """统一产物根目录:项目根(包上一级)下的 output/,与运行时 cwd 无关。"""
-    return utils.output_root()
-
-
-def _default_work(video: Path) -> Path:
-    """默认工作目录:output/ 下以视频名新建。"""
-    return utils.default_work(video)
-
-
-def _work_of(video: Path) -> Path:
-    """视频所属工作目录:视频已在工作目录内则为其所在目录,否则默认目录。"""
-    return utils.work_of(video)
-
-
 def _video_arg(video: Path) -> Path:
     """mask/maskapply 的视频参数:允许传工作目录或裸条目名,自动定位其中的视频
     (ffprobe 传目录会直接报错)。"""
     if video.is_file():
         return video
-    for cand in (video, _output_root() / video.name):
+    for cand in (video, workdir.WorkDir.output_root().root / video.name):
         if cand.is_dir():
-            v = utils.find_video(cand)
+            v = workdir.WorkDir.at(cand).video()
             if v:
                 return v
     return video  # 原样返回,让后续报错信息可读
-
-
-def _ass_path(work: Path) -> Path:
-    """ASS 路径:工作目录内,以条目名命名(去掉尾部视频 id 如 _sm29889006)。"""
-    return pipeline.ass_path(work)
-
-
-def _find_ass(work: Path) -> Path:
-    """找 ASS:工作目录内。"""
-    return _ass_path(work)
-
-
-def _find_video(work: Path) -> Path | None:
-    """找视频:工作目录内(新布局)。"""
-    return utils.find_video(work)
-
-
-def _product_out(video: Path, suffix: str) -> Path:
-    """打码/烧录产物路径:工作目录内,以视频名命名。"""
-    return pipeline.product_out(video, suffix)
-
-
-def _read_crop(work: Path) -> str | None:
-    """读工作目录里保存的字幕区参数(crop.json {"crop": "上:下:左:右"}),无则 None。"""
-    return pipeline.read_work_crop(work)
 
 
 # ---- 阶段 adapter:argparse 命名空间 → pipeline 请求对象 ----
@@ -683,12 +642,12 @@ def _read_crop(work: Path) -> str | None:
 
 def _extract_request(args) -> pipeline.ExtractRequest:
     """命令行参数 → 抽帧请求。crop 在此按工作目录 crop.json / 标签预设生效。"""
-    work = getattr(args, "work", None) or _work_of(args.video)
+    work = getattr(args, "work", None) or workdir.WorkDir.of(args.video).root
     return pipeline.ExtractRequest(
         video=args.video,
         work=work,
         fps=args.fps,
-        crop=pipeline.resolve_crop(work, args.crop),
+        crop=workdir.WorkDir.at(work).resolve_crop(args.crop),
         start=args.start,
         end=args.end,
         preview=getattr(args, "extract_only", False),
@@ -774,28 +733,9 @@ def _maybe_translate_render(args, work: Path) -> Path:
     return pipeline.finish(_run_request(args), work)
 
 
-def _backup(work: Path, *files: Path, name: str = "") -> None:
-    """覆盖前备份到 work/backup/(复用 utils.backup)。"""
-    utils.backup(work, *files, name=name)
-
-
-def _backup_names(work: Path, fname: str) -> list[str]:
-    """列出 backup/ 下含 fname 的备份(复用 utils.backup_names)。"""
-    return utils.backup_names(work, fname)
-
-
-def _backup_src(work: Path, name: str, fname: str) -> Path:
-    """按备份名取 fname 的可读路径(复用 utils.backup_src)。"""
-    return utils.backup_src(work, name, fname)
-
 def _load_meta(work: Path) -> dict:
     """读翻译元信息(comment):优先 segments.json。"""
-    return handoff.read_meta(handoff.seg_path(work))
-
-
-def _load_tags(work: Path) -> str:
-    """读工作目录 info.txt 的「标签:」行,返回逗号分隔串(无则空串)。"""
-    return utils.load_tags(work)
+    return handoff.read_meta(workdir.WorkDir.at(work).segments)
 
 
 def _translate_text(args) -> Path:
@@ -861,9 +801,9 @@ def _voice(args) -> Path:
     """朗读视频:静音检测切语音段,产出 segments.json(文本留空,edit 里填原文)。"""
     from .voice import detect_speech_segments
 
-    work = args.work or _work_of(args.video)  # 视频已在工作目录内则沿用,否则默认目录
+    work = args.work or workdir.WorkDir.of(args.video).root  # 视频已在工作目录内则沿用,否则默认目录
     work.mkdir(parents=True, exist_ok=True)
-    seg_file = handoff.seg_path(work)
+    seg_file = workdir.WorkDir.at(work).segments
     if seg_file.exists() and not args.force:
         print(f"已有 {seg_file},跳过(--force 可强制重新生成)")
         return work
@@ -880,7 +820,7 @@ def _voice(args) -> Path:
     if not segs:
         raise SystemExit("错误:没有检测到语音段,检查 --noise/--min-silence/--start/--end")
     print(f"切出 {len(segs)} 个语音段")
-    _backup(work, seg_file)
+    workdir.WorkDir.at(work).backup(seg_file)
     handoff.write_segments(segs, seg_file)
     print(f"工作目录:{work}(文本留空,请在 edit 里填入原文)")
     from .edit import editor
@@ -902,12 +842,12 @@ def _download(args) -> Path:
         dl.settings.NICO_VIDEO_QUALITY = args.video_quality
     if args.audio_quality:
         dl.settings.NICO_AUDIO_QUALITY = args.audio_quality
-    args.output = args.output or _output_root()
+    args.output = args.output or workdir.WorkDir.output_root().root
     video = download(args.url, args.output, comment=args.comment)
     args.video = video
-    work = _work_of(video)  # 新布局视频已在工作目录内
+    work = workdir.WorkDir.of(video).root  # 新布局视频已在工作目录内
     # 已有 ASS 则跳过流水线直接烧录
-    ass = _find_ass(work)
+    ass = workdir.WorkDir.at(work).ass
     if getattr(args, "burn", False) and ass.exists():
         return pipeline.burn(video, ass)
     if getattr(args, "download_only", False):  # 仅下载:拿到视频即停
@@ -917,17 +857,17 @@ def _download(args) -> Path:
     if not hasattr(args, "work"):  # download 子命令没有 --work 参数
         args.work = None  # 让 _extract 用默认 <视频>.jpsub
     work = _extract(args)
-    args.output = _ass_path(work)
+    args.output = workdir.WorkDir.at(work).ass
     return _maybe_translate_render(args, work)
 
 
 def _status(args) -> None:
     work = args.work
-    seg_file = handoff.seg_path(work)
+    seg_file = workdir.WorkDir.at(work).segments
     if not seg_file.exists():
         raise SystemExit(f"错误:找不到 {seg_file}")
     segs = handoff.read_segments(seg_file)
-    cache = TranslationCache(args.cache or handoff.cache_path(work))
+    cache = TranslationCache(args.cache or workdir.WorkDir.at(work).cache)
     total = len({s.text for s in segs if s.text})
     missing = len(handoff.pending_texts(segs, cache))
     print(
@@ -1052,7 +992,7 @@ def _convert(args) -> Path:
 def _proofread(args) -> Path:
     """对工作目录已有译文做 AI 校对,写回 segments.json(时间轴与条数不变)。"""
     work = args.work
-    seg_file = handoff.seg_path(work)
+    seg_file = workdir.WorkDir.at(work).segments
     if not seg_file.exists():
         raise SystemExit(f"错误:找不到 {seg_file},先运行 translate")
     segs = handoff.read_segments(seg_file)
@@ -1062,7 +1002,7 @@ def _proofread(args) -> Path:
     if getattr(args, "dry_run", False):
         print(f"将校对 {len(rows)} 条(未请求 AI)")
         return seg_file
-    _backup(work, seg_file)  # 校对会覆盖译文,先备份
+    workdir.WorkDir.at(work).backup(seg_file)  # 校对会覆盖译文,先备份
     cfg = ai.resolve_config(args)
     bs = max(1, min(1000, args.batch_size))
     print(f"校对 {len(rows)} 条,每批 {bs} 条...")
@@ -1146,7 +1086,7 @@ def _glossary(args) -> None:
     """从工作目录原文自动识别候选角色名并打印/追加。"""
     from . import aiassist as _a
 
-    seg_file = handoff.seg_path(args.work)
+    seg_file = workdir.WorkDir.at(args.work).segments
     if not seg_file.exists():
         raise SystemExit(f"错误:找不到 {seg_file}")
     segs = handoff.read_segments(seg_file)
@@ -1231,7 +1171,7 @@ def run(argv: list[str] | argparse.Namespace | None = None) -> Path | None:
         return _dispatch(args)
     except SystemExit:
         raise
-    except BaseException as e:  # noqa: BLE001
+    except BaseException as e:
         # --debug 时把未捕获异常(含 ffmpeg 报错)落 logs/debug.log,便于事后复盘
         import traceback
 
@@ -1314,13 +1254,13 @@ def _dispatch(args) -> Path | None:
 
         args.video = _video_arg(args.video)
         masks = args.masks or default_masks_path(args.video)
-        out = args.output or _product_out(args.video, ".masked.mp4")
+        out = args.output or workdir.WorkDir.of(args.video).product(args.video, ".masked.mp4")
         apply_masks(args.video, masks, out)
         if args.burn:  # 链式:打码完成后接着烧字幕(无字幕则先生成)
-            work = _work_of(args.video)
-            ass = _find_ass(work)
+            work = workdir.WorkDir.of(args.video).root
+            ass = workdir.WorkDir.at(work).ass
             if not ass.exists():
-                if handoff.seg_path(work).exists():
+                if workdir.WorkDir.at(work).segments.exists():
                     print(f"未找到字幕 {ass},先生成字幕")
                     ass = pipeline.render(pipeline.RenderRequest(work=work))
                 else:
@@ -1343,7 +1283,7 @@ def _dispatch(args) -> Path | None:
 
         work = args.work
         if not work.exists():  # 裸条目名(批量脚本 upload <名>)按 output/ 下的条目找
-            cand = _output_root() / work.name
+            cand = workdir.WorkDir.output_root().root / work.name
             if cand.is_dir():
                 work = cand
         if not work.is_dir():
@@ -1357,7 +1297,7 @@ def _dispatch(args) -> Path | None:
             tid=args.tid, delay=args.delay,
         )
     # run = extract + (默认)translate + render
-    work = args.work or _work_of(args.video)  # 视频已在工作目录内则沿用,否则默认目录
+    work = args.work or workdir.WorkDir.of(args.video).root  # 视频已在工作目录内则沿用,否则默认目录
     # --burn 且已有 ASS:跳过流水线直接烧录(--force 时强制重跑)
     return pipeline.run(_run_request(args))
 

@@ -23,10 +23,10 @@ import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, wait
 from multiprocessing import Manager
-from queue import Empty
 from pathlib import Path
+from queue import Empty
 
-from . import handoff
+from . import workdir
 
 _NO_STAGE_A = ("translate", "render", "status", "upload")  # 只收 work 的子命令,无下载/抽帧
 
@@ -90,14 +90,13 @@ def _prepare(line: str, q=None):
             return line, ns, None, None, 0, None
 
         from . import download as dl
-        from .cli import _default_work, _output_root
 
         if cmd == "download":
             if ns.cookies_from_browser:
                 dl.settings.COOKIES_FROM_BROWSER = ns.cookies_from_browser
             video = dl.download(
                 ns.url,
-                ns.output or _output_root(),
+                ns.output or workdir.WorkDir.output_root().root,
                 comment=ns.comment,
                 quiet=True,
                 progress=(lambda msg: q.put((line, msg))) if q else None,
@@ -106,7 +105,7 @@ def _prepare(line: str, q=None):
             video = ns.video
 
         ns.video = video
-        work = Path(getattr(ns, "work", None) or _default_work(video))
+        work = Path(getattr(ns, "work", None) or workdir.WorkDir.default(video).root)
 
         # --download-only:只下载,不抽帧不 OCR(与 cli._download 行为一致)
         if cmd == "download" and getattr(ns, "download_only", False):
@@ -114,10 +113,10 @@ def _prepare(line: str, q=None):
 
         # --burn 且已有 ASS:跳过整条流水线直接烧录(与 cli.run 一致),在进程池并行
         if getattr(ns, "burn", False):
-            from .cli import _find_ass, _work_of
-
-            work = Path(getattr(ns, "work", None) or _work_of(video))
-            ass_path = getattr(ns, "output", None) or _find_ass(work)
+            work = Path(
+                getattr(ns, "work", None) or workdir.WorkDir.of(video).root
+            )
+            ass_path = getattr(ns, "output", None) or workdir.WorkDir.at(work).ass
             if Path(ass_path).exists():
                 from . import pipeline
 
@@ -129,7 +128,7 @@ def _prepare(line: str, q=None):
         if getattr(ns, "extract_only", False) or getattr(ns, "selected_only", False):
             return line, ns, str(video), str(work), _save_preview_frames(ns, work), None
 
-        bdir = handoff.hidden_dir(work) / "_batch"
+        bdir = workdir.WorkDir.at(work).hidden / "_batch"
         bdir.mkdir(exist_ok=True)
         tmp = Path(tempfile.mkdtemp(prefix="jpsub_"))
         try:
@@ -383,12 +382,11 @@ def _stage_c(ns, work):
         _status(ns)
         return None
     if ns.command == "upload":
-        from .cli import _output_root
         from .upload import upload
 
         w = ns.work
         if not w.exists():
-            cand = _output_root() / w.name  # 裸条目名按 output/ 下的条目找
+            cand = workdir.WorkDir.output_root().root / w.name  # 裸条目名按 output/ 下的条目找
             if cand.is_dir():
                 w = cand
         return upload(
