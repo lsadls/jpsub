@@ -7,6 +7,8 @@
 
 ### Changed
 
+- **敏感词表改为只有文件一个来源**：删除 `jpsub/sensitive.py` 里的内置 `DEFAULT_WORDS`（24 个词），词表一律来自 `--sensitive-words` > `<工作目录>/sensitive.txt` > `<程序目录>/sensitive.txt`；三处都没有时命令报错并提示放词表或用参数指定（此前会静默回退到内置表）。这样「现在按哪份词表打码」只有一个答案，删掉某个词也不会被内置表重新命中。`sensitive.txt` 随仓库入库（jpsub/sensitive.py、jpsub/cli.py、sensitive.txt、docs/mask.md）
+- 新增 `tests/verify_sensitive_words.py`：词表来源、缺表报错、注释与空行跳过、工作目录优先、`sensitive.txt` 入库（tests/）
 - **自动去人拆成独立模块 `jpsub/deman.py`**：肤色掩膜、区域筛选与跟踪合并（约 310 行、15 个阈值常量）从 `jpsub/mask.py` 移出，`mask.py` 只留打码 UI（选取器）与 ffmpeg 掩膜应用；`masks.json` 的数据层（`MaskEntry`/`parse_masks`/`save_masks`/`default_masks_path`）独立到 `jpsub/masks.py`，ffprobe 的 `video_size`/`video_duration` 下沉到 `jpsub/frames.py`。依赖方向变为 `deman → masks / frames / workdir`，`import jpsub.deman` 不加载 numpy 也不加载网页骨架；检测算法、阈值、输出文件、进度条与缺 numpy 的报错文案逐字不变（jpsub/deman.py、jpsub/masks.py、jpsub/mask.py、jpsub/frames.py、jpsub/cli.py、jpsub/edit.py、jpsub/home.py、jpsub/sensitive.py）
 - 新增 `tests/verify_deman_split.py`（52 项：模块边界、导入隔离、数值 golden、真跑 `mask --auto` 与缺 numpy 的 CLI 路径、文档）与 `tests/fixtures/deman_golden/numeric.json`（改动前捕获的掩膜/区域/合并结果，9 张合成帧含 47×33/8×8/16×9 非整倍数尺寸）、`docs/deman.md`（检测流程与阈值说明）（tests/、docs/）
 - `deman._skin_mask` 的 `np.ndarray` 注解改为 `TYPE_CHECKING` 分支导入，去掉一条既有的 `F821`（jpsub/deman.py）

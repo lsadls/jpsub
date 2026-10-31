@@ -1,0 +1,282 @@
+schema: comet.native.v4
+name: sensitive-words-file
+language: zh-CN
+phase: archive
+status: active
+state_version: 10
+brief: brief.md
+document_constraints_version: 3
+shape_confirmation_hash: 6c870c8d2243099a6321c2d0ba1ebd105423a309ed0d6f29fa342b4696f92f3c
+spec_changes:
+  - capability: sensitive-mask
+    operation: modify
+    source: specs/sensitive-mask/spec.md
+workspace:
+  isolation: current
+  change_branch: main
+  target_branch: main
+  finish: null
+loop:
+  stage: archive-ready
+  goal_cycle: 1
+  iteration: 2
+  attempt: 1
+  retry_epoch: 0
+  failed_iteration_count: 1
+  no_progress_count: 0
+  execution_failure_count: 0
+  previous_unresolved_ids: []
+  next_action: archive
+acceptance:
+  - id: A1
+    source: brief.md
+    text: A1：`jpsub/sensitive.py` 不再含 `DEFAULT_WORDS`；全仓无内置词条回退。
+    result: passed
+    reason:
+      text: sensitive.py 无 DEFAULT_WORDS（rg 全仓 jpsub/ 0 命中），load_words
+        只有文件候选列表无硬编码回退；sensitive.txt 已跟踪，20 词
+      truncated: false
+  - id: A2
+    source: brief.md
+    text: A2：`load_words` 在无任何词表时 `raise SystemExit`，文案含「找不到敏感词表」且提到
+      `--sensitive-words`；`--sensitive-words` 指向不存在的文件时同样报错（不回退）。
+    result: passed
+    reason:
+      text: load_words 在 work 解析后、seg_file 判断前（sensitive.py:280-282）；四种缺词表场景（无
+        segments.json / 有 segments.json / 显式路径只有注释 / 全无词表）报错前 OCR 调用序列全为
+        []，且早于任何 save_masks
+      truncated: false
+  - id: A3
+    source: brief.md
+    text: A3：有词表时 `load_words` 返回文件内容（含跳过 `#` 注释与空行），工作目录优先于程序目录。
+    result: passed
+    reason:
+      text: 优先级 显式 > 工作目录 > 程序目录；注释/空行/缩进注释跳过、行首尾 strip；cwd 无关
+      truncated: false
+  - id: A4
+    source: brief.md
+    text: A4：`docs/mask.md`、`cli --sensitive-words` help、`CHANGELOG.md` 与实际行为一致。
+    result: passed
+    reason:
+      text: cli help、docs/mask.md（含非源码部署说明）、CHANGELOG、能力规格均已改为「只有文件来源」，无残留内置说法
+      truncated: false
+  - id: A5
+    source: brief.md
+    text: A5：`sensitive.txt` 入库，`jpsub mask --sensitive` 在真实工作目录上仍能命中（回归脚本覆盖）。
+    result: passed
+    reason:
+      text: 仓库根 load_words 返回 20 词；git ls-files 确认跟踪
+      truncated: false
+  - id: A6
+    source: brief.md
+    text: A6：全量回归（`verify_port_tools`/`verify_webapp`/`verify_workdir`/`verify_pipeline`/`verify_deman_split`/`py_compile`）通过，`ruff
+      check jpsub/` 无新增。
+    result: passed
+    reason:
+      text: 8 个验收脚本 + py_compile 全绿；ruff HEAD 47 → 工作区 47，无新增
+      truncated: false
+builder_handoff:
+  candidate_id: a73aed9f-ff7f-4440-b64d-c569cefe5b7f
+  identity_provider: skill-coordinated
+  builder_execution_ref: skill-coordinated:builder:76708628-3c65-4e0e-921a-46e098295b05
+  iteration: 2
+  summary:
+    text: 删掉 jpsub/sensitive.py 的内置 DEFAULT_WORDS（24 词），词表只从文件读：--sensitive-words >
+      <工作目录>/sensitive.txt > <程序目录>/sensitive.txt；三处都没有（或只有注释/空行）时 SystemExit
+      并提示放词表或用参数指定，不再静默回退。sensitive.txt 入库。第二轮修正：detect() 把词表校验提前到任何 OCR
+      之前；program_words_file() 改用 settings.program_root()（frozen 感知）；测试不再重命名仓库文件。
+    truncated: false
+  addressed_acceptance_ids:
+    - A1
+    - A2
+    - A3
+    - A4
+    - A5
+    - A6
+  acceptance_review:
+    - id: A1
+      status: implemented-with-evidence
+      evidence:
+        - jpsub/sensitive.py:28-80
+        - tests/verify_sensitive_words.py:44-70
+      note: DEFAULT_WORDS 整段删除，sensitive.py 不再有 DEFAULT_WORDS
+        属性；旧内置表独有的词（エロ/ホモ/デカマラ/ケツの穴/ケツマンコ/雄堕ち/肛問）在源码中 0
+        命中。词表内容完全由文件决定：改文件即改命中，删词即失效（测试用同一临时目录改词表验证）。
+    - id: A2
+      status: implemented-with-evidence
+      evidence:
+        - jpsub/sensitive.py:44-83
+        - jpsub/sensitive.py:278-282
+        - tests/verify_sensitive_words.py:74-140
+      note: load_words 在 --sensitive-words 指向不存在文件时
+        SystemExit「错误:敏感词表为空或不存在:<path>」（不回退）；两处候选都没有或只有注释/空行时 SystemExit
+        NO_WORDS_MSG。detect() 现在在 work 解析之后、segments 加载之前就 load_words，缺词表不会触发
+        ocr.make_engine() 或 _segments_from_frames（测试 monkeypatch 记录调用序列断言为空）。
+    - id: A3
+      status: implemented-with-evidence
+      evidence:
+        - jpsub/sensitive.py:60-80
+        - tests/verify_sensitive_words.py:122-155
+      note: 每行一词、# 起始为注释、空行忽略、行首尾 strip 全部保持；工作目录优先于程序目录，显式路径优先于两者（三条优先级各有用例）。
+        program_words_file() 改用 settings.program_root()（frozen 时 exe 目录，否则项目根），与
+        .env/glossary.txt 同一解析口径。
+    - id: A4
+      status: implemented-with-evidence
+      evidence:
+        - jpsub/cli.py:478
+        - docs/mask.md:54
+        - CHANGELOG.md:8-9
+        - docs/comet/specs/sensitive-mask/spec.md:7-17
+      note: cli --sensitive-words help 改为「都没有时报错」；docs/mask.md
+        说明词表只有文件来源并强调代码里没有内置词表、缺表会报错；能力规格
+        docs/comet/specs/sensitive-mask/spec.md 的「内置默认词表」小节改写为「词表来源」；CHANGELOG
+        记录行为变化。 docs/mask.md 补充「非源码部署不含这份数据文件，需自行在程序目录放 sensitive.txt」。
+    - id: A5
+      status: implemented-with-evidence
+      evidence:
+        - sensitive.txt
+        - tests/verify_sensitive_words.py:166-180
+      note: sensitive.txt 入库（与 glossary.txt 同类），20 个词（含用户手加的单字 死/堕/雌，缺片假名词）；load_words
+        在无工作目录词表时读到它。jpsub mask --sensitive 的检测流程未改。
+    - id: A6
+      status: implemented-with-evidence
+      evidence:
+        - tests/verify_sensitive_words.py
+        - tests/verify_port_tools.py
+        - tests/verify_webapp.py
+        - tests/verify_workdir.py
+        - tests/verify_pipeline.py
+        - tests/verify_deman_split.py
+      note: verify_sensitive_words 32 项、port_tools 35、webapp 71、workdir 121、pipeline
+        37、deman_split 52 全部 exit 0；py_compile 全模块通过；ruff check jpsub/ 47
+        条，与改动前一致（无新增）。
+  checks:
+    - name:
+        text: tests/verify_sensitive_words.py
+        truncated: false
+      result: passed
+      note:
+        text: 32 项,失败 0 项
+        truncated: false
+    - name:
+        text: tests/verify_port_tools.py
+        truncated: false
+      result: passed
+      note:
+        text: 35 项,失败 0 项
+        truncated: false
+    - name:
+        text: tests/verify_webapp.py
+        truncated: false
+      result: passed
+      note:
+        text: 71 项,失败 0 项
+        truncated: false
+    - name:
+        text: tests/verify_workdir.py
+        truncated: false
+      result: passed
+      note:
+        text: 121 项,失败 0 项
+        truncated: false
+    - name:
+        text: tests/verify_pipeline.py
+        truncated: false
+      result: passed
+      note:
+        text: 37 项,失败 0 项
+        truncated: false
+    - name:
+        text: tests/verify_deman_split.py
+        truncated: false
+      result: passed
+      note:
+        text: 52 项,失败 0 项
+        truncated: false
+    - name:
+        text: py_compile jpsub/*.py
+        truncated: false
+      result: passed
+      note:
+        text: exit 0
+        truncated: false
+    - name:
+        text: ruff check jpsub/
+        truncated: false
+      result: passed
+      note:
+        text: 47 条,与改动前一致,无新增
+        truncated: false
+  checks_truncated: false
+  known_limits:
+    - text: jpsub mask --sensitive 的端到端运行需要真实参考视频与 OCR 额度，未运行；本次只覆盖词表来源与既有回归
+      truncated: false
+    - text: 非源码部署（wheel/打包）不含 sensitive.txt，需在程序目录自备（与 .env/glossary.txt/prompts
+        一致），已在 docs/mask.md 说明
+      truncated: false
+    - text: tests/verify_deman.py 仍需要真实参考视频
+      truncated: false
+  known_limits_truncated: false
+  review: null
+  submitted_at: 2026-10-31T04:27:33.108Z
+blockers: []
+verification:
+  candidate_id: a73aed9f-ff7f-4440-b64d-c569cefe5b7f
+  identity_provider: skill-coordinated
+  verifier_execution_ref: skill-coordinated:verifier:fb6f1a30-1b7a-458a-8c52-1d380e757340
+  iteration: 2
+  attempt: 1
+  assurance: skill-coordinated
+  verdict: pass
+  checks: []
+  summary:
+    text: 四项修复全部到位并实测：detect() 的 load_words 上移到 OCR 之前（四种缺词表场景报错前调用序列为空）；测试不再 rename
+      被跟踪文件；program_root() 统一且 _program_root 全仓 0 命中；docs/mask.md 补非源码部署说明。全量回归与
+      ruff 无新增。判 pass。
+    truncated: false
+  risks:
+    - text: docs/install.md 的发布包目录清单原先没有 sensitive.txt，打包版用户缺词表报错时无对照物
+      truncated: false
+    - text: 全仓仍有 5 处直接用 Path(__file__).parent.parent
+        定位程序级路径（download.py/workdir.py/utils.py/ai.py/home.py），与
+        settings.program_root() 在冻结场景不等价，属既有代码，未在本次范围
+      truncated: false
+  risks_truncated: false
+  completed_at: 2026-10-31T04:29:08.657Z
+history:
+  - goal_cycle: 1
+    iteration: 1
+    attempt: 1
+    outcome: fail
+    unresolved_ids:
+      - A2
+    summary:
+      text: 词表收敛目标达成，但 detect() 把词表校验放在全量 OCR 之后：缺词表这种纯配置错误要先烧掉一整轮 OCR 额度才发现，判 fail。把
+        load_words 上移到 work 解析之后即可。
+      truncated: false
+    completed_at: 2026-10-31T04:27:26.775Z
+  - goal_cycle: 1
+    iteration: 2
+    attempt: 1
+    outcome: pass
+    unresolved_ids: []
+    summary:
+      text: 四项修复全部到位并实测：detect() 的 load_words 上移到 OCR 之前（四种缺词表场景报错前调用序列为空）；测试不再 rename
+        被跟踪文件；program_root() 统一且 _program_root 全仓 0 命中；docs/mask.md
+        补非源码部署说明。全量回归与 ruff 无新增。判 pass。
+      truncated: false
+    completed_at: 2026-10-31T04:29:08.657Z
+history_overflow:
+  dropped_entries: 0
+  first_dropped_at: null
+  last_dropped_at: null
+  outcome_counts:
+    pass: 0
+    fail: 0
+    blocked: 0
+    execution-error: 0
+    recovery: 0
+verification_result: pass
+verification_report: verification.md
+archived: false
+created_at: 2026-10-31T04:22:01.945Z

@@ -475,7 +475,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=None,
         help="敏感词表文件(每行一词,# 注释);默认取 <工作目录>/sensitive.txt,"
-        "再取程序目录 sensitive.txt,都没有时用内置词表",
+        "再取程序目录 sensitive.txt;都没有时报错",
     )
     m.add_argument(
         "--sensitive-pad",

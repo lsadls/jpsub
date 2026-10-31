@@ -31,6 +31,7 @@ ffmpeg.exe
 ffprobe.exe
 yt-dlp.exe
 .env.example  ← 默认配置模板,不用动
+sensitive.txt  ← 敏感词表(可自行增删;缺了 `jpsub mask --sensitive` 会报错)
 ```
 
 也可以不用放进 `bin`，改为安装到系统并加入 PATH，二选一即可。

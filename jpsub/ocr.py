@@ -401,7 +401,7 @@ class BaiduOcrEngine:
                 draw.text(((w - tw) / 2, y0 + 4), label, font=font, fill=(255, 255, 255))
             canvas.paste(im, (0, y0 + self._SEP))
         if utils.DEBUG:
-            d = settings._program_root() / "logs" / "debug"
+            d = settings.program_root() / "logs" / "debug"
             d.mkdir(parents=True, exist_ok=True)
             buf = io.BytesIO()
             canvas.save(buf, format="PNG")

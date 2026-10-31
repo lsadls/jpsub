@@ -19,38 +19,10 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from . import handoff, workdir
+from . import handoff, settings, workdir
 from .frames import video_duration, video_size
 from .mask import frame_jpeg
 from .masks import MaskEntry, save_masks
-
-# 内置默认敏感词表(多字词;单字通用词如「死」「堕」「雌」误盖风险高,默认不启用)
-DEFAULT_WORDS: tuple[str, ...] = (
-    "性的虐待",
-    "虐待",
-    "調教",
-    "肛門",
-    "肛問",
-    "ケツの穴",
-    "ケツマンコ",
-    "ホモ",
-    "雌堕ち",
-    "雄堕ち",
-    "奴隷",
-    "エロ",
-    "雄子宮",
-    "雄膣",
-    "淫獣",
-    "デカマラ",
-    "性処理",
-    "性欲",
-    "露出",
-    "股間",
-    "媚薬",
-    "全裸",
-    "排泄",
-    "自殺",
-)
 
 EFFECT = "color:000000"  # 遮挡效果口径与手工基线一致
 VOL = 1.0
@@ -67,17 +39,32 @@ def masks_path(work: Path) -> Path:
 
 
 def words_file(work: Path) -> Path:
-    """默认词表文件:工作目录下的 sensitive.txt(存在即替换内置默认词表)。"""
+    """工作目录下的词表文件 sensitive.txt。"""
     return work / "sensitive.txt"
 
 
+def program_words_file() -> Path:
+    """程序目录的敏感词表文件(仓库根;打包后为 exe 所在目录),随仓库分发。"""
+    return settings.program_root() / "sensitive.txt"
+
+
+NO_WORDS_MSG = (
+    "错误:找不到敏感词表。请在工作目录或程序目录放 sensitive.txt(每行一词,# 注释),"
+    "或用 --sensitive-words 指定。"
+)
+
+
 def load_words(work: Path, path: Path | None = None) -> list[str]:
-    """读敏感词表:--sensitive-words > 工作目录 sensitive.txt > 程序目录
-    sensitive.txt > 内置默认词表。文件每行一词,`#` 起始为注释,空行忽略。"""
-    cands: list[Path] = []
+    """读敏感词表:--sensitive-words > 工作目录 sensitive.txt > 程序目录 sensitive.txt。
+
+    文件每行一词,`#` 起始为注释,空行忽略。代码里没有内置词表:都找不到时报错,
+    避免「删掉某个词反而被内置表命中」。"""
     if path:
-        cands.append(Path(path))
-    cands += [words_file(work), Path(__file__).resolve().parent.parent / "sensitive.txt"]
+        cands = [Path(path)]
+        explicit = True
+    else:
+        cands = [words_file(work), program_words_file()]
+        explicit = False
     for cand in cands:
         if not cand.is_file():
             continue
@@ -88,7 +75,9 @@ def load_words(work: Path, path: Path | None = None) -> list[str]:
         ]
         if words:
             return words
-    return list(DEFAULT_WORDS)
+    if explicit:
+        raise SystemExit(f"错误:敏感词表为空或不存在:{path}")
+    raise SystemExit(NO_WORDS_MSG)
 
 
 def find_words(text: str, words: list[str]) -> list[tuple[int, str]]:
@@ -287,6 +276,8 @@ def detect(
     if not video.is_file():
         raise SystemExit(f"错误:视频不存在:{video}")
     work = work or workdir.WorkDir.of(video).root
+    # 词表先校验:缺词表是配置错误,不能等到烧完一整轮 OCR 才发现
+    words = load_words(work, words_file_path)
     engine = None
     seg_file = workdir.WorkDir.at(work).segments
     if seg_file.is_file():
@@ -294,7 +285,6 @@ def detect(
     else:
         engine = ocr.make_engine()
         segments = _segments_from_frames(video, work, engine, quiet)
-    words = load_words(work, words_file_path)
     hits = [
         (s, find_words(s.text or "", words))
         for s in segments

@@ -20,7 +20,7 @@ def binary(name: str) -> str:
     """外部工具路径:Windows 依次找程序目录下 <name>.exe、bin/<name>.exe,都没有则用系统 PATH;
     其他平台优先取系统标准目录里的同名可执行文件,避开被污染的 PATH。"""
     if sys.platform == "win32":
-        root = _program_root()
+        root = program_root()
         for p in (root / f"{name}.exe", root / "bin" / f"{name}.exe"):
             if p.is_file():
                 return str(p)
@@ -32,7 +32,7 @@ def binary(name: str) -> str:
     return name
 
 
-def _program_root() -> Path:
+def program_root() -> Path:
     """程序根目录:打包后为 exe 所在目录,否则为项目根目录。"""
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
@@ -230,7 +230,7 @@ def _env_value(val: str):
 
 def _load_user_settings() -> None:
     """加载程序目录 .env(用户覆盖),用其中的大写变量覆盖上面的默认值。"""
-    p = _program_root() / ".env"
+    p = program_root() / ".env"
     if not p.is_file():
         return
     for k, v in _parse_env(p.read_text(encoding="utf-8")).items():
