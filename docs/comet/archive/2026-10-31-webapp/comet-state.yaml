@@ -1,0 +1,453 @@
+schema: comet.native.v4
+name: webapp
+language: zh-CN
+phase: archive
+status: done
+state_version: 19
+brief: brief.md
+document_constraints_version: 3
+shape_confirmation_hash: 96fb7b7efd7be451c5cc9dfa57708708143fa58e4f036dd2c23643731e36d212
+spec_changes:
+  - capability: webapp
+    operation: create
+    source: specs/webapp/spec.md
+workspace:
+  isolation: current
+  change_branch: main
+  target_branch: main
+  finish: null
+loop:
+  stage: done
+  goal_cycle: 2
+  iteration: 3
+  attempt: 1
+  retry_epoch: 0
+  failed_iteration_count: 0
+  no_progress_count: 0
+  execution_failure_count: 0
+  previous_unresolved_ids: []
+  next_action: null
+acceptance:
+  - id: A1
+    source: brief.md
+    text: A1：`jpsub/webapp.py` 存在并公开 `App` / `Route` / `Request` / `serve`；`home.py`
+      / `mask.py` / `edit.py` 中不再出现 `self.path ==` 或
+      `self.path.startswith(`，也不再出现函数内的 `import urllib.parse`。
+    result: passed
+    reason:
+      text: rg 复核:home/mask/edit 的 self.path 比较链 0 处、import urllib 0
+        处、pick_server/open_browser/serve_forever/IdleQuit 0 处;jpsub/webapp.py
+        仍公开 Route(:51)/Request(:61)/App(:158)/serve(:254);本轮只改 Request.json()
+        与三处容忍空体的调用点,未动骨架接口。
+      truncated: false
+  - id: A2
+    source: brief.md
+    text: A2：三个工具的 HTTP
+      服务由同一份实现创建——`pick_server`、`open_browser`、`serve_forever`、`IdleQuit`
+      的调用只出现在 `webapp.py` 中，三个工具模块里不再出现这些符号。
+    result: passed
+    reason:
+      text: 建服务仍统一
+        webapp.App(jpsub/home.py:1725、jpsub/mask.py:715、jpsub/edit.py:909),启动仍统一
+        webapp.serve(jpsub/home.py:1750、jpsub/mask.py:1331、jpsub/edit.py:991);端口
+        8790/8765/8775 与横幅文案未变。
+      truncated: false
+  - id: A3
+    source: brief.md
+    text: A3：同一夹具下，三工具的 HTTP 响应与改动前捕获的 golden 一致：`GET /`（页面 HTML 逐字节）、`GET
+      /ping`、`GET /list`、`POST /page-close`、未知路径（状态码与响应体）。
+    result: passed
+    reason:
+      text: 'HEAD 导出包 vs 工作区:18+6+5 个 golden 端点两套都与 golden 逐字节一致;空体矩阵逐项对照旧实现 —— edit
+        /style、/save、/unt、/conv 空体恢复 {"ok":false,"err":"Expecting value:
+        ..."},/render 与 /translate 空体仍 ok:true,/restore 空体与非法体仍视为未指定备份,/quit 空体
+        ok:true;home /cmd 空体 → 未知子命令:、/page-close 空体 ok:true、/kill 空体一致;mask
+        /save 空体、/quit 空体、/backups、/restore、/cutclip 全部与旧实现一致;AST 复核路由表 29/14/15
+        条集合与顺序不变。'
+      truncated: false
+  - id: A4
+    source: brief.md
+    text: A4：打码选取器与译文调整器页面仍渲染出原有关键标记（标题、`video` 元素、脚本入口）；空闲退出语义不变——页面关闭
+      beacon（`/quit`）后若再无请求，服务在既有阈值内关闭；期间有请求则继续服务。
+    result: passed
+    reason:
+      text: 三页面 GET / 与 HEAD 逐字节一致(golden 比对通过),含 <title>/<video>/<script>;TCP
+        纯连接探活:mask 与 edit 在 /quit 后持续请求时存活、/quit 后静默超阈值即关闭(1.5s+2.0s 未变);前缀端点仍接受
+        query(home /ping?t=1 → 200),精确端点仍拒绝 query(/list?x=1、mask /exists?x=1 →
+        404)。
+      truncated: false
+  - id: A5
+    source: brief.md
+    text: A5：主页 `spawn`（子进程）/`launch`（子进程不联动）/内联任务三条路径行为不变，任务状态板 JSON 字段与状态取值不变。
+    result: passed
+    reason:
+      text: 独立探针 14/14:home POST /quit 空体仍被忽略且服务与 /ping 存活、launch 子进程退出后主页存活且
+        st=done、/jobs 含 idx/st/label/line/lines、_spawn_inline 可取到、/upload-video
+        3MB 分块写盘字节一致、POST 异常回 {ok:false,err}、GET 异常 500/断连。
+      truncated: false
+  - id: A6
+    source: brief.md
+    text: A6：`tests/verify_port_tools.py`、`tests/verify_home_timeline.py`、`tests/verify_pipeline.py`、`tests/verify_upload_local.py`
+      与新增 `tests/verify_webapp.py` 全部通过，且 `python -m py_compile jpsub/*.py` 通过。
+    result: passed
+    reason:
+      text: py_compile jpsub/*.py 0;verify_webapp.py 通过 71 项/失败 0(新增 /style 空体
+        ok:false、/quit 空体 ok:true、/translate 空体路径三条);verify_pipeline.py
+        37/0;verify_port_tools.py 35/0;verify_home_timeline.py
+        0;verify_upload_local.py 0;ruff 同配置 52 条、webapp.py 0 条(HEAD 63 条,无新增)。
+      truncated: false
+builder_handoff:
+  candidate_id: c2b48d5c-71dd-49da-a627-5d3d99320885
+  identity_provider: skill-coordinated
+  builder_execution_ref: skill-coordinated:builder:bbc400f7-3e51-40c3-833d-a4f59da77d8e
+  iteration: 3
+  summary:
+    text: 三个本地网页工具收敛到 jpsub/webapp.py：App/Route/Request/serve 骨架 + 路由表（58 条 Route）取代
+      70 处 self.path if/elif 链，utils 里重复的 HTTP 辅助迁入并删除；页面 HTML、端点、JSON
+      字段、端口范围、空闲退出阈值与命令行文案全部不变。第二轮修正了两处异常输入路径的语义漂移：精确端点仍不接受 query 串、非法 JSON
+      与空请求体的处理逐端点与改动前一致。
+    truncated: false
+  addressed_acceptance_ids:
+    - A1
+    - A2
+    - A3
+    - A4
+    - A5
+    - A6
+  acceptance_review:
+    - id: A1
+      status: implemented-with-evidence
+      evidence:
+        - jpsub/webapp.py:50-70
+        - jpsub/webapp.py:73-190
+        - jpsub/webapp.py:193-260
+        - tests/verify_webapp.py:96-140
+      note: webapp 公开 App / Route / Request / serve（另有 render_page、IdleQuit）。三个工具里
+        self.path 比较为 0、函数内 import urllib.parse 为 0（rg 确认）；干净进程里 import
+        jpsub.webapp 后 sys.modules 不含 jpsub.home/mask/edit/cli。
+    - id: A2
+      status: implemented-with-evidence
+      evidence:
+        - jpsub/webapp.py:117-150
+        - jpsub/webapp.py:243-260
+        - jpsub/home.py:1723-1727
+        - jpsub/mask.py:859-862
+        - jpsub/edit.py:880-883
+      note: ThreadingHTTPServer（挑端口）、webbrowser.open（开浏览器）、serve_forever、IdleQuit 只在
+        webapp.py；三个工具改调 webapp.App(...) 与 webapp.serve(...)，不再出现
+        pick_server/open_browser/serve_forever/IdleQuit 这些符号。
+    - id: A3
+      status: implemented-with-evidence
+      evidence:
+        - tests/verify_webapp.py:143-215
+        - tests/verify_webapp.py:296-315
+        - tests/fixtures/webapp_golden/home/responses.json
+        - tests/fixtures/webapp_golden/mask/responses.json
+        - tests/fixtures/webapp_golden/edit/responses.json
+      note: '改动前用当前实现捕获
+        18（home）+6（mask）+5（edit）个关键端点的状态码/Content-Type/响应体；改后逐字节一致（大响应比
+        len+sha256）。另补两条异常输入路径断言，修掉了第一轮验收发现的漂移：精确端点带 query 仍 404（骨架按原始 path
+        精确匹配，与旧 self.path == "/x" 一致）；非法 JSON 请求体仍回 {"ok": false, "err":
+        "Expecting value: ..."}；空请求体的语义也逐端点对齐（edit /style 空体仍 ok:false，home
+        /cmd、edit /translate、/render 空体仍按旧实现视为 {}，/quit 空体仍
+        ok:true）——Request.json() 严格解析，需要容忍空体的调用方自己写 `req.json() if req.body else
+        {}`。'
+    - id: A4
+      status: implemented-with-evidence
+      evidence:
+        - tests/verify_webapp.py:236-292
+        - tests/verify_webapp.py:60-72
+      note: 三工具 GET / 均 200 且含 <title>/<video>/<script> 关键标记（HTML 与 golden
+        逐字节一致即证明模板未变）。空闲退出：/quit 后持续轮询服务不关，/quit 后静默超阈值则关闭（TCP 探活避免刷新计时）。
+    - id: A5
+      status: implemented-with-evidence
+      evidence:
+        - tests/verify_webapp.py:295-330
+        - jpsub/home.py:886-925
+      note: spawn(kind=launch) 任务退出不联动主页、/jobs 字段仍为 idx/st/label/line/lines、launch
+        任务退出后主页仍存活；POST /cmd 未知子命令仍返回 {ok:false,err:'未知子命令:nope'}；_spawn_inline
+        仍可从 _Home 取到。
+    - id: A6
+      status: implemented-with-evidence
+      evidence:
+        - tests/verify_webapp.py
+        - tests/verify_pipeline.py
+        - tests/verify_port_tools.py
+        - tests/verify_home_timeline.py
+        - tests/verify_upload_local.py
+      note: verify_webapp 67/0、verify_pipeline 37/0、verify_port_tools
+        35/0、verify_home_timeline 退出码 0、verify_upload_local 退出码 0；py_compile
+        jpsub/*.py 通过；三个工具实际启动横幅与端口逐字不变（8790/8765/8775）。
+  checks:
+    - name:
+        text: tests/verify_webapp.py
+        truncated: false
+      result: passed
+      note:
+        text: 通过 71 项，失败 0 项
+        truncated: false
+    - name:
+        text: tests/verify_pipeline.py
+        truncated: false
+      result: passed
+      note:
+        text: 通过 37 项，失败 0 项
+        truncated: false
+    - name:
+        text: tests/verify_port_tools.py
+        truncated: false
+      result: passed
+      note:
+        text: 通过 35 项，失败 0 项
+        truncated: false
+    - name:
+        text: tests/verify_home_timeline.py
+        truncated: false
+      result: passed
+      note:
+        text: 退出码 0，四项全过
+        truncated: false
+    - name:
+        text: tests/verify_upload_local.py
+        truncated: false
+      result: passed
+      note:
+        text: OK
+        truncated: false
+    - name:
+        text: py_compile jpsub/*.py
+        truncated: false
+      result: passed
+      note:
+        text: 全部模块通过
+        truncated: false
+    - name:
+        text: ruff check jpsub/
+        truncated: false
+      result: passed
+      note:
+        text: 改动文件只剩改动前既有的 8 条告警（PLW1510/B023/S110/F821 np/SIM115/BLE001），无新增
+        truncated: false
+    - name:
+        text: 启动冒烟：home / mask / edit
+        truncated: false
+      result: passed
+      note:
+        text: 横幅与端口逐字不变：jpsub 主页:http://127.0.0.1:8790/(…Ctrl+C
+          退出)、打码选取器:…8765/…、译文调整器:…8775/…
+        truncated: false
+    - name:
+        text: 端点冒烟：mask/edit 全部 POST 路由
+        truncated: false
+      result: passed
+      note:
+        text: /save 落盘、/backups、/frame、/img 404、/upload 400、/cutclip、/restore、/quit；edit
+          /style、/save、/render、/conv、/restore、/trstatus、/video 404、/frame 500
+        truncated: false
+    - name:
+        text: tests/verify_deman.py
+        truncated: false
+      result: not-run
+      note:
+        text: 处理真实参考片耗时超预算；本改动未触及打码/去人逻辑
+        truncated: false
+    - name:
+        text: 异常输入语义对比（旧实现 vs 新实现）
+        truncated: false
+      result: passed
+      note:
+        text: 非法 JSON：edit /style、/render 旧新都回 {ok:false,err:Expecting
+          value...}；/restore 非法 JSON 旧新都走 restore_from_orig；带 query 的精确端点旧新都 404
+        truncated: false
+  checks_truncated: false
+  known_limits:
+    - text: 空闲退出语义与改动前一致：只有页面关闭 beacon（/quit）后进入窗口期，窗口期内无新请求才 shutdown；没有 beacon
+        时不会自动退出（tests/verify_webapp.py 按此断言）。
+      truncated: false
+    - text: 视频流式接口（/video、/frame 的 JPEG 响应）仍在骨架里直接写 req.http.wfile / req.video()，以保留
+        Range 与分块写出语义；home /upload-video 仍分块读 req.http.rfile 写盘（3MB 实测字节一致），mask
+        /upload 与改动前一样整体读入请求体。
+      truncated: false
+    - text: tests/verify_webapp.py 只覆盖关键端点（18/6/5 条），58 条路由中其余端点靠手工 smoke 验证（见
+        checks），不是自动化断言。
+      truncated: false
+    - text: utils 中被删除的 8 个 HTTP 辅助已全仓 grep 确认无其他调用者；若第三方脚本直接调用 utils.http_json
+        会失效（仓库内无此情况）。
+      truncated: false
+    - text: 端口区间、绑定地址（127.0.0.1）与空闲退出阈值（1.5s + 2s 窗口）全部未变；_Picker.work 的
+        masks_path.parent.parent 反推未动（属改动3 范围）。
+      truncated: false
+    - text: tests/verify_deman.py 未跑（真实参考片）；本改动未触及 mask 的去人逻辑。
+      truncated: false
+  known_limits_truncated: false
+  review: null
+  submitted_at: 2026-10-31T03:36:51.824Z
+blockers: []
+verification:
+  candidate_id: c2b48d5c-71dd-49da-a627-5d3d99320885
+  identity_provider: skill-coordinated
+  verifier_execution_ref: skill-coordinated:verifier:677eb317-334e-4b40-b2c3-5598f77baea3
+  iteration: 3
+  attempt: 1
+  assurance: skill-coordinated
+  verdict: pass
+  checks:
+    - id: verify-webapp
+      name:
+        text: 网页骨架与三工具 HTTP 等价验收
+        truncated: false
+      argv_display:
+        - text: tests/verify_webapp.py
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 11157
+    - id: verify-pipeline
+      name:
+        text: pipeline 接口与 golden 等价验收
+        truncated: false
+      argv_display:
+        - text: tests/verify_pipeline.py
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 766
+    - id: verify-port-tools
+      name:
+        text: 既有移植工具验收
+        truncated: false
+      argv_display:
+        - text: tests/verify_port_tools.py
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 104
+    - id: verify-home-timeline
+      name:
+        text: 主页页面关闭与字幕时间轴验收
+        truncated: false
+      argv_display:
+        - text: tests/verify_home_timeline.py
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 7059
+  summary:
+    text: '第三轮独立复核通过。Request.json() 现对空体也抛 ValueError(等价
+      json.loads(body)),需要容忍空体的三处显式写 req.json() if req.body else {}(home
+      _post_ctx、edit /translate、edit /render),与 HEAD 实现逐项对照:edit
+      /style、/save、/unt、/conv 空体重新返回 {"ok": false, "err": "Expecting value:
+      ..."},/render 与 /translate 空体仍 ok:true,/restore 空体/非法体仍视为未指定备份;home
+      /cmd、/page-close、/kill 空体与 mask /save、/quit 空体均与旧实现一致(唯一差异是 home 非法体返回
+      JSON 错误而非断连,已列为有意改进)。golden 端点仍与 HEAD 逐字节一致,路由表不变,5 个验收脚本与 py_compile
+      全绿(71/37/35/0/0),ruff 无新增。未修改仓库文件,临时文件已清理。'
+    truncated: false
+  risks:
+    - text: 'home POST 非法 JSON 体现在返回 {"ok": false, "err": "Expecting property
+        name..."}(旧实现因 body 解析在最外层而 500/断连),/page-close 非法体回
+        {ok:true};与上一轮记录一致,属有意改进(等价于旧实现的全局 except),更安全无副作用。'
+      truncated: false
+    - text: tests/verify_deman.py 仍未跑(需真实参考片),本改动未触及打码/去人逻辑。
+      truncated: false
+    - text: tests/verify_webapp.py 的 golden 覆盖仍为 18/6/5 个端点,其余路由依赖手工
+        smoke;本轮补充了空体/非法体矩阵与 14 项进程内探针作为证据。
+      truncated: false
+  risks_truncated: false
+  completed_at: 2026-10-31T03:39:47.546Z
+history:
+  - goal_cycle: 1
+    iteration: 1
+    attempt: 0
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: Native confirmed acceptance criteria changed
+      truncated: false
+    completed_at: 2026-10-31T03:24:10.917Z
+  - goal_cycle: 2
+    iteration: 1
+    attempt: 1
+    outcome: pass
+    unresolved_ids: []
+    summary:
+      text: 独立复核 A1-A6 全部通过:骨架 App/Route/Request/serve 到位,三工具 58 条 Route 与 HEAD 的 58 个
+        if/elif 分支逐一对应(方法、路径、prefix 标志、顺序经 AST 比对完全一致),关键端点与 HEAD 实现及 golden
+        均逐字节一致,页面/端口/横幅/空闲退出阈值未变,5 个验收脚本与 py_compile 全绿。发现 2 处非验收范围的行为漂移(非法 JSON
+        体下 edit /style、/render 语义;精确路由接受 query 串),均不影响页面实际请求,已记入
+        risks。未修改仓库文件,临时文件已清理。
+      truncated: false
+    completed_at: 2026-10-31T03:30:07.199Z
+  - goal_cycle: 2
+    iteration: 1
+    attempt: 1
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: 按第一轮验收发现的两处异常输入路径漂移做修正：精确端点恢复为按原始 path 匹配（带 query 仍 404），Request.json()
+        改回严格解析（非法 JSON 由各处理函数 try/except 兜底，回 {ok:false}），并补两条回归断言。
+      truncated: false
+    completed_at: 2026-10-31T03:31:53.680Z
+  - goal_cycle: 2
+    iteration: 2
+    attempt: 1
+    outcome: pass
+    unresolved_ids: []
+    summary:
+      text: 第二轮独立复核通过。两处上轮风险的修复经 HEAD 导出包对比确认:精确端点重新拒绝 query(/list?x=1、POST
+        /del?x=1、/exists?x=1、/ping?x=1 均 404,前缀端点仍 200),非法 JSON 体在 edit
+        /style、/render、/save、/conv、/unt、/restore 与 mask 端点恢复旧响应;正常路径(合法 JSON、空体
+        /quit、空体 /translate、home _post_ctx)未受影响;golden 18+6+5 端点与 HEAD
+        仍逐字节一致,路由表 29/14/15 集合与顺序不变,5 个验收脚本与 py_compile 全绿(69/37/35/0/0),ruff
+        无新增。仅剩一处同类残余:edit POST /style 空体仍回 ok:true(旧 ok:false),页面不产生该请求,已列入
+        risks。未修改仓库文件,临时文件已清理。
+      truncated: false
+    completed_at: 2026-10-31T03:35:53.590Z
+  - goal_cycle: 2
+    iteration: 2
+    attempt: 1
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: 按第二轮验收发现的空请求体差异做最后对齐：Request.json() 改为严格解析（空体也抛），home /cmd 与 edit
+        /translate、/render 显式容忍空体（req.json() if req.body else {}），edit
+        /style、/restore 等保持旧语义；补 3 条空体断言。
+      truncated: false
+    completed_at: 2026-10-31T03:36:47.708Z
+  - goal_cycle: 2
+    iteration: 3
+    attempt: 1
+    outcome: pass
+    unresolved_ids: []
+    summary:
+      text: '第三轮独立复核通过。Request.json() 现对空体也抛 ValueError(等价
+        json.loads(body)),需要容忍空体的三处显式写 req.json() if req.body else {}(home
+        _post_ctx、edit /translate、edit /render),与 HEAD 实现逐项对照:edit
+        /style、/save、/unt、/conv 空体重新返回 {"ok": false, "err": "Expecting value:
+        ..."},/render 与 /translate 空体仍 ok:true,/restore 空体/非法体仍视为未指定备份;home
+        /cmd、/page-close、/kill 空体与 mask /save、/quit 空体均与旧实现一致(唯一差异是 home 非法体返回
+        JSON 错误而非断连,已列为有意改进)。golden 端点仍与 HEAD 逐字节一致,路由表不变,5 个验收脚本与 py_compile
+        全绿(71/37/35/0/0),ruff 无新增。未修改仓库文件,临时文件已清理。'
+      truncated: false
+    completed_at: 2026-10-31T03:39:47.546Z
+history_overflow:
+  dropped_entries: 0
+  first_dropped_at: null
+  last_dropped_at: null
+  outcome_counts:
+    pass: 0
+    fail: 0
+    blocked: 0
+    execution-error: 0
+    recovery: 0
+verification_result: pass
+verification_report: verification.md
+archived: true
+created_at: 2026-10-28T09:45:16.924Z
