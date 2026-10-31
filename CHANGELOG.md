@@ -12,7 +12,7 @@
 
 ### Fixed
 
-- **主页整段脚本语法错误导致条目列表空白**：`jpsub/home.py` 里「术语表候选」那段 JS 把 `'\n'`/`'\t'` 写成了 Python 单反斜杠转义，渲染出的页面里是真实换行/制表符，`new Set(have.split('` 处字符串未闭合 → 整段 `<script>` 解析失败，主页上所有按钮与 ② 条目列表静默失效（output 里有 21 个条目也显示为空）。改成双反斜杠转义；`tests/verify_webapp.py` 新增「三个页面内联 JS 必须能被 `node --check` 解析」的断言（无 node 时跳过）（jpsub/home.py、tests/verify_webapp.py）
+- **主页整段脚本语法错误导致条目列表空白**：`jpsub/home.py` 里「术语表候选」那段 JS 把 `'\n'`/`'\t'` 写成了 Python 单反斜杠转义，渲染出的页面里是真实换行/制表符，`new Set(have.split('` 处字符串未闭合 → 整段 `<script>` 解析失败，主页上所有按钮与 ② 条目列表静默失效（output 里有 21 个条目也显示为空）。改成双反斜杠转义；新增 `tests/verify_page_js.py`（24 项）把这类问题固化成验收：源级检查 `_PAGE` 的 `<script>` 区域不含 Python 的 `\n`/`\t` 转义、单引号行未闭合、占位符都有替换值，渲染级检查三个页面真起服务取 `GET /` 后内联 JS 能被 `node --check` 解析且无未替换占位符（jpsub/home.py、tests/verify_page_js.py）
 
 ### Changed
 
