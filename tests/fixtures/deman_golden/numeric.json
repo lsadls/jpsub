@@ -43,6 +43,28 @@
    "skin_true": 9216,
    "skin_sha": "452f63993c530741",
    "regions": []
+  },
+  "odd_47x33": {
+   "skin_true": 375,
+   "skin_sha": "32a697578889e714",
+   "regions": [
+    [
+     7,
+     0,
+     34,
+     25
+    ]
+   ]
+  },
+  "tiny_8x8": {
+   "skin_true": 16,
+   "skin_sha": "eb413f9272420608",
+   "regions": []
+  },
+  "wide_16x9": {
+   "skin_true": 84,
+   "skin_sha": "a330ad35dfa20dd1",
+   "regions": []
   }
  },
  "merge": [

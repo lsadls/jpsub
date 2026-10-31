@@ -170,6 +170,16 @@ def check_numeric() -> None:
         rng = np.random.default_rng(1234)
         out["noise"] = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
         out["full_skin"] = np.full((h, w, 3), (205, 160, 140), dtype=np.uint8)
+        # 非 8 整倍数尺寸与极小帧:覆盖块级连通的边界
+        odd = np.full((33, 47, 3), 50, dtype=np.uint8)
+        odd[5:20, 10:35] = (195, 150, 132)
+        out["odd_47x33"] = odd
+        tiny = np.full((8, 8, 3), 50, dtype=np.uint8)
+        tiny[2:6, 2:6] = (200, 155, 135)
+        out["tiny_8x8"] = tiny
+        wide = np.full((9, 16, 3), 45, dtype=np.uint8)
+        wide[1:8, 2:14] = (185, 140, 120)
+        out["wide_16x9"] = wide
         return out
 
     got = {}
@@ -234,6 +244,66 @@ def check_cli() -> None:
     mtext = src("jpsub/mask.py")
     check("A4 apply_masks 仍在 mask.py", "def apply_masks(" in mtext)
     check("A4 default_masks_path 在 masks.py", "def default_masks_path(" in src("jpsub/masks.py"))
+
+    _check_cli_auto_run()
+
+
+def _check_cli_auto_run() -> None:
+    """真跑 `mask --auto`:落盘位置、条目内容、缺 numpy 的退出文案。"""
+    import shutil
+
+    tmp = Path(tempfile.mkdtemp(prefix="demancli-"))
+    try:
+        video = tmp / "条目" / "条目.mp4"
+        video.parent.mkdir(parents=True)
+        r = subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-y",
+                "-f", "lavfi", "-i",
+                "color=c=0x202020:s=128x72:d=3:r=1,drawbox=x=20:y=10:w=40:h=30:color=0xC89678:t=fill",
+                str(video),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if r.returncode != 0:
+            fail("A4 真跑 mask --auto(造测试视频)", r.stderr[-200:])
+            return
+        out = tmp / "masks.auto.json"
+        env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT)}
+        r = subprocess.run(
+            [sys.executable, "-m", "jpsub.cli", "mask", str(video), "--auto", "--masks", str(out)],
+            capture_output=True,
+            text=True,
+            cwd=str(tmp),
+            env=env,
+        )
+        check("A4 真跑 mask --auto 退出码 0", r.returncode == 0, (r.stderr or r.stdout)[-300:])
+        check("A4 --masks 指定的落盘位置生效", out.exists(), str(out))
+        if out.exists():
+            items = json.loads(out.read_text(encoding="utf-8"))
+            check("A4 落盘条目字段与改动前一致",
+                  all(set(i) == {"start", "end", "x", "y", "w", "h", "effect", "vol"}
+                      for i in items) and bool(items), str(items)[:200])
+            check("A4 效果固定 color:000000",
+                  all(i["effect"] == "color:000000" for i in items), str(items)[:200])
+        check("A4 输出文案保留「自动去人:检出」", "自动去人:检出" in r.stdout, r.stdout[-200:])
+
+        # 缺 numpy:同一命令在 sys.modules['numpy']=None 下必须给出安装提示并非零退出
+        sitecustomize = tmp / "sitecustomize.py"
+        sitecustomize.write_text("import sys; sys.modules['numpy'] = None\n", encoding="utf-8")
+        r = subprocess.run(
+            [sys.executable, "-m", "jpsub.cli", "mask", str(video), "--auto", "--masks", str(out)],
+            capture_output=True,
+            text=True,
+            cwd=str(tmp),
+            env={"PATH": "/usr/bin:/bin", "PYTHONPATH": f"{tmp}:{ROOT}"},
+        )
+        want = '自动去人需要 numpy(可选依赖)。安装:`pip install "jpsub[auto]"` 或 `pip install numpy`'
+        check("A4 缺 numpy 时非零退出", r.returncode != 0, str(r.returncode))
+        check("A4 缺 numpy 的 CLI 文案逐字不变", want in (r.stdout + r.stderr), (r.stdout + r.stderr)[-300:])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 # ---- A5:文档 ----

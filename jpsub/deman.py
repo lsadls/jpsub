@@ -14,10 +14,14 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import workdir
 from .frames import video_duration, video_size
 from .masks import MaskEntry
+
+if TYPE_CHECKING:  # numpy 是可选依赖:只给注解用,运行期由 _require_numpy() 提供
+    import numpy as np
 
 
 def auto_masks_path(video: Path) -> Path:
