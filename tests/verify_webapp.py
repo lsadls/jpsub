@@ -323,6 +323,38 @@ def check_home_jobs() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def check_page_js() -> None:
+    """三个页面的内联 JS 必须能被解析器接受。
+
+    页面是一整段 ``<script>``:任何一处 Python 转义写错(如把 JS 的 ``'\\n'``
+    写成 ``'\n'``)都会让整段脚本语法错误,页面上的所有按钮与列表静默失效。
+    没有 node 时跳过(只做语法检查,不执行页面逻辑)。
+    """
+    import re
+    import shutil as _shutil
+    import subprocess as _sp
+    import tempfile as _tf
+
+    from jpsub import edit as edit_mod
+    from jpsub import home as home_mod
+    from jpsub import mask as mask_mod
+
+    if not _shutil.which("node"):
+        print("[skip] 无 node,跳过页面 JS 语法检查")
+        return
+    for name, src in (("home", home_mod._PAGE), ("edit", edit_mod._PAGE), ("mask", mask_mod._PAGE)):
+        text = re.sub(r"@@[A-Z_]+@@", "0", src)  # 占位符换成数字,便于解析
+        scripts = re.findall(r"<script>(.*?)</script>", text, re.S)
+        check(f"页面 JS {name} 含内联脚本", bool(scripts))
+        for i, js in enumerate(scripts):
+            fp = Path(_tf.mkdtemp(prefix="pagejs-")) / f"{name}{i}.js"
+            fp.write_text(js, encoding="utf-8")
+            r = _sp.run(["node", "--check", str(fp)], capture_output=True, text=True)
+            detail = r.stderr.strip().splitlines()
+            check(f"页面 JS {name}#{i} 语法正确", r.returncode == 0,
+                  detail[1].strip() if len(detail) > 1 else r.stderr.strip()[:200])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", choices=sorted(TOOLS), action="append")
@@ -331,6 +363,7 @@ def main() -> int:
 
     check_sources()
     check_import_isolation()
+    check_page_js()
     check_http(names)
     if not args.only or "edit" in names:
         check_idle_quit()

@@ -472,10 +472,10 @@ async function glossCand(){
   if(!j.ok)return alert('失败:'+j.err);
   if(!j.candidates.length)return alert('未识别出候选角色名');
   const have=$('gltext').value;
-  const keys=new Set(have.split('\n').map(l=>l.split(/[\t ]/)[0].trim()));
+  const keys=new Set(have.split('\\n').map(l=>l.split(/[\\t ]/)[0].trim()));
   const add=j.candidates.filter(c=>!keys.has(c));
   if(!add.length)return $('glmsg').textContent='候选角色名已全部在表中';
-  $('gltext').value=(have&&!have.endsWith('\n')?have+'\n':have)+add.map(c=>c+'\t').join('\n')+'\n';
+  $('gltext').value=(have&&!have.endsWith('\\n')?have+'\\n':have)+add.map(c=>c+'\\t').join('\\n')+'\\n';
   $('glmsg').textContent='已追加 '+add.length+' 条候选,填写译名后点保存';
 }
 async function cmd(sub,flags){
