@@ -1,0 +1,326 @@
+schema: comet.native.v4
+name: picker-auto-detect
+language: zh-CN
+phase: archive
+status: active
+state_version: 10
+brief: brief.md
+document_constraints_version: 3
+shape_confirmation_hash: fcd4286818d2991c8ebae1eb05c4ec920c79d02f397ba0eaea123c7e0e2c4acf
+spec_changes:
+  - capability: picker-detect
+    operation: create
+    source: specs/picker-detect/spec.md
+workspace:
+  isolation: current
+  change_branch: main
+  target_branch: main
+  finish: null
+loop:
+  stage: archive-ready
+  goal_cycle: 1
+  iteration: 2
+  attempt: 1
+  retry_epoch: 0
+  failed_iteration_count: 1
+  no_progress_count: 0
+  execution_failure_count: 0
+  previous_unresolved_ids: []
+  next_action: archive
+acceptance:
+  - id: A1
+    source: brief.md
+    text: A1：页面含「自动检测」分组与「自动去人」「敏感词打码」两个按钮；分组位于「效果」与「保存与应用」之间。
+    result: passed
+    reason:
+      text: 页面分组位置与文案未变，GET / 200，顺序 效果 < 自动检测 < 保存与应用
+      truncated: false
+  - id: A2
+    source: brief.md
+    text: A2：`POST /detect {"mode":"auto"}` 立即返回 `{"ok":true}`，随后 `GET
+      /detect-status` 依次给出「检测中…」与 `done:true` + `items`；`items` 的字段与
+      `masks.json` 条目同构（`start/end/x/y/w/h/effect/vol`）。
+    result: passed
+    reason:
+      text: POST /detect 立即返回；首轮文案「自动去人检测中...」，结束 done+items；items 与直接调用逐条相同；未生成
+        masks.auto.json；非法 JSON 实测 HTTP 200 + 明确错误；预置文案按 mode
+      truncated: false
+  - id: A3
+    source: brief.md
+    text: A3：检测结果**增量并入**——先保存 1 条已有条目再检测，`/detect-status` 的 `items` 只含本次检出项，页面合并后
+      `masks` 长度 = 1 + 检出数（用页面 JS 的等价逻辑断言：`items` 不含已有条目）。
+    result: passed
+    reason:
+      text: items 只含本次检出，masks.json 字节未变；测试改为真合并断言（长度 2、已有在前）
+      truncated: false
+  - id: A4
+    source: brief.md
+    text: A4：检测失败（`detect_masks` 抛异常、`sensitive.detect` 抛 `SystemExit`）时
+      `/detect-status` 的 `msg` 含「失败」，`done` 为 `true`，服务不退出。
+    result: passed
+    reason:
+      text: RuntimeError 与 SystemExit 都只改状态，服务仍 200；不吞 KeyboardInterrupt
+      truncated: false
+  - id: A5
+    source: brief.md
+    text: A5：互斥——检测进行中再次 `POST /detect` 不启动第二个线程（`busy` 为 `true`，返回 `ok:false`
+      或忽略），页面提示「已有检测进行中」。
+    result: passed
+    reason:
+      text: 并发第二次 POST 返回 ok:false「已有检测进行中」，busy 保持 true，只跑一份
+      truncated: false
+  - id: A6
+    source: brief.md
+    text: A6：既有端点与页面其余部分不变（`verify_webapp` 71 项、`verify_port_tools` 35 项仍全绿），`jpsub
+      mask --auto` / `--sensitive` 命令行行为不变。
+    result: passed
+    reason:
+      text: verify_picker_detect 73/0 与其余 8 个脚本全绿，py_compile 0，ruff 47 无新增，golden 仅
+        GET / 一条差异
+      truncated: false
+  - id: A7
+    source: brief.md
+    text: A7：`docs/mask.md` 与 `CHANGELOG.md` 记录新分组；`ruff check jpsub/` 无新增告警。
+    result: passed
+    reason:
+      text: CHANGELOG 只剩一个 Unreleased 块（Added/Changed 同块）；docs/mask.md 与 CHANGELOG
+        措辞改为「不写 masks.json…敏感词打码会留下 masks.sensitive.json」；ui-button-groups
+        规格列出自动检测分组
+      truncated: false
+builder_handoff:
+  candidate_id: 14c987d2-d90e-41d2-b48f-449b9467b866
+  identity_provider: skill-coordinated
+  builder_execution_ref: skill-coordinated:builder:44bccaff-21bd-4934-96f1-5389865f68ff
+  iteration: 2
+  summary:
+    text: 打码选取器新增「自动检测」分组：自动去人（deman.detect_masks）与敏感词打码（sensitive.detect），检测跑后台线程，POST
+      /detect 起线程、GET /detect-status
+      轮询（msg/done/busy/items），检出条目增量并入右侧列表末尾供复核，不覆盖既有条目、不写 masks.json；失败（含
+      SystemExit）只改页面文案不退出服务；检测中再次 POST 返回 ok:false「已有检测进行中」。第二轮修正：CHANGELOG
+      恢复单一 Unreleased 块；docs/mask.md 与 CHANGELOG 措辞改为「不写 masks.json（敏感词分支会留
+      masks.sensitive.json）」；/detect 对非法 JSON 返回 ok:false；预置文案按
+      mode；测试的恒真断言改为真模拟前端合并。
+    truncated: false
+  addressed_acceptance_ids:
+    - A1
+    - A2
+    - A3
+    - A4
+    - A5
+    - A6
+    - A7
+  acceptance_review:
+    - id: A1
+      status: implemented-with-evidence
+      evidence:
+        - jpsub/mask.py:255-258
+        - jpsub/mask.py:497-522
+        - tests/verify_picker_detect.py:150-180
+      note: 页面在「效果」与「保存与应用」之间插入「自动检测」分组（两个按钮 autopeople/autosens +
+        提示「结果并入列表,可再编辑或删除」），JS runDetect(mode) 每秒轮询 /detect-status 并把新条目 push 进
+        masks 后 syncList()/draw()/markDirty()；测试断言三处文案与分组顺序、既有控件仍在。
+    - id: A2
+      status: implemented-with-evidence
+      evidence:
+        - jpsub/mask.py:900-925
+        - jpsub/mask.py:855-862
+        - tests/verify_picker_detect.py:186-260
+        - jpsub/mask.py:825-846
+        - jpsub/mask.py:650-660
+      note: POST /detect 校验 mode（非法返回 ok:false+error，不起线程）、互斥检查后置 busy/done/msg 并起
+        daemon 线程，立即回 {ok:true}；GET /detect-status 返回 msg/done/busy/items。auto
+        分支调用 deman.detect_masks(video, show_progress=False)，条目经 _entry_dict
+        序列化成与 masks.json 同构字段；测试断言检测中 busy=true/done=false、结束后 items 与直接调用 deman
+        的结果逐字段相同；sensitive 分支用替身写出 masks.sensitive.json 验证「读回文件→并入」。检测调用参数断言为
+        (video, 1.0, False)。 第二轮：/detect 对非法 JSON 返回 {ok:false,error:'请求体不是合法
+        JSON'}（不再断连接）；_DETECT_MSG
+        表让端点预置与线程体共用「自动去人检测中...」/「敏感词打码检测中...」，线程启动前的轮询窗口不会看到第三种文案。
+    - id: A3
+      status: implemented-with-evidence
+      evidence:
+        - jpsub/mask.py:640-660
+        - jpsub/mask.py:505-512
+        - tests/verify_picker_detect.py:262-292
+      note: _detect 开头清空 detect_items，只填本次检出；页面按 detectN 游标 slice
+        追加，既有条目不受影响。测试：masks.json 预置 1 条 x=99，检测后 items 只含 x=7 一条、masks.json
+        字节不变、parse_masks 仍 1 条。
+    - id: A4
+      status: implemented-with-evidence
+      evidence:
+        - jpsub/mask.py:646-658
+        - tests/verify_picker_detect.py:294-336
+      note: _detect 用 except SystemExit / except Exception 把失败写进 detect_msg，finally 复位
+        done/busy，线程不静默死。测试覆盖 RuntimeError 与 SystemExit（缺词表文案），断言 msg
+        含「失败」+原因、done=true、busy=false，且随后 GET / 仍 200。
+    - id: A5
+      status: implemented-with-evidence
+      evidence:
+        - jpsub/mask.py:906-916
+        - tests/verify_picker_detect.py:338-370
+      note: 检测中再次 POST /detect 返回 {ok:false, error:'已有检测进行中'}，不起第二个线程。测试用 gate
+        卡住替身，断言第二次 ok=false、error 文案、busy 仍 true、替身只被调用 1 次；放行后再检测可以成功。
+    - id: A6
+      status: implemented-with-evidence
+      evidence:
+        - tests/verify_picker_detect.py
+        - tests/verify_webapp.py
+        - tests/verify_port_tools.py
+        - tests/verify_deman_split.py
+        - tests/fixtures/webapp_golden/mask/responses.json
+      note: 既有端点与端口范围未改，只新增两个路由（/detect-status、/detect）。verify_webapp 71、port_tools
+        35、workdir 121、pipeline 37、deman_split 52、sensitive_words 32 全部 exit
+        0；picker_detect 65 项通过；py_compile 全模块通过；ruff check jpsub/ 47
+        条与改动前一致。mask 页字节 golden 因新增分组按新页面重算（仅 GET / 一条）。verify_deman_split
+        的「mask.py 不 import deman」断言按新依赖方向改为「deman 不依赖 mask/webapp + mask 单向依赖
+        deman」，并修正 _imports 对 `from . import x` 的记录方式。
+    - id: A7
+      status: implemented-with-evidence
+      evidence:
+        - docs/mask.md:5
+        - docs/mask.md:11
+        - CHANGELOG.md:6-13
+        - docs/comet/specs/ui-button-groups/spec.md
+        - tests/verify_picker_detect.py:355-372
+      note: docs/mask.md 把左侧分区改成五块并把「自动检测」写进操作说明（后台跑、增量并入、不写 masks.json、敏感词分支留
+        masks.sensitive.json、互斥）；CHANGELOG 新增 Added 条目并保持单一 Unreleased
+        块；ui-button-groups 能力规格的 mask
+        页分组清单加入自动检测。测试新增三条文档结构断言（措辞、masks.sensitive.json、Unreleased 只出现一次）。
+  checks:
+    - name:
+        text: tests/verify_picker_detect.py
+        truncated: false
+      result: passed
+      note:
+        text: 73 项,失败 0 项
+        truncated: false
+    - name:
+        text: tests/verify_webapp.py
+        truncated: false
+      result: passed
+      note:
+        text: 71 项
+        truncated: false
+    - name:
+        text: tests/verify_port_tools.py
+        truncated: false
+      result: passed
+      note:
+        text: 35 项
+        truncated: false
+    - name:
+        text: tests/verify_workdir.py
+        truncated: false
+      result: passed
+      note:
+        text: 121 项
+        truncated: false
+    - name:
+        text: tests/verify_pipeline.py
+        truncated: false
+      result: passed
+      note:
+        text: 37 项
+        truncated: false
+    - name:
+        text: tests/verify_deman_split.py
+        truncated: false
+      result: passed
+      note:
+        text: 52 项
+        truncated: false
+    - name:
+        text: tests/verify_sensitive_words.py
+        truncated: false
+      result: passed
+      note:
+        text: 32 项
+        truncated: false
+    - name:
+        text: py_compile jpsub/*.py
+        truncated: false
+      result: passed
+      note:
+        text: exit 0
+        truncated: false
+    - name:
+        text: ruff check jpsub/
+        truncated: false
+      result: passed
+      note:
+        text: 47 条,与改动前一致,无新增
+        truncated: false
+  checks_truncated: false
+  known_limits:
+    - text: 真实检测（肤色逐帧运算、百度 OCR 定位）未在测试中跑：检测函数在测试里被替身，只验证选取器的调用、状态传递与页面合并逻辑；真实链路已由
+        verify_deman_split 与命令行 --auto/--sensitive 覆盖
+      truncated: false
+    - text: 页面合并逻辑由 JS 完成，测试断言 items 与页面标记（masks.push(it)），未在真实浏览器里点击按钮
+      truncated: false
+    - text: 检测无进度百分比，只有「检测中…」/「检出 N 条」/「失败:…」三种文案（按 brief 的明确不建）
+      truncated: false
+    - text: 页面在检测进行中被刷新时，新页面会丢掉本次检测的并入游标（再点按钮只会得到「已有检测进行中」），需等本次结束再检测一次；已知限制，未在本
+        change 处理
+      truncated: false
+  known_limits_truncated: false
+  review: null
+  submitted_at: 2026-10-31T04:38:56.396Z
+blockers: []
+verification:
+  candidate_id: 14c987d2-d90e-41d2-b48f-449b9467b866
+  identity_provider: skill-coordinated
+  verifier_execution_ref: skill-coordinated:verifier:c590fa8e-a301-4a29-bfe8-4be8f54d742c
+  iteration: 2
+  attempt: 1
+  assurance: skill-coordinated
+  verdict: pass
+  checks: []
+  summary:
+    text: 五处修复逐条实测到位：CHANGELOG 单一 Unreleased 块；docs 措辞与敏感词分支实际写盘行为一致；非法 JSON 回 200 +
+      明确错误不再断连；_DETECT_MSG 让预置文案落在 spec 允许的两种之内；A3 改为真合并断言，测试 65→73
+      项。A1/A3/A4/A5/A6 复跑全绿，ruff 无新增。判 pass。
+    truncated: false
+  risks:
+    - text: 检测进行中刷新页面会丢并入游标（已记 known_limit，spec 未要求；若修建议 /detect-status 加 detect_id
+        并全量幂等合并）
+      truncated: false
+    - text: _h_detect 用 json.loads 而非 webapp 的 req.json() 助手，异常已捕获，属风格一致性
+      truncated: false
+  risks_truncated: false
+  completed_at: 2026-10-31T04:40:45.882Z
+history:
+  - goal_cycle: 1
+    iteration: 1
+    attempt: 1
+    outcome: fail
+    unresolved_ids:
+      - A7
+    summary:
+      text: 功能面 A1-A6 全部实测通过，但两处文档缺陷判 fail：CHANGELOG 重复 Unreleased 标题；docs/mask.md
+        把「不写 masks.json」写成了「检测不写盘」，与敏感词分支写 masks.sensitive.json 冲突。
+      truncated: false
+    completed_at: 2026-10-31T04:38:50.091Z
+  - goal_cycle: 1
+    iteration: 2
+    attempt: 1
+    outcome: pass
+    unresolved_ids: []
+    summary:
+      text: 五处修复逐条实测到位：CHANGELOG 单一 Unreleased 块；docs 措辞与敏感词分支实际写盘行为一致；非法 JSON 回 200 +
+        明确错误不再断连；_DETECT_MSG 让预置文案落在 spec 允许的两种之内；A3 改为真合并断言，测试 65→73
+        项。A1/A3/A4/A5/A6 复跑全绿，ruff 无新增。判 pass。
+      truncated: false
+    completed_at: 2026-10-31T04:40:45.882Z
+history_overflow:
+  dropped_entries: 0
+  first_dropped_at: null
+  last_dropped_at: null
+  outcome_counts:
+    pass: 0
+    fail: 0
+    blocked: 0
+    execution-error: 0
+    recovery: 0
+verification_result: pass
+verification_report: verification.md
+archived: false
+created_at: 2026-10-31T04:29:31.323Z

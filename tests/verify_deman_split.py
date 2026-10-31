@@ -59,7 +59,10 @@ def _imports(rel: str) -> list[str]:
             out.extend(a.name for a in node.names)
         elif isinstance(node, ast.ImportFrom):
             prefix = "." * node.level + (node.module or "")
-            out.extend(prefix for _ in node.names)
+            if node.module is None:  # from . import a, b —— 记成 .a/.b
+                out.extend(prefix + a.name for a in node.names)
+            else:
+                out.extend(prefix for _ in node.names)
     return out
 
 
@@ -87,7 +90,11 @@ def check_boundary() -> None:
         "def auto_masks_path",
     ):
         check(f"A1 mask.py 不再含 {token}", token not in mtext)
-    check("A1 mask.py 不 import deman", "import deman" not in mtext and "from .deman" not in mtext)
+    # 依赖方向:mask(选取器)可以调用 deman(自动去人),但 deman 不得反向依赖 UI。
+    # 单向即无环 —— picker-auto-detect 的「自动去人」按钮需要选取器直接触发检测。
+    dimp = _imports("jpsub/deman.py")
+    check("A1 deman.py 不依赖 mask/webapp", not {"mask", ".mask", "webapp", ".webapp"} & set(dimp), str(dimp))
+    check("A1 mask.py 单向依赖 deman", {"deman", ".deman"} & set(_imports("jpsub/mask.py")) != set())
     check("A1 mask.py 不再含 video_size 定义", "def video_size(" not in mtext)
     check("A1 mask.py 不再含 video_duration 定义", "def video_duration(" not in mtext)
 
@@ -107,7 +114,6 @@ def check_boundary() -> None:
     dimports = _imports("jpsub/deman.py")
     check("A1 deman 不 import mask", not any(m in ("mask", ".mask") for m in dimports), str(dimports))
     check("A1 deman 不 import webapp", not any(m.endswith("webapp") for m in dimports), str(dimports))
-    check("A1 mask 与 deman 无循环", not any(m in ("deman", ".deman") for m in _imports("jpsub/mask.py")))
 
 
 # ---- A2:导入隔离 ----

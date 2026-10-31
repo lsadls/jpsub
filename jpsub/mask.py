@@ -16,7 +16,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from . import settings, utils, webapp, workdir
+from . import deman, settings, utils, webapp, workdir
 from .frames import video_duration, video_size
 from .masks import MaskEntry, parse_masks, save_masks
 
@@ -252,6 +252,10 @@ tr.act{color:#8f8}.del{color:#f88;cursor:pointer;padding:0 4px}
 <button id=pickimg>选图片…</button><span id=selimg style=color:#888></span>
 <input id=imgfile type=file accept="image/*" style=display:none>
 </div></div>
+<div class=sec><b class=st>自动检测</b>
+<div class=grp><button id=autopeople title="肤色+像素分布检测真人肤色区域,结果并入列表供复核">自动去人</button>
+<button id=autosens title="按敏感词表扫描画面原文,自动框敏感词,结果并入列表供复核">敏感词打码</button>
+<span class=hint>结果并入列表,可再编辑或删除</span></div></div>
 <div class=sec><b class=st>保存与应用</b>
 <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
 <span class=grp><button id=save>保存</button><input id=bkname placeholder=备份名(可空) style="width:130px" title="留空用当前时间作为备份名"> <button id=apply>应用打码</button></span>
@@ -494,6 +498,29 @@ function post2(path,body){
   return fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify(body)}).then(r=>r.json());
 }
+let detecting=false,detectN=0;
+async function runDetect(mode){
+  if(detecting){msg.textContent='已有检测进行中...';return}
+  detecting=true;detectN=0;
+  msg.textContent='检测中...';
+  const r=await post2('/detect',{mode});
+  if(!r.ok){detecting=false;msg.textContent=r.error||'检测启动失败';return}
+  const poll=async()=>{
+    let j;
+    try{j=await(await fetch('/detect-status')).json();}
+    catch(e){detecting=false;return}
+    if(j.items&&j.items.length>detectN){
+      j.items.slice(detectN).forEach(it=>masks.push(it));
+      detectN=j.items.length;syncList();draw();markDirty();
+    }
+    if(j.msg)msg.textContent=j.msg;
+    if(j.done){detecting=false;return}
+    setTimeout(poll,1000);
+  };
+  poll();
+}
+$('autopeople').onclick=()=>runDetect('auto');
+$('autosens').onclick=()=>runDetect('sensitive');
 $('apply').onclick=async()=>{
   await save();
   if((await(await fetch('/exists')).json()).exists&&!confirm('输出文件(.masked.mp4)已存在,覆盖?'))return;
@@ -613,6 +640,11 @@ class _Picker:
         self.vw, self.vh = video_size(video)
         self.duration = video_duration(video)
         self.apply_msg = "空闲"
+        # 自动检测状态:后台线程写,页面轮询读(见 _detect 与 /detect-status)
+        self.detect_msg = "空闲"
+        self.detect_done = True
+        self.detect_busy = False
+        self.detect_items: list[dict] = []
         self._img_seq = 0
         self.app = webapp.App(self, _routes(self), ports=range(8765, 8775), idle=True)
 
@@ -678,6 +710,35 @@ class _Picker:
         except Exception as e:  # noqa: BLE001
             self.apply_msg = f"失败:{e}"
 
+    def _detect(self, mode: str):
+        """后台检测:auto=自动去人,sensitive=敏感词打码;结果并入列表供复核。
+
+        不写盘、不覆盖既有条目:检出项只放进 ``detect_items``,由页面追加到
+        ``masks``,最终仍由用户点「保存」落 ``masks.json``。
+        """
+        try:
+            self.detect_items = []
+            self.detect_msg = _DETECT_MSG.get(mode, "检测中...")
+            if mode == "auto":
+                entries = deman.detect_masks(self.video, show_progress=False)
+            elif mode == "sensitive":
+                # sensitive 已 import mask.frame_jpeg,模块级互相 import 会成环
+                from . import sensitive as sens
+
+                entries = parse_masks(sens.detect(self.video, self.work.root, quiet=True))
+            else:
+                self.detect_msg = f"失败:未知检测模式:{mode}"
+                return
+            self.detect_items = [_entry_dict(m) for m in entries]
+            self.detect_msg = f"检出 {len(entries)} 条,已并入列表"
+        except SystemExit as e:  # detect 里的配置错误(缺词表等)
+            self.detect_msg = f"失败:{e}"
+        except Exception as e:  # noqa: BLE001
+            self.detect_msg = f"失败:{e}"
+        finally:
+            self.detect_done = True
+            self.detect_busy = False
+
     def _shutdown_soon(self):
         """给页面留 3 秒拉取最终状态,然后关闭服务(jpsub mask 进程随之退出)。"""
 
@@ -688,25 +749,24 @@ class _Picker:
         threading.Timer(3, _stop).start()
 
 
+def _entry_dict(m: MaskEntry) -> dict:
+    """条目 -> 与 masks.json 同构的 dict(页面与 /detect-status 共用口径)。"""
+    return {
+        "start": m.start,
+        "end": m.end,
+        "x": m.x,
+        "y": m.y,
+        "w": m.w,
+        "h": m.h,
+        "effect": m.effect,
+        "vol": m.vol,
+    }
+
+
 def _entries_json(entries: list[MaskEntry]) -> str:
     import json
 
-    return json.dumps(
-        [
-            {
-                "start": m.start,
-                "end": m.end,
-                "x": m.x,
-                "y": m.y,
-                "w": m.w,
-                "h": m.h,
-                "effect": m.effect,
-                "vol": m.vol,
-            }
-            for m in entries
-        ],
-        ensure_ascii=False,
-    )
+    return json.dumps([_entry_dict(m) for m in entries], ensure_ascii=False)
 
 
 def _render_page(p: _Picker) -> str:
@@ -758,8 +818,43 @@ def _h_img(req: webapp.Request) -> None:
     req.bytes(fp.read_bytes(), ctype)
 
 
+# 检测模式 -> 进行中文案(端点预置与线程体共用,避免出现第三种文案)
+_DETECT_MSG = {"auto": "自动去人检测中...", "sensitive": "敏感词打码检测中..."}
+
+
 def _h_apply_status(req: webapp.Request) -> None:
     req.send_json({"msg": req.app.apply_msg})
+
+
+def _h_detect_status(req: webapp.Request) -> None:
+    req.send_json({
+        "msg": req.app.detect_msg,
+        "done": req.app.detect_done,
+        "busy": req.app.detect_busy,
+        "items": req.app.detect_items,
+    })
+
+
+def _h_detect(req: webapp.Request) -> None:
+    try:
+        body = json.loads(req.body) if req.body else {}
+    except ValueError:
+        req.send_json({"ok": False, "error": "请求体不是合法 JSON"})
+        return
+    mode = str(body.get("mode", "")) if isinstance(body, dict) else ""
+    if mode not in _DETECT_MSG:
+        req.send_json({"ok": False, "error": f"未知检测模式:{mode}"})
+        return
+    if req.app.detect_busy:
+        req.send_json({"ok": False, "error": "已有检测进行中"})
+        return
+    req.app.detect_busy = True
+    req.app.detect_done = False
+    req.app.detect_items = []
+    # 线程体第一行之前也可能被轮询到,故预置与 mode 对应的文案(不用笼统的「检测中」)
+    req.app.detect_msg = _DETECT_MSG[mode]
+    threading.Thread(target=req.app._detect, args=(mode,), daemon=True).start()
+    req.send_json({"ok": True})
 
 
 def _h_exists(req: webapp.Request) -> None:
@@ -855,12 +950,14 @@ def _routes(picker: _Picker) -> list[webapp.Route]:
         webapp.Route("GET", "/frame?", _h_frame, prefix=True),
         webapp.Route("GET", "/img?", _h_img, prefix=True),
         webapp.Route("GET", "/apply-status", _h_apply_status),
+        webapp.Route("GET", "/detect-status", _h_detect_status),
         webapp.Route("GET", "/exists", _h_exists),
         webapp.Route("POST", "/quit", _h_quit),
         webapp.Route("POST", "/save", _h_save),
         webapp.Route("POST", "/backups", _h_backups_post),
         webapp.Route("POST", "/restore", _h_restore),
         webapp.Route("POST", "/upload", _h_upload),
+        webapp.Route("POST", "/detect", _h_detect),
         webapp.Route("POST", "/apply", _h_apply),
         webapp.Route("POST", "/cutclip", _h_cutclip),
     ]

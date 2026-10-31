@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- **打码选取器新增「自动检测」分组**：**自动去人**（等价 `jpsub mask --auto`）与 **敏感词打码**（等价 `jpsub mask --sensitive`）两个按钮。检测在后台线程运行，页面每秒轮询 `/detect-status`，检出条目增量并入右侧列表末尾供复核，不覆盖已有条目、不写 `masks.json`（仍由「保存」落盘）；敏感词打码与命令行 `--sensitive` 一致会留下 `.jpsub/masks.sensitive.json`，自动去人只在内存里返回结果。新增 `POST /detect` 与 `GET /detect-status` 两个端点；检测进行中再点按钮提示「已有检测进行中」。检测失败（含缺敏感词表这类 `SystemExit`）只在页面提示「失败:…」，服务不退出（jpsub/mask.py）
+- 新增 `tests/verify_picker_detect.py`：页面分组、`/detect` 端点、增量并入、失败与互斥、回归（tests/）
+
 ### Changed
 
 - **敏感词表改为只有文件一个来源**：删除 `jpsub/sensitive.py` 里的内置 `DEFAULT_WORDS`（24 个词），词表一律来自 `--sensitive-words` > `<工作目录>/sensitive.txt` > `<程序目录>/sensitive.txt`；三处都没有时命令报错并提示放词表或用参数指定（此前会静默回退到内置表）。这样「现在按哪份词表打码」只有一个答案，删掉某个词也不会被内置表重新命中。`sensitive.txt` 随仓库入库（jpsub/sensitive.py、jpsub/cli.py、sensitive.txt、docs/mask.md）
