@@ -31,6 +31,9 @@ LINE_ROW_FRAC = 0.02  # 一行至少占整帧宽度该比例的文字像素才�
 LINE_MIN_H = 8  # 文字行最小高度(px)
 LINE_MAX_FRAC = 0.09  # 文字行最大高度(占帧高):更高的多为画面/图案,不是字幕行
 FPS = 1.0  # 兜底逐帧 OCR 的抽帧率(仅 segments.json 缺失时使用)
+WORD_PAD = 3  # 词框每侧外扩像素:字距紧邻的假名不糊边,又不会吞掉邻字
+PURE_LINE_RATIO = 0.2  # 命中字占该行可见字宽超过该比例即视为「整行即词」
+FONT_RATIO = 0.9  # 日文方块字宽约为行高的倍数(算法定位估行容量用)
 
 
 def masks_path(work: Path) -> Path:
@@ -103,22 +106,124 @@ def find_words(text: str, words: list[str]) -> list[tuple[int, str]]:
     return kept
 
 
-def _split_box(box: tuple[int, int, int, int], text: str, start: int, length: int):
-    """在行框内按字符序号比例切出 [start, start+length) 的框。"""
+def _char_width(ch: str) -> float:
+    """字符估算宽度:全角 1.0,半角(半角片假名/拉丁/半角括号)0.5。
+
+    日文字幕行混着 `「`、`…`、`。`、半角括号与拉丁字母,一律按等宽切框会让命中词
+    整体漂移(实测 640x360 素材偏 2~8px),所以按东亚宽度累加。"""
+    import unicodedata
+
+    return 1.0 if unicodedata.east_asian_width(ch) in ("W", "F", "A") else 0.5
+
+
+def _ink_span(mask, box: tuple[int, int, int, int]) -> tuple[float, float] | None:
+    """行框内文字的 (有效宽度, 起点偏移)。
+
+    文字掩膜是模糊差取正,背景纹理/描边会在个别列留 1~2 个像素,直接用首末非零列
+    会把范围扩至行框边缘;故按列分组(连续 ≥2 列有墨迹才成型),再丢弃宽度不足
+    「行高 1/3」的块定正文范围——行首符号 `・`(实测 5px)与行框外残留噪点都在这个
+    量级,而正文字形(含连笔后独立成块的字、窄字 `、`/`ー`)都在 8px 以上。"""
+    try:
+        import numpy as np
+    except ImportError:
+        return None
     x, y, w, h = box
-    n = max(1, len(text))
-    x0 = x + round(w * start / n)
-    x1 = x + round(w * (start + length) / n)
-    return (x0, y, max(3, x1 - x0), max(3, h))
+    m = mask[max(0, y) : max(0, y) + max(1, h), max(0, x) : max(0, x) + max(1, w)]
+    if m.size == 0:
+        return None
+    col = (m > 0).sum(axis=0)
+    blocks: list[tuple[int, int]] = []
+    i0 = None
+    for i, v in enumerate(col):
+        if v >= 2:
+            i0 = i if i0 is None else i0
+        elif i0 is not None:
+            blocks.append((i0, i))
+            i0 = None
+    if i0 is not None:
+        blocks.append((i0, len(col)))
+    if not blocks:
+        return None
+    # 起点:第一个宽度达到「行高 1/3」的块——行首符号 `・`(实测 5px)与零散噪点
+    # 都比正文字块窄得多,不能算正文起点;终点:其后最远的、同样够宽的块的末端
+    thin = max(3, round(h / 3))
+    solid = [b for b in blocks if b[1] - b[0] >= thin]
+    if not solid:
+        solid = blocks
+    left = solid[0][0]
+    right = max(b[1] for b in solid)
+    return float(right - left), float(left)
 
 
-def _word_boxes(pairs: list[tuple[str, tuple[int, int, int, int]]], words: list[str]):
-    """[(行文本, 行框)] → 命中词的整词框列表。"""
+def _split_box(
+    box: tuple[int, int, int, int],
+    text: str,
+    start: int,
+    length: int,
+    mask=None,
+):
+    """在行框内切出 text[start:start+length] 的像素框。
+
+    字宽按字符东亚宽度累加(全角 1、半角 0.5)乘「0.9×行高」,起点取行内墨迹起点:
+    行框自带左右留白与首行缩进,直接按行框宽比例切会整体偏移(实测 640x360 素材偏 2~8px)。
+    只有估算宽度比行内实际墨迹宽得多(字重/字体不同)时才退回按行内比例缩放。"""
+    x, y, w, h = box
+    if not text:
+        return (x, y, max(3, w), max(3, h))
+    # 非空白字符序号:找词用的是原文(含空格),比例分母只用可见字符
+    ink_idx: dict[int, int] = {}
+    for i, ch in enumerate(text):
+        if not ch.isspace():
+            ink_idx[i] = len(ink_idx)
+    i0 = ink_idx.get(start)
+    i1 = ink_idx.get(start + length - 1)
+    if i0 is None or i1 is None:
+        return (x, y, max(3, w), max(3, h))
+    ink = "".join(ch for ch in text if not ch.isspace())
+    prefix = [0.0]
+    for ch in ink:
+        prefix.append(prefix[-1] + _char_width(ch))
+    total = prefix[-1] or 1.0
+    got = _ink_span(mask, box) if mask is not None else None
+    left = float(x + got[1]) if got else float(x)
+    # 字宽两种估计取大:行高×0.9(整屏满排字幕的字宽约为行高的 0.95~1.0,先取 0.9
+    # 兜底)与「行内墨迹宽 ÷ 行内字数」——后者对逐行居中的对话框行最准,因为这类行
+    # 行框两侧留白可达 10px 以上,只看行高会整体偏左(实测 `股間` 偏 30px)。
+    unit = FONT_RATIO * h
+    if got and got[0] > 0:
+        # 墨迹跨度对应的可见字宽单位数就是 total(全角 1、半角 0.5),
+        # 这样半角括号/拉丁字母不会被当成一个全角字位
+        unit = max(unit, got[0] / total)
+    a = left + prefix[i0] * unit
+    b = left + prefix[i1 + 1] * unit
+    return (
+        round(a) - WORD_PAD,
+        y,
+        max(3, round(b - a) + 2 * WORD_PAD),
+        max(3, h),
+    )
+
+
+def _word_boxes(
+    pairs: list[tuple[str, tuple[int, int, int, int]]], words: list[str], mask=None
+):
+    """[(行文本, 行框)] → 命中词的整词框列表(有文字掩膜时用它精确取行内墨迹范围)。"""
     out: list[tuple[int, int, int, int]] = []
     for text, box in pairs:
         for start, word in find_words(text, words):
-            out.append(_split_box(box, text, start, len(word)))
+            out.append(_split_box(box, text, start, len(word), mask))
     return out
+
+
+def _mask_of(image):
+    """帧 → 全分辨率文字掩膜数组;numpy 缺失或无文字时返回 None。"""
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+    from . import frames as frames_mod
+
+    return np.asarray(frames_mod._binary_mask(image), dtype=np.uint8)
 
 
 def _line_boxes(image) -> list[tuple[int, int, int, int]]:
@@ -128,10 +233,8 @@ def _line_boxes(image) -> list[tuple[int, int, int, int]]:
         import numpy as np
     except ImportError:
         return []
-    from . import frames as frames_mod
-
-    m = np.asarray(frames_mod._binary_mask(image), dtype=np.uint8)
-    if m.size == 0:
+    m = _mask_of(image)
+    if m is None or m.size == 0:
         return []
     h, w = m.shape
     rows = (m > 0).sum(axis=1)
@@ -183,7 +286,7 @@ def _algo_pairs(boxes: list[tuple[int, int, int, int]], text: str):
         for i, box in enumerate(boxes):
             if i in used:
                 continue
-            cap = round(box[2] / (0.9 * max(1, box[3])))
+            cap = round(box[2] / (FONT_RATIO * max(1, box[3])))
             if cap < n or cap > 1.6 * n:
                 continue  # 装不下或多装太多:不是这一行的行框
             if best < 0 or cap < best_cap:
@@ -193,6 +296,112 @@ def _algo_pairs(boxes: list[tuple[int, int, int, int]], text: str):
         used.add(best)
         pairs.append((line, boxes[best]))
     return pairs
+
+
+def _in_text(word: str, text: str) -> bool:
+    """该词是否确实出现在段原文里(跨帧核对用:画面换了内容时 OCR 会把旧文字按旧坐标报回来)。"""
+    return word in (text or "")
+
+
+def _anchor(
+    rows: list[tuple[str, tuple[int, int, int, int]]],
+    words: list[str],
+    text: str,
+) -> tuple[str, tuple[int, int, int, int]] | None:
+    """在含位置版识别结果里找「该段原文确实包含的敏感词」所在的整行,返回 (命中行文本, 行框)。
+
+    画面换了内容时 OCR 仍会把旧文字按旧坐标报回来(实测整屏字幕切换后 `股間` 仍报在
+    上一屏的位置),故除「画面识别里是否含该词」外,还须核对它是否仍在该段原文里。
+
+    同屏另一条更长的行里含该词(如 `性欲増進剤` 之于段原文 `性欲`)不作排除:实测 304 段
+    里 16 个命中词的上下文几乎都夹在正文中(词占整行比例低至 0.05),按「整行就是词条」
+    去筛会把真命中全部漏掉;而切框是按字符位置算的,词在长行里同样切得准。"""
+    best = None
+    for line, box in rows:
+        for _pos, word in find_words(line, words):
+            if not _in_text(word, text):
+                continue
+            # 画面里的行若是同屏另一条更长的内容,而该词只是其中一段(实测 `性欲増進剤`
+            # 之于段原文 `性欲`),按行内比例切框仍落在该词上,不必拒绝;真正要拦的是词已
+            # 不在段原文里的旧屏结果,上面的 _in_text 已经覆盖。
+            if best is None or (box[1], box[0]) < (best[1][1], best[1][0]):
+                best = (line, box)
+            break
+    return best
+
+
+def _pure_ratio(line: str, word: str) -> float:
+    """命中词占该行可见字宽的比例。"""
+    ink = sum(_char_width(c) for c in line if not c.isspace())
+    return sum(_char_width(c) for c in word) / ink if ink else 0.0
+
+
+def _short_line_guard(
+    text: str,
+    words: list[str],
+    boxes: list[tuple[int, int, int, int]],
+) -> list[tuple[str, tuple[int, int, int, int]]]:
+    """算法定位的短行保护:段原文只有一行、且整行就是一个敏感词(如 `・拓也特製媚薬`)时,
+    只保留容量与该词长度相称的行框;画面已换为整屏字幕行时容量不符,该帧不出框。
+
+    算法路径没有 OCR 文本可核对,只能凭「行框容量是否与这个词相称」判,所以需配合
+    跨帧投票(`_vote_lines`)一起用:单帧看不出的错位由多帧一致性兜住。"""
+    lines = [ln for ln in (text or "").splitlines() if ln.strip()]
+    if len(lines) != 1:
+        return []
+    line = lines[0]
+    hits = find_words(line, words)
+    # 行首符号(`・`/`●`)不是字,不计入「整行就是这个词」的判定
+    ink_n = len("".join(line.split()).lstrip("・●○◆◇■□▶►★☆※*"))
+    if not hits or sum(len(w) for _s, w in hits) < ink_n:
+        return []
+    kept = []
+    for box in boxes:
+        # 行框容量(按行高折算的字数)须与该词长度相称:画面换为整屏字幕行时容量为
+        # 该词长度数倍,按词长切分将超出该词范围,故丢弃该框
+        cap = box[2] / (FONT_RATIO * max(1, box[3]))
+        if abs(cap - ink_n) > 0.5 * ink_n:
+            continue
+        kept.append(box)
+    return [(line, box) for box in kept]
+
+
+def _vote_lines(
+    per_frame: list[list[tuple[str, tuple[int, int, int, int]]]], words: list[str]
+):
+    """跨采样帧投票(按行):同一「命中行 + 同一行框」在至少半数帧里成立才算数。
+
+    段内画面切换时不同帧会给出互相矛盾的行(旧画面报旧文字、新画面报新内容),
+    直接取并集会包含无关行;投票后取并集成最小外接矩形。"""
+    if not per_frame:
+        return []
+    need = max(1, (len(per_frame) + 1) // 2)
+    groups: list[tuple[str, list[tuple[int, int, int, int]]]] = []
+    for frame_pairs in per_frame:
+        seen: set[tuple[str, tuple[int, int, int, int]]] = set()
+        for line, box in frame_pairs:
+            key = (line, box)
+            if key in seen:  # 同一帧内重复不计票
+                continue
+            seen.add(key)
+            for g in groups:
+                if g[0] == line and all(
+                    abs(g[1][0][i] - box[i]) <= 2 * WORD_PAD for i in (0, 1)
+                ):
+                    g[1].append(box)
+                    break
+            else:
+                groups.append((line, [box]))
+    out: list[tuple[str, tuple[int, int, int, int]]] = []
+    for line, boxes in groups:
+        if len(boxes) < need or not find_words(line, words):
+            continue
+        x0 = min(b[0] for b in boxes)
+        y0 = min(b[1] for b in boxes)
+        x1 = max(b[0] + b[2] for b in boxes)
+        y1 = max(b[1] + b[3] for b in boxes)
+        out.append((line, (x0, y0, max(3, x1 - x0), max(3, y1 - y0))))
+    return out
 
 
 def _iou(a: MaskEntry, b: MaskEntry) -> float:
@@ -286,8 +495,8 @@ def detect(
         engine = ocr.make_engine()
         segments = _segments_from_frames(video, work, engine, quiet)
     hits = [
-        (s, find_words(s.text or "", words))
-        for s in segments
+        (i, s, find_words(s.text or "", words))
+        for i, s in enumerate(segments)
         if s.text and find_words(s.text or "", words)
     ]
     if not hits:
@@ -306,18 +515,29 @@ def detect(
     entries: list[MaskEntry] = []
     if not quiet:
         print(f"敏感词表 {len(words)} 个词,命中 {len(hits)}/{len(segments)} 段")
+    from PIL import Image
+
     with tempfile.TemporaryDirectory(prefix="jpsub_sensitive_") as tmpdir:
         frame = Path(tmpdir) / "frame.jpg"
         ranked: dict[float, list] = {}  # 采样时刻 -> 含位置版行结果(同刻只识别一次)
-        for n, (seg, _seg_hits) in enumerate(hits, 1):
-            boxes: list[tuple[int, int, int, int]] = []
+        for n, (idx, seg, _seg_hits) in enumerate(hits, 1):
+            # 相邻段边界(字幕段大多首尾相接,pad 外扩不能跨过去)
+            prev_end = segments[idx - 1].end if idx > 0 else 0.0
+            next_start = segments[idx + 1].start if idx + 1 < len(segments) else duration
             times = _sample_times(seg)
+            stamps: list[tuple[str, tuple[int, int, int, int]]] = []  # 命中行(含行框)
+            stamp_t = times[0]  # 命中行所在帧:切框用它取墨迹,混用别的帧会整体偏移
+
+            def sample(t: float) -> list | None:
+                """取某时刻的含位置版行结果(同刻只识别一次);None 表示该接口不可用。"""
+                if t not in ranked:
+                    frame.write_bytes(frame_jpeg(video, t))
+                    ranked[t] = engine.run_lines_pos(frame)
+                return ranked[t]
+
             if use_pos:
                 for t in times:
-                    if t not in ranked:
-                        frame.write_bytes(frame_jpeg(video, t))
-                        ranked[t] = engine.run_lines_pos(frame)  # None 表示含位置版不可用
-                    rows = ranked[t]
+                    rows = sample(t)
                     if rows is None:
                         if locate == "ocr":
                             raise SystemExit(
@@ -328,27 +548,40 @@ def detect(
                         if not quiet:
                             print("[sensitive] 含位置版不可用,降级为算法定位")
                         break
-                    boxes = _word_boxes(rows, words)  # 以画面实际识别文本为准
-                    if boxes:
+                    # 画面换内容后 OCR 仍会按旧坐标报旧文字:核对命中词是否还在段原文里
+                    found = _anchor(rows, words, seg.text or "")
+                    if found:
+                        stamps, stamp_t = [found], t
                         break  # 已定位到词,不再多花额度
-            if not use_pos:
-                from PIL import Image
-
+            # 外扩 pad 但不能越出相邻段的边界:字幕段首尾相接,越界就会把上一屏/下一屏
+            # 一起打码(实测段 83.0s 外扩到 82.5s 时画面还是上一屏的标题行)
+            start_t = max(0.0, seg.start - pad, prev_end)
+            end_t = min(duration, seg.end + pad, next_start)
+            # 位置版没给出与原文一致的命中时(画面已换内容/一个字都没认到),改用算法逐帧定位
+            if not stamps:
+                per_frame: list[list[tuple[str, tuple[int, int, int, int]]]] = []
                 for t in times:  # 算法定位不占额度,多采几帧提高覆盖
                     frame.write_bytes(frame_jpeg(video, t))
                     with Image.open(frame) as im:
-                        pairs = _algo_pairs(_line_boxes(im), seg.text or "")
-                    boxes += _word_boxes(pairs, words)
-            for x, y, w, h in boxes:
+                        mask = _mask_of(im)
+                        lb = _line_boxes(im)
+                    guard = _short_line_guard(seg.text or "", words, lb)
+                    pairs = guard or _algo_pairs(lb, seg.text or "")
+                    per_frame.append([(ln, bx) for ln, bx in pairs if find_words(ln, words)])
+                stamps.extend(_vote_lines(per_frame, words))  # 多行各自含词时逐行保留
+            boxes: list[tuple[int, int, int, int]] = []
+            if stamps:
+                frame.write_bytes(frame_jpeg(video, stamp_t))
+                with Image.open(frame) as im:
+                    boxes = _word_boxes(stamps, words, _mask_of(im))
+            if boxes and end_t <= start_t and not quiet:
+                print(f"[sensitive] 段 {seg.start:.1f}~{seg.end:.1f} 与相邻段重叠,跳过")
+            for x, y, w, h in boxes if end_t > start_t else ():
                 x = max(0, min(x, vw - 3))
                 y = max(0, min(y, vh - 3))
                 w = max(3, min(w, vw - x))
                 h = max(3, min(h, vh - y))
-                start = max(0.0, seg.start - pad)
-                end = min(duration, seg.end + pad)
-                if end <= start:
-                    continue
-                entries.append(MaskEntry(start, end, x, y, w, h, EFFECT, VOL))
+                entries.append(MaskEntry(start_t, end_t, x, y, w, h, EFFECT, VOL))
             if not quiet:
                 print(f"[sensitive] {n}/{len(hits)} 段 {seg.start:g}~{seg.end:g}s 框 {len(boxes)}")
 

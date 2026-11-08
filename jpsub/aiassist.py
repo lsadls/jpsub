@@ -1,4 +1,4 @@
-"""AI 辅助小项:API 配置预设、术语表自动识别、翻译用量持久化、接口异常可读化。
+"""AI 辅助小项:术语表自动识别、翻译用量持久化、接口异常可读化。
 
 供 ai.py 与 cli.py 复用。程序不做任何网络请求。
 """
@@ -17,16 +17,12 @@ from . import settings
 
 
 def _config_dir() -> Path:
-    """用户配置目录 ~/.jpsub(与 glossary.txt 同处)。"""
-    return Path.home() / ".jpsub"
+    """配置目录 = 程序根下 data/(与 .env、glossary.txt 分开,数据不入库)。"""
+    return settings.data_dir()
 
 
 def usage_path() -> Path:
     return _config_dir() / "usage.json"
-
-
-def preset_path() -> Path:
-    return _config_dir() / "api-presets.json"
 
 
 def _atomic_write(path: Path, obj) -> None:
@@ -102,56 +98,6 @@ def usage_summary(data: dict | None = None) -> str:
         f"调用 {d.get('calls', 0)} 次  输入 {pt}(命中 {hit} / 未命中 {pt - hit})  "
         f"输出 {d.get('completion_tokens', 0)}  ≈¥{float(d.get('cost', 0.0)):.4f}"
     )
-
-
-# ---------- API 配置预设 ----------
-
-
-def load_presets() -> dict:
-    p = preset_path()
-    if not p.is_file():
-        return {"presets": {}, "current": ""}
-    try:
-        d = json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"presets": {}, "current": ""}
-    d.setdefault("presets", {})
-    d.setdefault("current", "")
-    return d
-
-
-def save_presets(d: dict) -> None:
-    _atomic_write(preset_path(), d)
-
-
-def set_preset(name: str, cfg: dict, *, select: bool = True) -> None:
-    d = load_presets()
-    d["presets"][name] = {
-        k: cfg.get(k, "") for k in ("api_base", "api_key", "model")
-    }
-    if select:
-        d["current"] = name
-    save_presets(d)
-
-
-def delete_preset(name: str) -> bool:
-    d = load_presets()
-    if name not in d["presets"]:
-        return False
-    del d["presets"][name]
-    if d.get("current") == name:
-        d["current"] = ""
-    save_presets(d)
-    return True
-
-
-def get_preset(name: str | None = None) -> dict | None:
-    """取预设;name 为空时取当前选中项。"""
-    d = load_presets()
-    key = name or d.get("current") or ""
-    if not key:
-        return None
-    return d["presets"].get(key)
 
 
 # ---------- 术语表自动识别角色名 ----------

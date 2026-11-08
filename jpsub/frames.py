@@ -1,7 +1,10 @@
 """ffmpeg 抽帧与帧间差异检测(布局感知)。"""
 from __future__ import annotations
 
+import multiprocessing
+import json
 import subprocess
+import sys
 from array import array
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -15,6 +18,12 @@ _DIFF_SIZE = (128, 32)
 
 
 def video_size(video: Path) -> tuple[int, int]:
+    """画面尺寸(已按 rotate 元数据旋转)。
+
+    手机竖拍视频的编码尺寸是横的,rotation side_data 才能说明怎么摆;而
+    ``frame_jpeg``/``<video>``/``crop`` 都按旋转后画面处理。只报裸 width/height
+    时,打码页画布尺寸与抽帧尺寸不一致(实测 320x240 vs 240x320),框选坐标随之错位。
+    """
     r = subprocess.run(
         [
             "ffprobe",
@@ -23,17 +32,52 @@ def video_size(video: Path) -> tuple[int, int]:
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=width,height",
+            "stream=width,height:stream_side_data=rotation",
             "-of",
-            "csv=p=0",
+            "json",
             str(video),
         ],
         capture_output=True,
         text=True,
         check=True,
     )
-    w, h = r.stdout.strip().split(",")[:2]
-    return int(w), int(h)
+    st = (json.loads(r.stdout or "{}").get("streams") or [{}])[0]
+    w, h = int(st.get("width") or 0), int(st.get("height") or 0)
+    if w <= 0 or h <= 0:
+        # 静默返回 0 会让打码页画布 0x0、坐标校验全部失去意义
+        raise ValueError(f"读不出画面尺寸(没有视频流?):{video}")
+    rot = 0
+    for side in st.get("side_data_list") or []:
+        if "rotation" in side:
+            rot = int(float(side["rotation"]))
+    if abs(rot) % 180 == 90:  # 90/270 度:宽高互换
+        w, h = h, w
+    return w, h
+
+
+def has_audio(video: Path) -> bool:
+    """视频里有没有音频流。
+
+    打码的音量链硬写 ``[0:a]``(无 ``?``):无音轨视频一旦有条目调音量,
+    ffmpeg 会因引用不存在的流直接失败,整次应用打码都出不来成品。
+    """
+    r = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=index",
+            "-of",
+            "csv=p=0",
+            str(video),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    return bool(r.stdout.strip())
 
 
 def video_duration(video: Path) -> float:
@@ -75,7 +119,19 @@ def extract_frames(
     `start`/`end`(秒)限定只处理该时间区间,用于避开片头/片尾(如片尾滚动的
     素材名单)等不含正片字幕的画面。
     """
+    # 参数校验放在起 ffmpeg 之前:end<start 会拼出 -t 负数让 ffmpeg 报一屏错,
+    # start 为负会被 ffmpeg 接受但从 0 开始抽,而调用方仍按负 offset 记时间轴 → 全片偏移
+    if start is not None and start < 0:
+        raise ValueError(f"start 不能为负,得到 {start}")
+    if end is not None and end < 0:
+        raise ValueError(f"end 不能为负,得到 {end}")
+    if end is not None and start is not None and end <= start:
+        raise ValueError(f"end 必须大于 start,得到 start={start} end={end}")
     out_dir.mkdir(parents=True, exist_ok=True)
+    # 清掉同目录上一轮的帧:本函数返回的是目录里全部 frame_*.jpg,复用目录
+    # (更短的区间/更低的 fps)会把旧帧当成新帧返回,时间轴整体错位
+    for stale in out_dir.glob("frame_*.jpg"):
+        stale.unlink()
     pattern = str(out_dir / "frame_%06d.jpg")
     text = str(crop)
     if ":" in text:  # 上:下:左:右 四边距
@@ -100,7 +156,7 @@ def extract_frames(
     cmd = [settings.binary("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y"]
     if not quiet:
         cmd.append("-stats")  # 进度统计(stderr),批量模式由状态板统一展示故省略
-    if start:
+    if start is not None:
         cmd += ["-ss", str(start)]
     cmd += ["-i", str(video)]
     if end is not None:
@@ -256,7 +312,17 @@ def _parallel(fn, paths: list[Path], label: str, quiet: bool = False):
     chunk = max(1, n // (workers * 4))
     out: list = [None] * n
     done = 0
-    with ProcessPoolExecutor(max_workers=workers) as ex:
+    # POSIX 上显式用 fork:CPython 3.14 起默认改成 forkserver,宿主脚本没有
+    # `if __name__ == "__main__"` 守卫时子进程会重新导入主模块 → RuntimeError/
+    # ConnectionResetError。这里只做纯函数式的掩膜计算,无继承问题。
+    # Windows/macOS 没有 fork(或不可靠),沿用平台默认(spawn)。
+    if sys.platform == "win32" or sys.platform == "darwin":
+        pool = ProcessPoolExecutor(max_workers=workers)
+    else:
+        pool = ProcessPoolExecutor(
+            max_workers=workers, mp_context=multiprocessing.get_context("fork")
+        )
+    with pool as ex:
         for i, res in enumerate(ex.map(fn, paths, chunksize=chunk)):
             out[i] = res
             done += 1

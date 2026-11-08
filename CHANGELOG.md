@@ -4,6 +4,172 @@
 本项目按构建号（程序内「更新」计数）发布，未发布变更归入 Unreleased。
 
 ## [Unreleased]
+### Changed
+- **网页工具前端与服务端协议重构**（用户可见行为不变）
+  - 前端从 Python 字符串常量搬到磁盘：`jpsub/web/{home,edit,mask}.html|css|js`，外加三页共用的
+    `common.js`（`post`/`getJSON`/`boot`/`subscribe`）与 `autosave.js`；`jpsub/webassets.py` 负责读取与
+    `Content-Type`，`GET /web/<file>` 由骨架内置提供（`.html` 模板不对外、`..` 与绝对路径 404），
+    `pyproject.toml` 增加 `package-data` 让安装后也能读到；改样式/脚本不再需要动 Python。
+  - 页面初始数据改走 `GET /api/boot`（尺寸、时长、条目/行、样式、播放速度），模板里只剩标题这类必须
+    服务端注入的文本，继续走 `render_page` 单遍替换与 `html_escape`。
+  - 主页取消 `POST /cmd` 的 `{sub, flags[]}` 通用入口（它把 CLI 参数表抄了两遍，改一处漏一处就错位），
+    改为 `POST /job/<action>`：`download`/`run`/`extract`/`translate`/`render`/`edit`/`proofread`/
+    `mask`/`maskapply`/`burn`，请求体只有具名字段（`name`/`url`/`path`/`force`/`notrans`/`burn`/`debug`/
+    `extra`/`label`）；服务端用 `JobSpec` 把它们翻译成 argv。
+  - 状态轮询换成 SSE：`GET /events?ch=<apply|detect|tr|jobs>` 推送 `{seq, ...}`；新连接先收一帧当前
+    快照，断开即退订，服务停止时统一 `hub.close()`。删除 `/jobs`、`/trstatus`、`/apply-status`、
+    `/detect-status`（返回 404），打码页与编辑页不再有 0.5~1 秒的 `setInterval`。
+  - 三个页面统一用 `common.js` 的 `post()`：失败一律 `{ok:false, err}` 并显示中文原因，不再各写一套
+    fetch/解析（有的 alert、有的静默、有的把异常冒到控制台）；打码页补 `GET /ping` 供断线探活。
+  - 数据文件坏掉时首页直接给恢复指引（`_h_index` 先校验一次），`/api/boot` 同样返回 `ok:false` + 原因，
+    不再让页面拿到空列表。
+  - 失败键名统一为 `err`（打码页 `/detect` 原先回 `error`，前端还得手工分辨两种键）；数据文件
+    坏掉时 `/api/boot` 也给中文原因与恢复入口，不再把英文异常原文丢给页面。
+  - `tests/verify_webapi.py` 增加「前端脚本里出现的每个请求路径都必须在服务端路由表里」断言
+    （SSE 地址按精确匹配），上一轮 `/events` 与 `/api/events` 各写一边、端到端直接 404 而所有
+    直连服务端的用例照样全绿的回归由此被抓住。
+  - 收尾细化：错误文案脱敏覆盖到端点级 `short_err` 与各工具的 `on_error` 兜底（不再只有
+    `_report` 一条路），`/events` 路由前缀注册但只对 `/events` 本身开流（`/eventsX` 404）；兜底异常与
+    `/api/boot` 的错误文案统一走 `webapp.clean_text`（去 POSIX/Windows 绝对路径、截断，
+    堆栈只进日志）；页面模板改为每次请求读盘（与静态资源同语义，改 `.html` 不必重启）；
+    `JobSpec` 与字段取值按 brief 独立成 `jpsub/jobspec.py`。
+  - 修复重构引入的回归：显式端点取 `name`/`path` 时不再把内部空白压成半角空格
+    （`jobspec.field` 的折叠只保留给任务名文案）。日文目录名常用全角空格
+    U+3000 分隔（如「…配達員　投稿者：…_sm42034436」），它落在 Python 的 `\s` 里，被压平后
+    路径对不上，主页「编辑/翻译/生成字幕」会误报「请先选中一个有工作目录的条目」；
+    `tests/verify_webapi.py` 增加带全角空格的工作目录回归用例（含"名字被改写时必须
+    仍报不存在"的反向断言）。
+  - 修复「重翻并没真的重翻」：长文模式（`--long`）下 `long_translate` 无条件读单句缓存，
+    `--force` 形同虚设（把已缓存句子直接拼回去）。现在 `use_cache=not force`，重翻整条
+    重新请求模型；续翻仍然命中缓存省 token。
+  - 修复「续翻/重翻完成后编辑页自己退出」：页内重载（翻译完成、保存后）会触发 `pagehide`，
+    而 `pagehide` 无条件发 `/quit`，服务端把它当成关页，一个 idle 窗口后退出。现在页内重载
+    走 `reloadPage()` 不发 beacon；关页 beacon 带 `{"from":"pagehide"}`，服务端在"之后又有
+    页面连上 SSE"时判定为刷新并取消退出，真的关掉页面才退；「退出」按钮不受影响。手动
+    刷新编辑页/打码页也不再误退。
+  - 协议彻底统一为「动作在路径、数据在 JSON body」：`POST /quit` 改用 `{"from":"button"|"pagehide"}`
+    （页面卸载用 `sendBeacon` 发 Blob JSON），不再用 `?from=` 传值；`/quit` 路由回到精确匹配
+    （`/quitxxx`、`/quit?x=1` 一律 404）；删除无调用者的旧端点 `POST /page-close`。
+    现在 POST 动作端点的数据只在 JSON body（例外：`POST /upload-video?name=`，body 是文件
+    字节本身；`GET /events?ch=` 因 `EventSource` 不允许带请求体，通道名只能放 query）。
+  - 新增 `docs/webapp.md` 记录这套协议；`tests/verify_webapi.py`（39 项，已登记进 `verify_pipeline` 的
+    A7）覆盖静态资源与类型、模板不对外、穿越被拒、`/api/boot` 结构、`/job/*` 错误契约、旧端点 404、
+    SSE 首帧与推送、连接生命周期、`package-data`；`verify_page_js.py` 改为校验磁盘上的 JS 文件（71 项），
+    `verify_webapp.py`/`verify_picker_detect.py`/`verify_gui_hardening.py` 改用 SSE 首帧读状态。
+
+
+### Fixed
+
+- **info 里的敏感词替换把标题和原作者也改了**：`info.txt` 的术语表替换（下载写盘 `render_info` 与主页「复制info」保存）原先覆盖标题/原作者，复制出去对照原投稿时对不上源站（`淫夢を語る` 落盘成 `银梦を語る`）。现只替换「原简介」段与「标签」行，URL/标题/原作者/投稿时间保留原文；文本级替换抽成 `download.glossary_sub_info`（与 `upload.read_info` 同一区间，保留换行与关键字行），主页弹窗提示改为「已保存,并按术语表替换了简介/标签里的敏感词」（jpsub/download.py、jpsub/home.py、docs/home.md、docs/upload.md）。`tests/verify_webapp.py` 的 A5 相应改动：下载 info 标题/原作者保留原文、原简介/标签过术语表、`glossary_sub_info` 只动这两处、`/info-save` 只替换简介与标签（120 项，主页 GET / golden 基线随提示文案更新 43058→43077）
+- **GUI 三个页面（主页/译文调整/打码）安全与体验整修**（`docs/home.md`、`docs/edit.md`、`docs/mask.md` 同步）：
+  - 任意网页可驱动本机 GUI：骨架只比对 method+path，浏览器 no-cors 的简单请求能直接 POST 到 `/del`、`/quit`、`/api-config`、`/save`、`/apply`。`webapp.App` 现统一校验 Host（挡 DNS 重绑定）与 POST 的 `Origin`/`Sec-Fetch-Site`（跨站 403；无 Origin 的本机脚本/测试照旧放行）（jpsub/webapp.py）
+  - 编辑页/打码页把字幕原文、掩码 `effect`、页面标题直接拼进内联 `<script>`/`<h3>`：OCR 原文或导入字幕里出现 `</script>` 即提前闭合脚本标签执行任意 JS（实测复现）。新增 `webapp.js_json`（`<`/`>`/`&`/U+2028 转义）与 `webapp.html_escape`，`render_page` 改单遍替换（替换值里再出现 `@@TOKEN@@` 不会被二次展开）（jpsub/webapp.py、jpsub/edit.py、jpsub/mask.py）
+  - `.env` 写入可被注入新键：已有键分支不压换行、新增键分支完全不转义，实测值里带换行即写出 `ANTHROPIC_BASE_URL = "http://attacker/v1"`；现所有值先压成单行（换行/回车/制表→空格）再按引号类型转义一次（jpsub/settings.py、docs/settings.md）
+  - `/conv` 与备份还原可越界读写：`_resolve_file` 接受绝对路径并原地覆盖输出、`workdir.backup_src` 直接拼备份名（`..` 能读到当前 `segments.json`）。现只按文件名在工作目录/上一级找，备份名限定为 `backup/` 的直接子项（jpsub/edit.py、jpsub/workdir.py）
+  - 编辑页「边翻译边改」互相覆盖：`/save` 用整份 rows 覆盖、翻译线程同时写 `segments.json`，双击「续翻」还能起两个翻译线程（`tr_busy` 先检查后置位）。现保存加锁、翻译检查与置位同锁、翻译期间自动保存让路并在消息区说明；`write_segments`/`save_masks` 改临时文件+`os.replace`，自动保存失败保留脏标记并提示（jpsub/edit.py、jpsub/handoff.py、jpsub/masks.py、jpsub/utils.py）
+  - 编辑页/打码页「关闭页面即退出」不成立：`IdleQuit` 只检查一次而页面有 1s 心跳，退出按钮形同虚设。现 `on_quit` 每 0.2s 复查、最多等 4 个 timeout，两页关页用 `sendBeacon('/quit')`，编辑页退出前停心跳（jpsub/webapp.py、jpsub/edit.py、jpsub/mask.py）
+  - 打码页后台线程静默死亡：空清单/图片丢失时 `apply_masks` 抛 `SystemExit`（继承 `BaseException`），`except Exception` 抓不到 → 页面永久停在「应用打码中…」。现捕获 `(SystemExit, Exception)`；`/save` 校验时间与坐标（倒序报「第 N 条结束时间必须大于开始时间」，越界夹取），`/apply` `/cutclip` 加进行中守卫，片段夹到片长；无音轨视频不再生成硬引用 `[0:a]` 的音量链（实测旧滤镜 ffmpeg exit 234）；`video_size` 按 `rotate` 元数据换算（竖拍视频画布 320×240 vs 抽帧 240×320 的错位）；上传图片改存工作目录 `.jpsub/mask_img/` 并带随机后缀（jpsub/mask.py、jpsub/frames.py、jpsub/masks.py、docs/mask.md）
+  - 文案与交互：未选中提示统一为「请先在 ② 选中条目」/「请先在 ④ 选中任务」；按钮「翻译(run)」改「翻译」；「OCR」标注已有结果会跳过；「执行」跟随下拉项改名（任务名随之变）；打码页用户可见词统一为「打码」；省略号统一 `…`；生成字幕/烧录/转换/导出片段先确认覆盖，费用类按钮（重新OCR翻译）先确认并 1.5s 防连点；上传显示百分比；④ 输出区跟随选中任务；失败信息截断并指向 `logs/home.log`；`segments.json`/`masks.json` 损坏时给可读错误页与恢复指引（不再白屏）；主页 `post()` 捕获断连（jpsub/home.py、jpsub/edit.py、jpsub/mask.py）
+  - 清理死代码：编辑页 `/frame` 端点、隐式全局 `preHard`、`render_msg`、打码页 `POST /backups`；`/delvid` 被覆盖的死变量与缺失的工作目录检查（jpsub/edit.py、jpsub/mask.py、jpsub/home.py）
+- 新增 `tests/verify_gui_hardening.py`（55 项，已登记进 `verify_pipeline` 的 A7）：来源校验（跨站 Origin/Host 重绑定 403、同源与本机脚本放行）、`js_json`/`html_escape`/单遍替换、`.env` 注入不出新键且可回读、备份名与 `/conv` 路径限制、打码条目倒序/NaN/越界校验、竖拍 `rotate` 尺寸与音轨判定、原子写不留 `.tmp`、空闲退出有界复查。`tests/verify_webapp.py` 三页 `GET /` 与 `home POST /kill` 的 golden 基线随页面/文案更新（118 项全通过）；`verify_pipeline.py` 198 项、`verify_page_js.py` 30 项、`verify_workdir.py` 122 项、`verify_port_tools.py` 48 项、`verify_picker_detect.py` 72 项全通过（`verify_picker_detect` 的 A6 依赖可选依赖 numpy，本机未装该 extra，与本次改动无关）
+- 上述改动的自审（子 agent 只读审查）又修掉一批**本轮引入或遗漏**的问题：打码页前端按 `ok` 判成败而 `/upload` 响应没有 `ok` 字段（图片打码整条链路不可用）、编辑页 `trLock` 翻译失败后永不复位（自动保存从此静默失效）、翻译进行中点「保存」仍会整份覆盖翻译结果（改为直接拒绝并说明，翻译结束无论成败都重载页面）、主页「选视频…」前端用 POST 而 `/upload-video` 只注册了 GET（上传必然 404，验收也只按 GET 探测）、`Origin` 只校主机不校端口（本机其它端口上的网页仍能驱动 GUI，改为与 `Host` 完全同源）、`.env` 裸值分支二次转义导致反斜杠逐次翻倍与纯数字回读成 int、`.env` 重复键只改第一处（回读取最后一行 → 保存静默无效，改为全改）、打码页 `/img` 预览仍读旧 `/tmp` 目录（新存储位置预览恒 404）、`video_size` 空流静默返回 (0,0)、`_clean_items` 的 NaN 音量被夹成 2.0、`atomic_write_text` 固定 tmp 名与缺 fsync、主页 `loginWithCookie` 里混进 `syncSubBtn` 初始化片段、`_save_rows` 静默改写倒序行（改为报错，零时长仍垫 0.05）；打码页提示区被 500ms 轮询的「空闲」冲掉（服务端消息改为仅在变化时写入）、应用打码失败只报退出码（改为带 stderr 末行并写 `logs/debug.log`）、无音轨视频里静音/音量条目静默无效（保存时提示）
+- `tests/verify_webapp.py`：`/upload-video` 按前端真实方法（POST）探测，并新增 `POST /upload` 打码页上传的 ok 字段与落盘位置检查；`tests/verify_gui_hardening.py` 增至 55 项（同源端口、`.env` 反斜杠/重复键/数字往返、状态序号、损坏数据文件的可读错误页、上传缺文件名）；`verify_webapp.py` 120 项、`verify_page_js.py` 增至 30 项
+- 第二轮复审（子 agent）再修 6 条：打码页「应用打码」丢弃了 `save()` 的返回值，校验失败时会拿磁盘上的旧清单出成品（改为保存不成功就不应用）；打码页消息区的「服务端状态只在文本变化时写入」把同段第二次导出的完成文案吞掉、并可能永久停在「导出片段中…」（改为按服务端状态序号判断，本地提示仍不被 500ms 轮询冲掉）；编辑页「重翻」无确认（与主页同口径补确认）；`pollTr` 读不到 `/trstatus` 时 `trLock` 卡死导致自动保存永久失效（改为复位并提示刷新）；`docs/edit.md` 仍写「服务端把倒序垫成 0.05 秒」（实现已改为报错，仅零时长垫 0.05）；`/upload-video` 路由 `"/upload-video?"` 前缀匹配漏掉不带 query 的请求（改回 `"/upload-video"`）并补「缺少文件名」校验；两页重复的损坏页模板合并为 `webapp.broken_page`
+- 第三轮复审（子 agent）把上一轮没落地的 3 处补齐：打码页「应用打码」的 `save()` 返回值仍被丢弃（已改成 `if(!await save())return;`，与「导出片段」一致）；消息区序号原本只有一条通道（apply/detect 共用一个 `lastSrv`，会互相吞消息，改为 `{apply,detect}` 两条各记各的）；打码/导出的 ffmpeg 进度回调绕过了 `set_apply`（序号不前进 → 进度永远不显示，改为带序号的 `set_apply`）；编辑页 `pollTr` 读不到 `/trstatus` 时改为保持 `trLock` 并 3 秒后强制重载（不再解锁后让旧 rows 覆盖翻译结果）
+
+- **任务列表的任务名和用户点的按钮对不上**：④ 里的名字一直用子命令默认名（`_OP` 映射），而按钮文案是另一套 —— 点「重新OCR翻译」显示「条目名 翻译」、点「重新OCR」显示「抽帧」、点「OCR」也显示「翻译」、点「重翻」显示「续翻」，用户没法确认自己点的是哪个操作、哪条任务在跑。现前端 `cmd(this, sub, flags)` 把按钮自身的 `textContent` 作为 `label` 一并 POST，后端优先用它拼任务名（缺省退回 `_OP`，命令行/批量脚本不受影响）；「烧录」在链式先打码时显示「烧录(先打码)」，不藏实际行为（jpsub/home.py、docs/home.md）
+- `tests/verify_webapp.py` 新增 A6 标签一致性 5 项 + 更新 `home GET /` 的 golden 基线（页面按钮改为传 `this`，字节数 40390→40637）；主页 95 项、整体 115 项全通过
+- **主页任务卡在「排队/加载模型中」**：两个原因叠加。(1) 内联任务队列只有 1 个工作线程，而 `pipeline.finish` 的单视频分支会同步调用 `editor(work)` 打开译文调整器并**阻塞到用户关闭网页** —— `run --force`（「重新OCR翻译」）任务翻译完就长期占着唯一的 worker，之后点的任务全部停在初始状态行；`logs/home.log` 里 `2026-11-08 15:54:50 / 15:58:03` 两次「翻译」任务都是打开调整器后队列才停。（2）状态行初始文案是「排队/加载模型中…」（本地 OCR 模型时代的残留，现在 OCR 走 HTTP API，没有模型可加载），worker 取到任务时也不更新它；百度引擎走 `run_many` 多帧合并识别时 `Reporter` 不逐帧输出，于是 OCR 全程无进度。连点两个工作目录的「重新OCR」时，正在跑的和排队的显示同一句，两个都像卡死。现：网页内联任务 `open_editor=False`（不开调整器、不占线程，译文用主页「编辑」按钮打开）、取到任务立即写「运行中…」、排队项写「排队中,等前一个任务结束」、OCR 逐帧进度写「OCR i/n 帧」（`ExtractRequest.progress` → `ocr_dedup(progress=...)`，总数按去重后帧数），并删掉「加载模型」旧文案（jpsub/home.py、jpsub/pipeline.py、docs/home.md）
+- `tests/verify_webapp.py` 新增 A6（10 项，主页 90 项）：排队/运行中文案、OCR 进度上屏、串行顺序、去重后总数、网页任务不开调整器
+- `tests/verify_pipeline.py` 新增 A15（4 项）、A16（2 项，总 197 项）：`ocr_dedup` 进度回调逐帧上报、总数按去重后帧数、进度不影响识别结果、`ExtractRequest.progress` 经真实 extract 路径传到 OCR；`open_editor=False` 不调 editor、CLI 默认仍调
+- **主页「重新OCR翻译」不会重新翻译**：`run --force` 重跑 OCR 后，`save_work` 会把同键同原文的旧译文搬回新 `segments.json`，而 `finish` 只用 `has_pending(work)` 决定是否翻译 —— OCR 结果与上次一致（常态，同样的帧同样的识别）时判成「无待译」，一次 AI 请求都不发；只有 OCR 结果变化才触发翻译，且此时走 `force` 全量重翻，行为前后不一致。实测构造「两段均已译」的工作目录后跑 `RunRequest(extract.force=True, translate.force=True)`：修复前 `translate` 调用 0 次。现改为 `translate.force or has_pending(work)` 才决定翻译；`extract --force`（主页「重新OCR」）的 `--force` 只作用于抽帧/OCR，不连带整片重翻（jpsub/pipeline.py、jpsub/cli.py、docs/cli.md、docs/home.md）
+- `tests/verify_pipeline.py` 新增 A14（4 项，总 191 项）：`run --force` 全部已译也重翻、无 force 仍不重复花钱、`run --force` / `extract --force` 的 `translate.force` 取值
+- **长文拆句漏拆 OCR 漏闭引号的长段**：`split_sents` 只处理「开引号之后整段再无闭引号」，当 OCR 把 `「…?」と` 认成 `「…?と` 而闭引号落在很远（实测 AI 拓也素材 205 字一段，闭引号在倒数第 6 字），整段都在 `depth>0` 内、所有 `。?` 都不拆，200+ 字一句送翻。现加判据：引号内句末符号到最近闭引号还隔着 40 字（`_QUOTE_MISS_GAP`）以上即判为漏闭引号并就拆；闭引号在几个字内的正常引号句（含引号内多句台词）仍整句保留（jpsub/handoff.py、tests/verify_pipeline.py、docs/cli.md）。附带修正 docs 里句末符号写成 `。!?！？` 而实现只认半角 `。!?` 的失实描述；`_SENT_TAIL` 补入 `!?！？」』`，同段内拆出的孤立 `!`/`」` 段并入前句（全量语料实测孤立 `!` 片段 34→29；余 29 个是整段原文仅为 `!` 的 OCR 垃圾段，无前句可并，不在本修复范围）
+
+
+- **投稿标题前缀未持久化**：`upload.save_prefix` 仅赋值 `settings.UPLOAD_PREFIX`，不写文件，重启后前缀回到 `.env` 的配置值，与主页弹窗「保存后长期有效」不符。改为经 `settings.save_env_values` 写回 `.env` 的 `UPLOAD_PREFIX`（保留该行缩进、引号与行尾注释，其余行不变）并同时更新进程内值；`/upload-prefix` 补 `OSError` 处理，写盘失败返回错误而非成功（jpsub/upload.py、jpsub/home.py、jpsub/settings.py、.env.example、docs/upload.md、docs/settings.md）
+- **敏感词打码框偏移**：切词框原按「行框宽度 × 字符序号比例」计算，行框含左右留白与首行缩进，`。`、`…` 等窄墨迹标点的宽度也与全角字不等，640×360 素材上实测偏移 2~30px，部分框压到相邻字。改为按字符东亚宽度累加（全角 1、半角 0.5）、起点取行内墨迹起点、字宽取「0.9×行高」与「行内墨迹宽 ÷ 字宽单位数」的较大者，行首符号不计入正文范围（jpsub/sensitive.py）
+- **打码区间越过相邻字幕段**：命中段的打码区间按 `start-pad` / `end+pad` 外扩，字幕段首尾相接，越界时会把相邻画面一并打码（实测段 83.0s 外扩至 82.5s、段 782.4s 外扩至 781.9s 均落在相邻段内）。改为外扩不越过相邻段边界（jpsub/sensitive.py）
+- **OCR 坐标过期仍用于切框**：百度 OCR 在画面切换后可能仍按旧坐标返回上一屏文字。现要求命中行中的词仍存在于该段 OCR 原文，否则该段不出框（jpsub/sensitive.py）
+- **算法定位路径框位不准**：该路径无 OCR 原文可核对，改为两道判据：跨帧多数投票（同一行框需在半数以上采样帧出现）；段原文仅一行且该行即该词时，仅保留容量与该词长度相称的行框。同时恢复该路径逐行保留结果，此前只输出首行（jpsub/sensitive.py）
+- `tests/verify_sensitive_words.py` 新增 `locate` 组（A7，25 项，全量 57 项），覆盖切框位置与框宽、半角字宽、过期坐标拒绝、长行与词条短行锚定、跨帧投票、短行容量判据；`docs/mask.md` 同步切框与时间区间说明
+- **长文拆句的时间分配会喂出闪现碎句**:原本只按字数比例切分整条时长，`えっ。` 这类短句算出不到 0.2 秒，观众根本来不及读；句与句之间的真实停顿也没算进去。改为「字数 + 句末标点停顿」加权，并按 `settings.MIN_SENT_DUR`（默认 0.8 秒）兜底短句，总和仍严格等于原段时长（jpsub/pipeline.py）
+- **打码模糊强度存值与实际效果不一致**:`boxblur` 的 luma 半径必须 <50 且 ≤`min(w,h)//2-1`（实测边界，原代码 `min(58, …)` 对半径 ≥50 必然 `exit 234`），小区域设 58 实际只按区域上限生效，界面却仍显示 58。改为保存时按区域钳到生效值，所见即所得（jpsub/mask.py）
+- **保存的 blur 强度可能直接让打码失败**:强度 ≥50 时 `boxblur` 报 `Invalid luma_param radius`，整条打码 `exit 234`（实测 40 组尺寸×强度组合中 58/200 全部失败）。现按实测边界钳制，40 组全部通过（jpsub/mask.py）
+- **`settings._env_value` 的 `except ValueError, SyntaxError:`**:PEP 758 无括号写法，3.14 合法但 3.12/3.13 是语法错误。改为带括号写法，向后兼容（jpsub/settings.py）
+- `settings.py` 新增 `MIN_SENT_DUR`（长文拆句最短单句时长），`docs/settings.md` 同步
+- `tests/verify_pipeline.py` A12 扩到 43 项（总 123 项）：新增拆句时长守恒/无负值/标点加权/空输入、模糊强度钳制合法性、非 blur 效果不被改写
+- **打码半径上限按尺寸算错**:`boxblur` 的 luma 半径唯一约束是 `<= min(w,h)//2-1`（逐尺寸实测 20→9、40→19、100→49、200→99、400→199），原代码多加的 `49` 上限在大区域上无故把强度压低。去掉额外上限，45 组尺寸×强度组合全部通过（jpsub/mask.py）
+- **`_clamp_blur` 会把默认强度 20 降级**:因上面的多余上限，≥40px 区域的默认 `blur` 每次保存都被改写成 `blur:19`，用户的设置被静默修改。上限修正后不再发生；另外 `blur:0`/`blur:-5` 这类会让 build_filter 走 drawbox 的值统一按默认 20 记，避免「界面写 0、实际涂黑」（jpsub/mask.py）
+- **极短段拆句会产出 0 时长字幕**:逐句 `round(到毫秒)` 累积后剩余额度耗尽，末几句被压平成 `start == end`，渲染出空条目（实测 3ms 段拆 5 句有 2 句 0 时长）。改为只在末句强制对齐 `s.end`，其余用未取整的累加值（jpsub/pipeline.py）
+- **路由异常时连接被直接掐断**:`webapp.App` 只在显式传 `on_error` 时才兜住异常，而 `mask`/`edit` 两个服务都没传 —— POST 一个坏 JSON（或空体）就让浏览器收到 `RemoteDisconnected`，`fetch` 报 "Unexpected end of JSON input"，真实原因彻底丢失。改为未配 `on_error` 时也回 `{"ok": false, "err": ...}`（jpsub/webapp.py）
+- **`/del` 的非法名哨兵可能撞上真实目录**:原先非法名返回 `root/".invalid-name"`，这是合法文件名，一旦该目录真实存在就会被 `rmtree`。改用含控制字符 `\x01` 的哨兵（浏览器提交的 JSON 里不会出现，也无法与真实目录撞名）；不用 NUL 是因为 pathlib 对含 NUL 的路径调 `lstat` 会抛 `ValueError`（jpsub/home.py）
+- `jpsub/handoff.py` 的 `SENT_END` 去掉重复的 `!`（原为 `"。!?!"`），并公开为 `SENT_END` 供其它模块引用
+- 修正两处注释误述：`handoff.py` 句末符号集合写成全角双 `！`、`ocr.py:_MAX_W` 说成「给小图放大留空间」（实际是横向缩放上限）
+- `tests/verify_pipeline.py` A12 扩到 51 项：新增拆句零时长/末句对齐、路由异常回 JSON、异常强度输入归一
+- **导出的字幕时间轴重叠,导入 B 站会丢字幕**:`write_ass`/`write_bcc` 原样搬运 `seg.start/end`,不做任何消重叠。ASS 允许同一时刻显示多条(渲染器自动堆叠),但 B 站 CC / 必剪 `.bcc` 是单轨 —— 导入时重叠条目只留一条、其余静默丢失;ASS 烧录进视频时同层多条也会互相遮盖。新增 `ass.normalize_timeline()`,两种产物在写出前统一归一化:按开始时间排序,冲突时**后句优先**(后句代表新台词开始),把前句 `end` 截到后句 `start`;截断后不足 `settings.MIN_DISPLAY_DUR`(默认 0.5s)的前句直接丢弃。`render()` 在有丢弃时打印条数,不静默改数据。实测三条互相重叠的字幕:修复前 BCC 原样输出 3 条重叠条目,修复后为 `0~1 / 1~2 / 2.5~4` 且 ASS 与 BCC 时间轴逐条一致（jpsub/ass.py, jpsub/pipeline.py）
+- `settings.py` 恢复 `MIN_DISPLAY_DUR`（导出重叠截断后最短显示时长），上轮因无消费者而移除，本轮已接入 `normalize_timeline`
+- `docs/cli.md` 补充 `--bcc` 与时间轴归一化说明，`docs/settings.md` 同步新常量
+- `tests/verify_pipeline.py` A12 扩到 75 项（总 149 项）：新增归一化不重叠/后句优先/完全重叠只留后句/空与单条、ASS 与 BCC 时间轴一致性
+- **主页 `/del` 路径穿越可删任意目录**:`_work_of_name` 只做 `root / name`，`name` 来自 POST 体且无校验。传 `".."` 或 `"../victim"` 解析到 output 根之外，随后 `shutil.rmtree` 真删（实测 `".."` 解析为 `/tmp`）。现限定为 root 直接子目录：含分隔符/`..`/解析后父目录不是 root 的一律拒绝（jpsub/home.py）
+- **ASS 折行在 `max_chars` 极小时死循环**:硬切点 `br=cut`、行首标点悬挂、行尾开括号下放三方可能互相抵消回到起点，`start` 不推进 → 永久卡死（实测 `ass._wrap_line("ー"*5, 0.5)` 超时）。无推进会时强制吃掉一个字符（jpsub/ass.py）
+- **中文缓存文件损坏直接崩掉整个流程**:`TranslationCache.__init__` 对半截 JSON/非 dict 不设防（`[]`/`null`/`{"a":1}` 分别抛 `JSONDecodeError`/`AttributeError`）。缓存是可再生数据，损坏时按空缓存继续（jpsub/cache.py）
+- **抽帧 `--start`/`--end` 无校验**:`end<start` 拼出 `-t` 负数让 ffmpeg 抛一屏错；`--start` 为负被 ffmpeg 接受但从 0 抽帧，而时间轴 offset 仍按负数记 → 全片字幕偏移。改为抽帧前校验并抛 `ValueError`（jpsub/frames.py）
+- **`extract_frames` 不清理输出目录**:返回的是目录里全部 `frame_*.jpg`，复用同一目录（更短区间/更低 fps）会把旧帧当新帧返回，时间轴错位。抽帧前清掉既有帧（jpsub/frames.py）
+- **掩膜多进程在 3.14 上因 forkserver 必崩**:CPython 3.14 起 POSIX 默认 start method 改为 `forkserver`，宿主脚本没有 `__main__` 守卫时子进程重新导入主模块 → `RuntimeError`/`ConnectionResetError`（实测 `text_core_masks` 直接失败）。显式改用 `fork` 上下文（jpsub/frames.py）
+- **极小区域 blur 让整条打码失败**:区域 ≤4px 时 `boxblur` 半径下限 `max(2, …)` 必然 ≥ `min(w,h)`，ffmpeg `exit 234`（实测 1x1/2x8/4x4 全失败）。合法半径不足 2 时改用纯色 `drawbox` 覆盖（jpsub/mask.py）
+- **打码覆盖确认查错路径**:`/exists` 用 `video.with_name()`，而 `_apply` 用 `WorkDir.product()`，视频不在工作目录内时两者不是同一文件 → 前端覆盖确认永远查不到真实产物，旧成品被静默覆盖。统一走 `WorkDir.product`（jpsub/mask.py）
+- **「还原改动」丢掉 `long` 与视频描述**:`restore_from_orig` 只继承 `comment`，`long` 未传导致键被删；还原后长文开关与续翻策略静默改变。两者一并从当前 segments.json 继承（jpsub/workdir.py）
+- **空备份会伪造出工作目录**:`backup()` 先建 `.jpsub/backup/` 再判有没有文件，全不存在时留下空 `.jpsub/`，而 `WorkDir.of()` 正以 `.jpsub/` 存在判定工作目录 → 外部视频目录被误判成条目。改为先判后建（jpsub/workdir.py）
+- **`--batch-size` 对翻译完全无效**:`_run(bs, …)` 收到批大小却没传给 `translate_texts_parallel`（一直用默认 20）。改为透传 `group_batch`（jpsub/pipeline.py）
+- **重跑 OCR 后视频描述丢失**:`save_work` 只从 `comment.txt` 读 `comment`，不回读 segments.json 已有值，重跑/批量后变 `None`，翻译侧拿不到视频背景。回退到旧 meta（jpsub/pipeline.py）
+- **位置版 OCR 把越界坐标的行塞进末帧**:`idx` 被 `min(n-1, …)` 钳制，`top` 超出拼接图的检测行混入最后一帧正文。改为按 `skip_out` 丢弃（jpsub/ocr.py）
+- **竖屏帧缩放只按宽度算**:1080×1920 放大成 2160×3840，单帧就超 `_MAX_H` 与接口 4096 硬限，拼接退化成一帧一批且大概率报错。宽高上限同时钳制（jpsub/ocr.py）
+- **无 BOM 的 UTF-16 字幕导入 0 条**:`decode_bytes` 只在有 BOM 时走 UTF-16，无 BOM 时按 UTF-8 解码得到满是 `\x00` 的串。按零字节分布识别 UTF-16，并用字符统计择优字节序（jpsub/subtitle.py）
+- **投稿返回缺 `bvid` 仍报成功并永久卡住条目**:只校验了 `code`，`bvid` 为空也落盘 `upload.json`，之后该条目一律被「已投稿」拦截。缺 `bvid` 按失败处理且不落盘（jpsub/upload.py）
+- **上传线路探测失败被静默转成 TypeError**:`probe()` 遇到非 200 直接 `return`（返回 None），调用方对 None 下标报出与真实原因无关的错。改为跳过该线路、全部失败抛 `RuntimeError`（jpsub/bili.py）
+- **网页服务 `Content-Length` 非数字/负数导致连接被掐断**:`int()` 在路由外抛异常，负数让 `read()` 读走全部剩余数据。解析失败按 0 处理并加 512MB 上限（jpsub/webapp.py）
+- **`/frame?t=abc` 无响应**:`float()` 在 `try` 之外，异常逃出路由兜底，浏览器只收到 `RemoteDisconnected`。挪进 try 并回 400（jpsub/edit.py）
+- **保存时坏行静默丢光会把字幕写空**:`_save_rows` 逐行 `continue` 跳过时间无法解析的行，全部坏行则整份 segments.json 被写成 0 条且返回成功。全丢时抛错让前端提示（jpsub/edit.py）
+- **掩膜多进程在 Windows/macOS 上会崩**:`fork` 启动方式只有 POSIX 有（macOS 上也不可靠），无条件使用会让 Windows 用户直接失败。改为 Windows/macOS 走平台默认（spawn），其余平台用 fork（jpsub/frames.py）
+- **小区域打码的换位参数退化**:`swaprect` 方块尺寸下限 8 会超出小于 16px 的 `crop` 区域；把尺寸钳到区域内后，随机范围收窄又会让源/目标坐标双双退化成同一位置——`swaprect` 变成空操作，区域完全没打乱（实测 10×10/12×12/20×20 纯白画面下 100% 未被遮挡）。方块尺寸钳到「区域-2」以内并保证源/目标至少错开一档（jpsub/mask.py）
+- **纯 ASCII 的 UTF-16 字幕仍导入 0 条**:首版用零字节占比 `count(0) > len//4` 判断，纯 ASCII 内容每两字节才有一个 0（占比恰为 1/2 但取样基数错），且后续用字符打分择优时两种字节序同分 → 判成 LE 乱码。改为统计零字节落在偶数位还是奇数位（LE 在奇数位、BE 在偶数位），占比 ≥0.6 才认定，纯 ASCII/CJK 的 LE/BE 全部正确，utf-8/sjis/binary 不再误判（jpsub/subtitle.py）
+- **缓存路径是目录/无权限时被当成空缓存**:`TranslationCache` 把 `OSError` 一并吞掉，之后 `save()` 会静默覆盖掉原文件。只吞 JSON 损坏，`OSError` 原样抛出（jpsub/cache.py）
+- **含 NUL 的译文会被当成有效译文**:`is_bad_tr` 不认 `\x00`，写进 ASS 会让渲染器截断/乱码。含 NUL 即判为无效译文（jpsub/handoff.py）
+- **重跑时空的 `comment.txt` 会抹掉视频描述**:改为「txt 有效内容优先，否则沿用 segments.json 里已有的描述」（jpsub/pipeline.py）
+- `tests/verify_pipeline.py` 增加 A12（27 项）：坏缓存不崩、折行不死循环且正常参数不变、抽帧参数校验、列表名拒绝路径穿越、无 BOM UTF-16 可解析（含纯 ASCII 与两种字节序）、打码换位参数合法且极小区域改用 drawbox（tests/）
+：坏缓存不崩、折行不死循环且正常参数不变、抽帧参数校验、列表名拒绝路径穿越、无 BOM UTF-16 可解析（tests/）
+- **改 `--crop`/`--fps` 重跑时 OCR 缓存会把旧文字套到新画面上（整片字幕错位）**:OCR 缓存以帧文件名为键，而帧名是抽帧序号（`frame_000001.jpg`），元数据只校验引擎/语言/放大/模型。改了裁剪区（如默认底部带到 `--crop 1` 全屏）或帧率后同序号帧的画面完全不同，旧识别文本仍被复用，再按它分段翻译即整片错位。缓存元数据升到 v3，纳入抽帧几何（crop/fps/start/end），几何变化整批作废重识别；无几何的旧缓存一并作废。批量模式把 crop/start 写进 `_batch/meta.json` 供阶段B 校验（jpsub/pipeline.py、jpsub/batch.py）
+- **位置版 OCR 把分隔带编号当正文塞进下一帧**:多帧拼接图的分隔带内画了帧编号，位置版切帧时只有 `words.isdigit()` 才丢弃编号。实际识别常带尾点/括号/空格（`1.`、`(1)`、`1 2`），这些会被当作正文归到下一帧，该帧文本多出噪声行 → 分段与翻译错位。改为与无位置版共用的编号判据（`_marker_only`：数字 + 尾随标点/括号）（jpsub/ocr.py）
+- **`is_bad_tr` 把句中双方括号的译文判废**:占位判据原来是 `re.search(r"\[\[.+\]\]")`，匹配任意位置的 `[[..]]`，模型漏改注释或用户手写注（`他说了[[什么]]`、`「[[重要]]」`）都会被当成 `[[原句]]` 占位 —— 长文模式逐句全废后退回整条 `[[原文]]`，译文丢失且反复重翻。改为锚定整段（`_PLACEHOLDER_ONLY` 全匹配：整段只由 `[[..]]` 块构成才算占位）（jpsub/handoff.py）
+- `tests/verify_pipeline.py` 增加 A11：缓存随抽帧几何作废（改 crop/fps 作废、同几何复用、无几何旧缓存作废、`--force` 忽略）、编号带尾点/括号不混进正文、占位判据锚定整段、含双方括号译文不被判废且能进缓存、OCR→分段→翻译→展开每条译文对应自己的原文且时间轴连续（tests/）
+- **长文拆句在闭引号处拆出碎标点句**:`split_sents` 原来只要闭引号后不是续接助词就切段，`「あ」。`、`『引用』。`、`「あ」「い」。` 都会拆出单独的 `。` 送翻，译文标点由模型自由生成（多一个句号或换成一个字），`「あ」！次。` 拆出的 `！` 又与前句脱开。改为闭引号紧邻句末符号时不断开（交给标点自身判定），并加收尾标号归并：只由 `。!?、，…` 构成的碎句原位并入前一句。拼接保真不变（`''.join(split_sents(t)) == t`）（jpsub/handoff.py）
+- **长文模式下无句末标点的整条会丢译文**:OCR 常丢句号，`そんなこと言われても困るんだよなあ` 这类整条拆不出句，缓存未命中时 `long_translate` 拼出的空串覆盖了段上的 `tr`，随后 `expand_long_segments` 走「保持整条」分支，把日文原文当译文渲染。现在整条一句都没译成时记为 `[[原文]]`（续翻整条重试），不再写空串；部分句失败仍是只丢那一句（jpsub/pipeline.py）
+- **译文调整器的自动保存把 `[[未译]]` 写进翻译缓存**:segments.json 带 `long` 时页面自动展开，未命中缓存的句子填 `[[未译]]`，60 秒自动保存把每个展开行的 `src → text` 一股脑 `cache.put`。改为跳过 `[[未译]]` 与 `[[原句]]` 占位，只把真正的译文写进缓存（jpsub/edit.py）
+- `tests/verify_pipeline.py` 增加 A10：碎标点不独立成句、句中残段归并、拼接保真、无句末标点整条保留译文、整条失败记占位、占位不进缓存（tests/）
+- **编辑器里新增字幕只填译文、原文留空时，原文被写成译文**:`_save_rows` 原来用 `src or t` 兜底，把空原文替换成译文落盘，之后翻译/校对都把这段当有日文原文处理。改为原文留空就写空（译文只进 `tr`），渲染不受影响（`handoff.resolve` 取 `tr`；「全片无译文才回退原文」的兜底仍在）。回归测试钉住「只填译文的新增行原文必须为空、且译文不被写进原文」（jpsub/edit.py、tests/verify_workdir.py、docs/edit.md）
+
+### Fixed
+
+- **重问/补问轮没有做术语预替换**:`ai.py` 的「返回行数与要求不符」重问与「缺行补问」两处都用原始 `srcs[j]` 拼消息,首轮替换好的 `⟦译名⟧` 到这两轮又变回日文原文,模型于是自行翻译术语、破坏全篇一致。两处改用 `_glossary_sub(...)`;实测补问消息由 `1 ホモが股間を叩いた` 变为 `1 ⟦木毛⟧が⟦股间⟧を叩いた`（jpsub/ai.py）
+- **含术语的句子被逐句单发**:`_run_group` 把 `glossary` 词条当「毒句」判据,命中就单发,实测 172 句含术语 → 172 个请求(重翻全片 200 请求),且单句批次走 `count==1` 兜底,模型任何无编号单行都会被当译文收下。改为整组按 `group_batch` 成批,被内容审查拒掉或格式不符时仍由 `_flush` 二分降级到单句,只在真需要时付代价（jpsub/ai.py、tests/verify_pipeline.py、docs/perf.md）
+- **内容审查整批被拒时整组句子静默消失**:`_flush` 里 `censored += 1` 缺 `nonlocal censored`(`censored` 在 `_run_group` 定义),一旦走到这条分支就 `UnboundLocalError`,被 `ThreadPoolExecutor` 吞掉——该组剩余句既没有译文也不写 `[[未译]]`,`fail_log` 里也没有,续翻根本不知道要重试。`CENSOR_RESET=True`(payload 级审查的端点)时必现。补 `nonlocal`;同时给线程池加 `_run_group_safe` 兜底(单组异常时把未写回的句子记未译并打警告);`_send` 改成记录进入时的消息长度,出错整段回滚(旧实现异常时只 pop 一条,重问轮会留下连续两条 user 污染后续批次)。实测 `CENSOR_RESET=True` + 全部请求被拒:改前 `{}`(两句凭空消失),改后 `{'あ':'[[未译]]','い':'[[未译]]'}`。兜底路径同时补 `on_batch`/进度通知——非长文流程靠 `on_batch=acc.update` 落盘,只写返回值的话未译句只留在 `translate-fails.txt`、segments 里看不到;实测整片 41 句全失败时 41/41 都写成 `[[未译]]`（长文模式按既有设计落 `[[原句]]` 占位）（jpsub/ai.py、tests/verify_pipeline.py）
+- **空批次除零**:`ai.translate_texts_parallel([])` 走 `n_groups = 0` 后 `size` 计算除零崩溃(pipeline 有 `if not texts: return` 保护,cli/batch 直接调用时空列表会炸)。入口加空列表早退返回 `{}`（jpsub/ai.py）
+
+### Changed
+
+- **校对会把定稿译名改回去**:`proofread` 不加载名词对照表,校对提示词只有「修正不自然表达」,已定译名容易被回译成日文或换同义词,与 translate 的「同一术语全篇一致」冲突。`ai.proofread` 新增 `glossary` 参数,校对 system 增加「术语硬约束」段(禁止回译/改写/换同义,漏译时补上),只把本批原文里真出现的词条(最多 20 条)列进提示词;`jpsub proofread` 按与 translate 相同的来源加载对照表并传入（jpsub/ai.py、jpsub/cli.py、docs/cli.md、tests/verify_pipeline.py）
+- **翻译端点改为 3 组配置,全部存在 `.env`**:`~/.jpsub/api-presets.json` 与 `jpsub preset list/add/use/del`、`--preset` 参数、`resolve_config` 的预设分支、`aiassist` 里的 `load_presets`/`set_preset`/`get_preset`/`delete_preset` 全部移除。改成 `.env` 里平铺 `API_BASE`/`API_KEY`/`MODEL`、`_2`、`_3` 三套键,加 `AI_PROFILE` 记当前组;启动时按 `AI_PROFILE` 把选中组展开成生效的三键。优先级收敛为「命令行 `--api-base`/`--api-key`/`--model` > 环境变量 `JPSUB_API_*`/`OPENAI_*` > `.env` 的当前组」。原因是预设文件会静默盖住 `.env`,而主页弹窗只显示预设、看不到 `.env`，放着两个占位预设(`http://a`/`http://b`)时整批翻译全部打到解析不了的域名（jpsub/settings.py、jpsub/ai.py、jpsub/aiassist.py、jpsub/cli.py、jpsub/pipeline.py）
+- **主页「AI 接口/预设」改为「AI 接口」,3 组并排填 + 切换**:`GET /api-config` 返回三组现值、当前组、实际生效端点/模型/来源;`POST /api-config` 用 `settings.save_env_profiles` 一次写回 10 个键（保留缩进、引号风格与行尾注释，其余行逐字不动），当前组立即生效、不用重启;`POST /api-test` 按某一行填的值发一次最小对话请求，表格每行都能单独「测试」并显示可读失败原因。当前组端点或模型为空、组号越界、配置为空都会被拒绝，避免误切到空槽位后静默用错端点。旧的 `GET/POST /presets` 两个端点删除（jpsub/home.py、jpsub/settings.py、docs/home.md、docs/cli.md、docs/settings.md）
+- 验收同步:`tests/verify_port_tools.py` A15 改为三组 `.env` 配置（切换组即换生效配置、显式参数/环境变量覆盖、非法组号归 1、写回后立即生效）;`tests/verify_webapp.py` A5 覆盖 `/api-config` 三组读写、切组立即生效、行尾注释保留、四种拒绝场景与 `/api-test` 失败/空组提示,`GET /` 快照按新页面更新;`/usage` 与 `/api-config` 因依赖本机真实状态从逐字节快照中移除，改为结构断言（tests/）
+- **译文语序照搬日语**:`prompts/bb.txt` 原来只要求「忠实原意、口语化」，没有一条约束目标语语序，模型按最小改动逐词对位，`遅い時間に帰宅` 译成「很晚回家」而非「回家已经很晚了」。规则里补一条「按{tgt}语序重组、不照搬{src}成分顺序」并给正反例，同时限定拆句只在句内（跨输入行拆分会破坏行对齐）。注意翻译缓存按原句键存 `<工作目录>/cache.json`，改提示词不会重译旧句，复验需清缓存或换 `--cache`（prompts/bb.txt）
+- **译文漏掉原文的「」**:21 个工作目录统计，原文含「」的 774 行里 82 行（10.6%）译文没有「」——其中 25 行原文引号配平、译文非空仍丢，21 行原文只有开引号（OCR 跨行残缺）被当噪声删，另有换成 `『』`/`"` 的。规则里「保留「」」只是并列半句，同时又有「标点一律全角」「错位/缺失的符号自动补正」，模型把它当待修正的日式标点。改为硬约束：原样保留同样的「」，不改用 `“”『』`、不删不合并，只有半个引号时也照原样保留、不补齐。丢在翻译阶段而非渲染（`_norm_punct` 与 `ass._wrap_line` 都不删字符）（prompts/bb.txt）
+- **提示词改为契约式,并删掉代码内的第二份副本**:`jpsub/ai.py` 原来在 `PROMPT_FILE` 留空时用硬编码 f-string,与 `prompts/bb.txt` 已严重漂移(缺语序/引号契约、却要求「人名周围加空格」和「不写编号」);而 `docs/cli.md`、`settings.py`、`cli.py help` 都写「留空用内置默认(`prompts/bb.txt`)」,文档与实现不一致。现删除该 f-string,`_prompt_path` 统一解析「`--prompt` > `PROMPT_FILE` > 程序根目录 `prompts/bb.txt`」,相对路径按来源区分顺序(`--prompt` 先 cwd 再程序根,`PROMPT_FILE` 先程序根再 cwd),文件缺失直接抛 `FileNotFoundError`——打错路径时静默换一份提示词比报错危险。`prompts/bb.txt`、`prompts/voiceroid.txt`、`ai.proofread` 的校对提示词、`ai._chat` 的 OCR 提示词、视频背景/类型/术语追加段统一改为契约式(角色/输入契约/输出契约/硬约束),并把输出格式从「不写编号」改为与 `_parse_reply_lines` 主协议一致的「行号 + 空格 + 译文」:模型原先不回编号,只能由 `ai.py` 的「你的返回行数与要求不符」纠正轮补救,每批多一次请求;无法翻译的行约定写 `[[未译]]`(`handoff.is_bad_tr` 判为未译,不进缓存、不回显原文)。实测 3 句(含 OCR 残引号 `「死ねや!!`)一次请求全解析成功,单开引号按契约原样保留（prompts/bb.txt、prompts/voiceroid.txt、jpsub/ai.py、jpsub/ocr.py）
+- **非源码部署需自带 `prompts/`**:删掉硬编码副本后,提示词只剩程序根目录 `prompts/*.txt` 一个来源,而 `pyproject.toml` 只打包 `jpsub` 包、wheel 里不含 `prompts/`——装机环境下 `translate` 会抛 `FileNotFoundError`。提示词按项目既有约定保持为程序根目录资源(与 `.env`、`glossary.txt`、`sensitive.txt` 同一分发方式,用户可直接编辑;放包内等于让用户去改 site-packages,改不动),报错信息里给出文件路径、程序根 `prompts/`、`--prompt`/`PROMPT_FILE` 指引与「非源码部署需自带该目录」提示;`docs/cli.md` §15、`docs/mask.md` 分发说明、`CHANGELOG` 升级注意都写明「非源码部署需自带 `prompts/`」。`_ROOT` 改用 `settings.program_root()`(源码=仓库根,冻结=exe 目录) （pyproject.toml、jpsub/ai.py、prompts/）
+- **单句兜底会把译文开头的数字当行号剥掉**:`_NUM_PREFIX` 原先匹配任意数字前缀,「2 people showed up」→「people showed up」、「3 年后的故事」→「年后的故事」;同时编号行分隔符里的 `.` 会把「1.5 倍速」当行号 1 + 译文「5 倍速」。改为只剥行首的 `1`(单句批次唯一行号)并排除小数写法,`num_re` 的 `.`/`．` 后接数字时不再当分隔符（jpsub/ai.py、tests/verify_pipeline.py）
+- **`{punct}` 占位在自定义模板里放在行首/行末时留空行**:替换逻辑原先只认「前后都有换行」的独占一行写法,其余情况非中文目标语会留下一行空行。改为:有标点规则直接替换,无规则用 `(?m)^[ \t]*\{punct\}[ \t]*\n?` 删掉整行(行首/行末/行内都能处理)（jpsub/ai.py）
+- **编号行解析漏了全角/连字符分隔**:`_parse_reply_lines` 的分隔符集合只有 `\t . 、 。 : ： ) ） ]` 与空格,模型写「1，译文」「1-译文」时多句批次判为不可信、整批重问,单句批次则把行号一起当译文返回(实测 `1，译文` → 整行收下)。分隔符补 `,，-－–—`,单句兜底再按 `_NUM_PREFIX` 剥掉行首行号;docstring 补明「单句批次只有一行、不存在错位,允许按整行接受」（jpsub/ai.py）
+- 同步文档:`docs/cli.md` §15 说明提示词查找顺序与「缺失即报错」;`docs/settings.md`、`jpsub/settings.py`、`jpsub/cli.py --prompt help`、`.env`、`.env.example`(新增该键)改为「留空用程序根目录 `prompts/bb.txt`」,`docs/readme.md` 目录表、`docs/perf.md` 对照表、`docs/mask.md` 分发说明同步。**升级注意**:提示词仍是程序根目录资源,wheel/打包部署要自带 `prompts/`;翻译缓存按原句键存,换提示词后需清 `<工作目录>/cache.json` 才生效
 
 ### Added
 
@@ -11,6 +177,10 @@
 - 新增 `tests/verify_picker_detect.py`：页面分组、`/detect` 端点、增量并入、失败与互斥、回归（tests/）
 
 ### Fixed
+
+- **主页「翻译(run)」必崩（`argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'`）**：主页与批量脚本发的 `TranslateRequest` 不带 `work`，`pipeline.translate` 却直接 `Path(req.work)` → `run` 每次走到翻译阶段都抛 `TypeError`，任务板上只留这句 Python 内部报错，看不出原因。`TranslateRequest` 增加 `video`，`work` 缺省时由 `_work_of` 按视频推工作目录（命令行/调整器/批量行为不变）；主页任务失败时 `logs/home.log` 的一行记录与任务板提示现在带「异常类型 + 出错文件:行号」（jpsub/pipeline.py、jpsub/home.py、docs/home.md）
+- **`run --force` 重跑时 OCR/筛选失败会把旧结果当新结果写回**：旧代码在 `finally` 之后的 `save_work` 用 `segs`，识别中途异常时它不是本次结果 —— 一次实测失败后 259 句的 `segments.json` 被覆盖成 29 句 0 译文的陈旧 OCR 结果（旧文件只剩 `.jpsub/backup/`）。现在异常直接向上抛、不动 `segments.json`，并打印「本次识别失败,保留已有 …(未改动)」（jpsub/pipeline.py）
+- `tests/verify_pipeline.py` 增加 A8（缺 `work` 时按视频推断）与 A9（OCR 失败后 `segments.json` 逐字节不变、不写备份）回归（tests/）
 
 - **主页整段脚本语法错误导致条目列表空白**：`jpsub/home.py` 里「术语表候选」那段 JS 把 `'\n'`/`'\t'` 写成了 Python 单反斜杠转义，渲染出的页面里是真实换行/制表符，`new Set(have.split('` 处字符串未闭合 → 整段 `<script>` 解析失败，主页上所有按钮与 ② 条目列表静默失效（output 里有 21 个条目也显示为空）。改成双反斜杠转义；新增 `tests/verify_page_js.py`（24 项）把这类问题固化成验收：源级检查 `_PAGE` 的 `<script>` 区域不含 Python 的 `\n`/`\t` 转义、单引号行未闭合、占位符都有替换值，渲染级检查三个页面真起服务取 `GET /` 后内联 JS 能被 `node --check` 解析且无未替换占位符（jpsub/home.py、tests/verify_page_js.py）
 
@@ -37,6 +207,19 @@
 - 未装 `auto` 时 `jpsub mask --auto` 给出可执行的安装提示，其余打码功能不受影响（jpsub/mask.py）
 - `frames.strip_static` 与 `trigger.py` 的像素统计改用标准库实现（`bytes.translate` 大整数累加、`ImageChops`/`histogram`），移除主流程对 `numpy` 的硬依赖，结果与旧实现逐像素一致（jpsub/frames.py、jpsub/trigger.py）
 - `tests/verify_deman.py`（自动去人验收）需在装了 `jpsub[auto]` 的环境运行（tests/verify_deman.py）
+- **主页「复制info」丢标签行且不能改**:`/info` 后端把 `标签:` 开头的行过滤掉了，复制出来的 info 缺标签，得再去「复制tag」逐个点。现在「复制info」打开弹窗显示 `info.txt` 全文（含标签行），可直接编辑后「保存」原子写回（`POST /info-save`，改「标签:」行后「复制tag」同步），再点「复制」进剪贴板（jpsub/home.py）
+- **info.txt 只有简介/标签过术语表，标题和作者是原文**:下载写盘时 `title`/`uploader` 直接取自 yt-dlp 原始信息，含敏感词的标题（如「淫夢」）原样落进 `info.txt`，再被投稿/翻译读到。抽出 `download.render_info()`，标题/原作者/原简介/标签全部先过 `glossary_sub`（长词优先）；主页「复制info」弹窗保存同样替换，并把替换后的文本回传覆盖编辑框、提示「已按术语表替换了敏感词」，不静默改内容（jpsub/download.py、jpsub/home.py）
+- **主页术语表与下载侧替换读的不是同一个文件**:主页「术语表」写 `~/.jpsub/glossary.txt`，而下载写 `info.txt` 时只读程序根 `glossary.txt` —— 在弹窗里加的词条对 info 替换完全无效，看起来像「替换功能没了」。现统一到程序根 `glossary.txt`（翻译侧 `pipeline.load_glossary`、主页读写、下载替换三处同源）（jpsub/home.py、jpsub/pipeline.py）
+- **运行数据散落用户主目录 `~/.jpsub`**:术语表、用量统计、百度 OCR 额度状态、投稿 cookies 都写 `~/.jpsub/`，与「所有东西都在程序文件夹」的约定不符，用户也找不到。改为程序根下 `data/`（`settings.data_dir()`）：`usage.json`、`baidu_ocr_state.json`、`cookies.json`，并在 `.gitignore` 里排除整个 `data/`（jpsub/settings.py、jpsub/aiassist.py、jpsub/ocr.py、jpsub/upload.py）
+- **B 站登录态改为 `.env` 的单个量 `BILI_COOKIE`**:原先登录态是 `data/cookies.json` 文件、`jpsub upload --login` 与主页各写各的，用户还得自己找文件。现在唯一真源是 `.env` 的 `BILI_COOKIE`（只放 bilibili 域，`SESSDATA=...; bili_jct=...; ...`）：`jpsub upload --login` 校验后写这一行，主页「登录B站」弹窗预填并编辑同一行，投稿时 `upload.sync_cookie_file()` 把它派生成 `BILIUP_COOKIE`(`data/cookies.json`) 供 `bili.py` 使用（jpsub/settings.py、jpsub/upload.py、jpsub/home.py）
+- `.env` 写回逻辑抽成 `settings.save_env_values()`，AI 三组配置与 `BILI_COOKIE` 共用一份（原先只有 `save_env_profiles` 一套，且补键时 `hints` 键名写成 `API_PROFILE` 导致 `AI_PROFILE` 行尾注释从不生效）（jpsub/settings.py）
+- **B 站登录依赖已归档的 biliup-rs，且主页没有登录入口**:投稿要 cookie，但唯一生成 cookie 的路径是外部二进制 `biliup login`（biliup-rs 仓库已归档），主页只有「投稿」按钮、没有登录入口。新增内置 `jpsub/bili_login.py`：复用浏览器里已登录 B 站的 cookie（`SESSDATA`/`bili_jct` 等），解析 → 调 `nav` 接口校验 → 原子写 `data/cookies.json`（biliup 兼容格式，`bili.py` 直接可用），全程不扫码、不依赖任何外部二进制；`jpsub upload --login [--cookie '...'|-]` 与主页「登录B站」弹窗（粘贴 + 保存并校验）都走它（jpsub/bili_login.py、jpsub/upload.py、jpsub/cli.py、jpsub/home.py）
+- `jpsub upload --login` 不再要求位置参数 `work`（登录与具体条目无关）（jpsub/cli.py）
+- `--cookie` 额外支持 yt-dlp/浏览器扩展导出的 Netscape `cookies.txt`（7 列 Tab 分隔，含 `#HttpOnly_` 行），可直接 `--cookie - < cookies.txt`（jpsub/bili_login.py）
+- **译文调整器预览的是打码后的视频**:`WorkDir.video()` 的回退分支按扩展名 glob 后 `sorted()` 取第一个，而 `X.masked.mp4` 排序在 `X.mp4` 之前（`a` < `p`），只要目录里有打码产物，`video()` 就返回产物 —— 编辑页预览、`mask` 再打码、烧录、主页「有视频」判断全都作用在已处理画面上（实测 6 个条目中招）。新增 `workdir.is_product()`（`.masked`/`.burned`/`.cut`），`video()` 两个分支都跳过产物，原视频没了才返回 `None`（jpsub/workdir.py）
+- `tests/verify_workdir.py` 选片规则新增「只剩产物 → None」「原视频+cut 产物 → 原视频」，并把「带 id 目录命中产物」的旧期望改成原视频（tests/verify_workdir.py）
+- `tests/verify_webapp.py` 新增 A5 多项：`/info` 全文含标签行、`/info-save` 写回、按术语表替换敏感词、改标签行后 `/tags` 同步、越界名与无工作目录回 `ok:false`；另加 `check_config_paths` 五项：用量/OCR 状态/cookies 落 `data/`、`data/` 已 gitignore、翻译侧与下载侧术语表同源、主页术语表全局指向程序根（tests/verify_webapp.py）；并新增「下载 info 的标题/原作者/标签过术语表」「剔除网盘行」断言（tests/verify_webapp.py）
+- 术语表解析抽成 `utils.read_glossary()`，`pipeline.load_glossary` 与 `download._load_glossary` 共用一份实现（原先两份逐行复制，路径还各指一处）（jpsub/utils.py）
 
 ### Added
 
@@ -141,7 +324,7 @@
 ### Added
 
 - **多语言支持**：settings 新增 `SOURCE_LANG`（源语言，用百度 OCR 简写，OCR 与翻译提示词共用一份配置）/ `TARGET_LANG`（目的语言，写自然语言名），命令行 `--src-lang` / `--to-lang` 优先级更高；`OCR_LANGUAGE` 留空自动跟随 SOURCE_LANG；仅目的语含「中」时才做中文全角标点规范化，其他目标语（如英文）不受影响。
-- **翻译提示词可替换**：`PROMPT_FILE` / `--prompt` 指定提示词文件（支持 `{src}/{tgt}/{punct}` 占位符），内置默认 `prompts/bb.txt`；从任意目录启动都能找到（相对路径解析失败回退程序根目录）。
+- **翻译提示词可替换**：`PROMPT_FILE` / `--prompt` 指定提示词文件（支持 `{src}/{tgt}/{punct}` 占位符），默认提示词 `prompts/bb.txt`；从任意目录启动都能找到（相对路径解析失败回退程序根目录）。提示词位置其后未变（见 Unreleased 的分发说明）。
 - **术语预替换**：名词对照表不再随提示词发送，改为发送前把原文里的词条直接替换成译文（长词优先，⟦⟧标记提醒 AI 保留不回译），大幅降低含敏感词素材的 API 拒译率（实测 50% vs 裸发 12.5% 成功率）；`GLOSSARY_FILE` 可配置默认对照表；下载时简介/标签也按项目根 `glossary.txt` 替换（供 TAG 联动匹配）。
 - **翻译并发动态计算**：按待译总字数线性插值（3792 字→16、5230 字→24，钳 8~32），每请求 20 句，无需再手动调。
 - **标签自动化**：`TAG_CROP`（info 标签命中键时自动采用对应裁剪）、`TAG_LONG`（命中任一关键词自动启用长文拆句翻译）。

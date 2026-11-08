@@ -5,11 +5,11 @@
    "path": "/",
    "status": 200,
    "ctype": "text/html; charset=utf-8",
+   "body": null,
    "sha_len": [
-    35710,
-    "4d4d541a31062c31d90d025eeeacc5ec58a6a5829e62a9c371f4eab05ff62de6"
-   ],
-   "body": null
+    18117,
+    "e246381f15cb9f9f66638fdcba41792ec839448e96d8630e3889ef6c748515ef"
+   ]
   },
   {
    "method": "GET",
@@ -24,27 +24,6 @@
    "status": 200,
    "ctype": "application/json",
    "body": "{\"items\": []}"
-  },
-  {
-   "method": "GET",
-   "path": "/jobs",
-   "status": 200,
-   "ctype": "application/json",
-   "body": "{\"n\": 0, \"jobs\": []}"
-  },
-  {
-   "method": "GET",
-   "path": "/presets",
-   "status": 200,
-   "ctype": "application/json",
-   "body": "{\"ok\": true, \"current\": \"官方B\", \"presets\": [{\"name\": \"中转A\", \"api_base\": \"http://a\", \"model\": \"ma\", \"has_key\": true}, {\"name\": \"官方B\", \"api_base\": \"http://b\", \"model\": \"mb\", \"has_key\": true}]}"
-  },
-  {
-   "method": "GET",
-   "path": "/usage",
-   "status": 200,
-   "ctype": "application/json",
-   "body": "{\"ok\": true, \"text\": \"调用 0 次  输入 0(命中 0 / 未命中 0)  输出 0  ≈¥0.0000\"}"
   },
   {
    "method": "GET",
@@ -89,14 +68,7 @@
    "body": "{\"ok\": false, \"err\": \"找不到 segments.json\"}"
   },
   {
-   "method": "GET",
-   "path": "/glossary?scope=global&name=",
-   "status": 200,
-   "ctype": "application/json",
-   "body": "{\"ok\": true, \"path\": \"/home/mikan/.jpsub/glossary.txt\", \"text\": \"\", \"count\": 0}"
-  },
-  {
-   "method": "GET",
+   "method": "POST",
    "path": "/upload-video?name=a.txt",
    "status": 200,
    "ctype": "application/json",
@@ -104,17 +76,10 @@
   },
   {
    "method": "POST",
-   "path": "/page-close",
-   "status": 200,
-   "ctype": "application/json",
-   "body": "{\"ok\": true}"
-  },
-  {
-   "method": "POST",
    "path": "/kill",
    "status": 200,
    "ctype": "application/json",
-   "body": "{\"ok\": false, \"err\": \"请先在 ④ 选中一个任务\"}"
+   "body": "{\"ok\": false, \"err\": \"请先在 ④ 选中任务\"}"
   },
   {
    "method": "POST",

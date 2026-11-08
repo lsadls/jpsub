@@ -314,13 +314,17 @@ def check_golden() -> None:
             "带id_两个mp4": pick(["y_sm333.mp4", "y.mp4"], "y_sm333"),
             "带id_首选落空按扩展名序": pick(["x.mp4", "a.mp4"], "z_sm444"),
             "带id_去id名+产物": pick(["标题.mp4", "标题.masked.mp4"], "标题_sm111"),
+            "只剩产物": pick(["仅产物.masked.mp4", "仅产物.burned.mp4"]),
+            "原视频+cut产物": pick(["c.mp4", "c.cut.mp4"]),
         }
         want_pick_id = {
             "带id_原始+masked产物": "x_sm111.mp4",
             "带id_原始+burned产物": "x_sm222.mp4",
             "带id_两个mp4": "y_sm333.mp4",
             "带id_首选落空按扩展名序": "a.mp4",
-            "带id_去id名+产物": "标题.masked.mp4",  # 首选 标题_sm111.mp4 落空 → glob 排序命中产物(与旧实现一致)
+            "带id_去id名+产物": "标题.mp4",  # 产物(.masked/.burned/.cut)一律跳过,不再当原视频
+            "只剩产物": None,
+            "原视频+cut产物": "c.mp4",
         }
         got_pick.update({f"id:{k}": v for k, v in got_pick_id.items()})
         want_pick.update({f"id:{k}": v for k, v in want_pick_id.items()})
@@ -407,6 +411,7 @@ def check_smoke() -> None:
     import threading
 
     from jpsub import edit as edit_mod
+    from jpsub import handoff
     from jpsub import home as home_mod
     from jpsub import mask as mask_mod
     from jpsub.workdir import WorkDir
@@ -453,6 +458,20 @@ def check_smoke() -> None:
                 "A4 edit POST /save 落盘",
                 "冒烟译文" in (work / ".jpsub" / "segments.json").read_text(encoding="utf-8"),
             )
+            # 新增字幕只填译文、原文留空:原文必须仍为空,不能被译文顶替
+            base = [{"start": r["start"], "end": r["end"], "src": r["src"],
+                     "text": "冒烟译文"} for r in rows]
+            st, body = _post(addr, "/save", {"rows": [
+                *base,
+                {"start": 90.0, "end": 91.0, "src": "", "text": "仅译文"},
+            ]})
+            saved = handoff.read_segments(work / ".jpsub" / "segments.json")
+            added = [x for x in saved if x.text == ""]
+            check("A4 只填译文的新增行原文保持为空",
+                  st == 200 and body.get("ok") is True and added
+                  and all(x.tr == "仅译文" for x in added)
+                  and not any(x.text == "仅译文" for x in saved),
+                  str([(x.text, x.tr) for x in saved])[-200:])
             # 续翻:用桩替掉真实翻译(不联网、不花额度),只钉「请求里的 work 是 Path」
             seen: list = []
             real_translate = edit_mod.pipeline.translate

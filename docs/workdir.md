@@ -21,6 +21,7 @@
 | `info` / `cover` | `<root>/info.txt`、`<root>/cover.jpg` | 元信息与封面 |
 | `ass` | `<root>/<条目名去视频 id>.ass` | 字幕 |
 | `product(video, suffix)` | `<root>/<视频名><suffix>` | 打码/烧录产物 |
+| `video()` | `<root>/<原视频>` | 目录里的原视频；`.masked`/`.burned`/`.cut` 产物一律跳过（预览/打码/烧录都拿原视频） |
 
 ## 判定
 

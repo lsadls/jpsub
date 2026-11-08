@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -15,7 +16,7 @@ from pathlib import Path
 os.environ.setdefault("HOME", tempfile.mkdtemp(prefix="jpsub-verify-"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from jpsub import ai, aiassist, cli, handoff, subtitle
+from jpsub import ai, aiassist, cli, handoff, settings, subtitle
 from jpsub.cache import TranslationCache
 from jpsub.segment import Segment
 
@@ -141,6 +142,32 @@ def test_export_srt_after_merge() -> None:
 def test_glossary_unified() -> None:
     sub = ai._glossary_sub("拓也が来た", {"拓也": "拓也"})
     check("A8", "⟦拓也⟧" in sub, repr(sub))
+    # 长词优先:短词不得吃掉长词的一部分,否则得到 ⟦木毛⟧ビ 这种半截术语
+    sub = ai._glossary_sub("淫夢ホモビとホモ", {"ホモ": "木毛", "ホモビ": "homobi"})
+    check("A8", sub == "淫夢⟦homobi⟧と⟦木毛⟧", repr(sub))
+
+
+def test_glossary_prompt_constraint() -> None:
+    """术语标记规则必须是 system 里的硬约束:只写「原样保留」时,模型在多轮
+    历史里会把预替换术语回译/改写(实测该素材 75 条含术语句丢了 43 条)。"""
+    captured: dict = {}
+
+    def fake_chat(msgs, cfg, **kw):
+        captured.setdefault("system", msgs[0]["content"])
+        captured.setdefault("user", msgs[-1]["content"])
+        return "1 你好"
+
+    orig = ai._chat
+    ai._chat = fake_chat
+    try:
+        ai.translate_texts_parallel(
+            [("a", "ウッス!")], {}, glossary={"ウッス": "呜斯"}, quiet=True, concurrency=1
+        )
+    finally:
+        ai._chat = orig
+    sysmsg = captured.get("system", "")
+    check("A28", captured.get("user") == "1 ⟦呜斯⟧!", repr(captured.get("user")))
+    check("A28", "⟦⟧" in sysmsg and "禁止回译" in sysmsg, sysmsg.splitlines()[-1][:60])
 
 
 # ---------------------------------------------------------------- A9/B2 双协议
@@ -352,14 +379,62 @@ def test_html_error_readable() -> None:
           str(raised))
 
 
-# ---------------------------------------------------------------- A15 预设切换
-def test_preset_switch() -> None:
-    aiassist.save_presets({"presets": {}, "current": None})
-    aiassist.set_preset("中转A", {"api_base": "http://a", "api_key": "ka", "model": "ma"})
-    aiassist.set_preset("官方B", {"api_base": "http://b", "api_key": "kb", "model": "mb"},
-                        select=True)
-    cfg = aiassist.get_preset()
-    check("A15", cfg.get("model") == "mb", f"当前={cfg}")
+# ---------------------------------------------------------------- A15 三组配置全在 .env
+def test_env_profile_config() -> None:
+    """3 组端点/密钥/模型平铺在 .env,AI_PROFILE 选当前组;无预设 JSON。"""
+    check("A15", not hasattr(aiassist, "get_preset"), "预设 API 应已删除")
+    check("A15", not hasattr(aiassist, "preset_path"), "预设文件路径应已删除")
+    keys = [*settings.profile_keys(1), *settings.profile_keys(2),
+            *settings.profile_keys(3), "AI_PROFILE"]
+    saved = {k: getattr(settings, k) for k in keys}
+    saved_root = settings.program_root
+    tmp = Path(tempfile.mkdtemp(prefix="port-profiles-"))
+    try:
+        for slot, tag in ((1, "a"), (2, "b"), (3, "c")):
+            base, key, model = settings.profile_keys(slot)
+            setattr(settings, base, f"http://{tag}/v1")
+            setattr(settings, key, f"key-{tag}")
+            setattr(settings, model, f"model-{tag}")
+        settings.AI_PROFILE = 2
+        settings.apply_profile()
+        check("A15", (settings.API_BASE, settings.MODEL) == ("http://b/v1", "model-b"),
+              f"{settings.API_BASE} {settings.MODEL}")
+        cfg = ai.resolve_config()
+        check("A15", (cfg["api_base"], cfg["api_key"], cfg["model"])
+              == ("http://b/v1", "key-b", "model-b"), str(cfg))
+        settings.AI_PROFILE = 3
+        settings.apply_profile()
+        check("A15", ai.resolve_config()["model"] == "model-c", "切换组即换生效配置")
+        os.environ.pop("JPSUB_API_BASE", None)
+        cfg2 = ai.resolve_config(api_base="http://cli/v1")
+        check("A15", cfg2["api_base"] == "http://cli/v1" and cfg2["model"] == "model-c",
+              "显式参数只覆盖单个字段")
+        os.environ["JPSUB_MODEL"] = "os-model"
+        check("A15", ai.resolve_config()["model"] == "os-model", "环境变量优先于 .env")
+        os.environ.pop("JPSUB_MODEL", None)
+        settings.AI_PROFILE = 9
+        check("A15", settings.current_profile() == 1, "非法 AI_PROFILE 归 1")
+
+        # 写回:三组只在 .env 里,别的行不动
+        env = tmp / ".env"
+        env.write_text('X_KEEP = "keep"\nAPI_BASE = "http://old/v1"\n', encoding="utf-8")
+        settings.program_root = lambda: tmp
+        settings.save_env_profiles(
+            [{"slot": 1, "api_base": "http://n1/v1", "api_key": "n1", "model": "m1"},
+             {"slot": 2, "api_base": "http://n2/v1", "api_key": "n2", "model": "m2"},
+             {"slot": 3, "api_base": "", "api_key": "", "model": ""}], 2)
+        text = env.read_text(encoding="utf-8")
+        check("A15", 'API_BASE = "http://n1/v1"' in text and 'API_BASE_2 = "http://n2/v1"' in text
+              and 'AI_PROFILE = "2"' in text and 'MODEL_3 = ""' in text, text)
+        check("A15", 'X_KEEP = "keep"' in text, "别的配置行不动")
+        check("A15", settings.current_profile() == 2 and settings.MODEL == "m2",
+              "写回后立即生效")
+    finally:
+        settings.program_root = saved_root
+        for k, v in saved.items():
+            setattr(settings, k, v)
+        settings.apply_profile()
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- A16 自动角色名
@@ -380,6 +455,7 @@ def main() -> int:
     test_import_then_render()
     test_export_srt_after_merge()
     test_glossary_unified()
+    test_glossary_prompt_constraint()
     test_dual_protocol_parse()
     test_echo_detection()
     test_echo_blocks_write()
@@ -387,7 +463,7 @@ def main() -> int:
     test_proofread_keeps_timeline()
     test_usage_persisted()
     test_html_error_readable()
-    test_preset_switch()
+    test_env_profile_config()
     test_auto_name_candidates()
     print(f"\n通过 {len(PASS)} 项,失败 {len(FAIL)} 项")
     if FAIL:

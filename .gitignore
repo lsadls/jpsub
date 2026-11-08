@@ -3,19 +3,23 @@
 __pycache__/
 *.egg-info/
 output/
-.trae/
-/.env
+.env
 bin/
 yt-dlp.exe
-/archive/
-.vscode/
+archive/
+# Comet 归档产物要进仓库(历史归档均已跟踪);上面这条只针对根目录/其他 archive/
+!/docs/comet/archive/
 ass/
 todo.md
 logs/
 cookies.json
+/data/
 .python-version
 .codegraph/
 .ruff_cache/
+# 构建产物(uv build / setuptools)
+build/
+dist/
 # >>> Comet managed project state >>>
 !/.comet/
 /.comet/*

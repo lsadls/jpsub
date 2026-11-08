@@ -83,6 +83,10 @@ def _wrap_line(s: str, max_chars: float) -> list[str]:
                 br += 1
             while br > start + 1 and s[br - 1] in _OPEN_BR:  # 行尾开括号下放
                 br -= 1
+        if br <= start:
+            # 无断点可退且首个字符就超宽 / 是禁则行首字符时,cut/悬挂/下放三方
+            # 可能互相抵消回到起点。强行吃掉一个字符保证循环一定推进,否则死循环。
+            br = start + 1
         parts.append(s[start:br])
         start = br
     return parts
@@ -173,6 +177,45 @@ def _apply_style(style: pysubs2.SSAStyle, conf: dict) -> None:
     style.shadow = settings.SHADOW
 
 
+def normalize_timeline(
+    items: list[tuple[float, float]], min_dur: float | None = None
+) -> tuple[list[int], list[tuple[float, float]]]:
+    """把可能互相重叠的字幕时间轴归一化成互不重叠。
+
+    返回 (保留的条目下标, 对应新时间轴, 被丢弃的条数)。
+
+    为什么要做:ASS 允许同一时刻有多条字幕(渲染器会自动堆叠),但 B 站 CC /
+    必剪 bcc 是单轨 —— 导入时重叠条目只保留一条,其余静默丢失。另外 ASS 烧录
+    进视频时多条同层字幕也会互相遮盖。所以在导出边界统一消重叠。
+
+    策略「后句优先」:按 start 排序后顺序扫描,把前一句的 end 截到后一句的
+    start。后句代表新的台词开始,前句此时已播完主要内容;反过来推迟后句会让
+    它与画面对不上。截断后不足 min_dur(默认 settings.MIN_DISPLAY_DUR)的
+    前句直接丢弃 —— 留一条一闪而过的碎字幕比丢掉更糟。
+    """
+    if not items:
+        return [], [], 0
+    floor = settings.MIN_DISPLAY_DUR if min_dur is None else min_dur
+    order = sorted(range(len(items)), key=lambda i: (items[i][0], items[i][1]))
+    keep: list[int] = []
+    out: list[tuple[float, float]] = []
+    dropped = 0
+    for pos, i in enumerate(order):
+        start, end = items[i]
+        if pos + 1 < len(order):
+            nxt = items[order[pos + 1]][0]
+            if end > nxt:
+                end = nxt
+        if end < start:  # 后句完全压住了前句(同起点/更早),前句没空间
+            end = start
+        if end - start < floor:
+            dropped += 1
+            continue
+        keep.append(i)
+        out.append((start, end))
+    return keep, out, dropped
+
+
 def write_ass(
     segments: list[Segment],
     translations: list[str],
@@ -181,7 +224,7 @@ def write_ass(
     font: str = "Noto Sans CJK SC",
     font_size: int = 54,
     style_conf: dict | None = None,
-) -> None:
+) -> int:
     """把字幕段与译文写成 ASS;缺译文的段不显示(不用日文原文填补)。
     translations 与 segments 按下标一一对应(空串=跳过),不用文本做键,
     避免重复原文段共用/覆盖译文。style_conf 为空时用默认样式(白字、
@@ -196,19 +239,26 @@ def write_ass(
     _apply_style(style, normalize_style(style_conf) if style_conf else default_style())
     subs.styles["Default"] = style
 
+    rows = []
     for seg, text in zip(segments, translations):
         if not text:
             continue
         text = _DOT_RUN.sub(lambda m: "......" if m.group(0)[0] == "." else "……", text)
         text = _wrap(text.replace("\r", ""), settings.MAX_CHARS)  # 超宽折行 → \N
+        rows.append((seg.start, seg.end, text))
+    # 导出前消重叠:ASS 能叠着显示,但烧进视频时同层会互相遮盖,且导出给 B 站
+    # 的 CC 是单轨。规则与 write_bcc 一致(后句优先),两个产物时间轴才对得上。
+    keep, spans, dropped = normalize_timeline([(r[0], r[1]) for r in rows])
+    for idx, (start, end) in zip(keep, spans):
         subs.append(
             pysubs2.SSAEvent(
-                start=int(seg.start * 1000),
-                end=int(seg.end * 1000),
-                text=text,
+                start=int(start * 1000),
+                end=int(end * 1000),
+                text=rows[idx][2],
             )
         )
     subs.save(str(out_path), encoding="utf-8")
+    return dropped
 
 
 def write_bcc(
@@ -217,7 +267,7 @@ def write_bcc(
     out_path: Path,
     *,
     style_conf: dict | None = None,
-) -> None:
+) -> int:
     """把字幕段与译文写成必剪 .bcc(JSON)。不做 ASS 式自动折行,译文里
     最多保留一个换行(第一个 \\N 或换行符),其余丢弃。bcc 无描边/位置
     字段,只同步文字颜色到 font_color。"""
@@ -239,6 +289,13 @@ def write_bcc(
             "location": 2,
             "content": content,
         })
+    # B 站 CC 是单轨:重叠条目导入时只留一条,其余静默丢失。导出前按「后句优先」
+    # 截断前句,截完不足 MIN_DISPLAY_DUR 的直接丢掉,避免一闪而过的碎字幕。
+    keep, spans, dropped = normalize_timeline([(b["from"], b["to"]) for b in body])
+    body = [
+        {**body[idx], "from": round(s0, 3), "to": round(s1, 3)}
+        for idx, (s0, s1) in zip(keep, spans)
+    ]
     # 字段对齐 B 站 CC 导出格式
     out_path.write_text(json.dumps({
         "font_size": 0.4,
@@ -248,3 +305,4 @@ def write_bcc(
         "stroke": "none",
         "body": body,
     }, ensure_ascii=False), encoding="utf-8")
+    return dropped

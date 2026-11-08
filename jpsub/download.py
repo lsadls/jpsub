@@ -11,7 +11,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import settings, workdir
+from . import settings, utils, workdir
 
 WATCH_RE = re.compile(r"(?:https?://(?:www\.)?nicovideo\.jp/watch/)?(sm\d+)", re.I)
 
@@ -136,31 +136,94 @@ def _run_ytdlp(
 
 
 def _load_glossary() -> dict[str, str]:
-    """加载项目根目录 glossary.txt(简介/tag 文本替换用);不存在则返回空。"""
-    p = Path(__file__).resolve().parent.parent / "glossary.txt"
-    if not p.is_file():
-        return {}
-    gloss: dict[str, str] = {}
-    for ln in p.read_text(encoding="utf-8").splitlines():
-        ln = ln.strip()
-        if not ln or ln.startswith("#"):
-            continue
-        k, sep, v = ln.partition("\t")
-        if not sep:
-            k, _, v = ln.partition(" ")
-        k, v = k.strip(), v.strip()
-        if k and v:
-            gloss[k] = v
-    return gloss
+    """加载程序根目录 glossary.txt(info 文本替换用);不存在则返回空。"""
+    return utils.read_glossary([settings.program_root() / "glossary.txt"])
 
 
-def glossary_sub(text: str) -> str:
-    """按名词对照表替换文本(长词优先),无表时原样返回。"""
-    gloss = _load_glossary()
+def glossary_sub(text: str, gloss: dict[str, str] | None = None) -> str:
+    """按名词对照表替换文本(长词优先),无表时原样返回。
+
+    `gloss` 传入时复用调用方已加载的词表,逐行替换不必每行重读文件。"""
+    if gloss is None:
+        gloss = _load_glossary()
     for k in sorted(gloss, key=len, reverse=True):
         if k in text:
             text = text.replace(k, gloss[k])
     return text
+
+
+INFO_DESC_KEY = "原简介:"
+INFO_TAGS_KEY = "标签:"
+
+
+def glossary_sub_info(text: str) -> str:
+    """只把 info.txt 的「原简介」段与「标签」行过术语表,其余行原样返回。
+
+    口径与 `render_info` 一致:URL、标题、原作者、投稿时间是源站原文,替换后
+    就对不上原投稿(复制 info 出去对照时看不出改了什么),审核风险只来自
+    简介与标签这两处。原简介段从「原简介:」起、到「标签:」行前(与
+    `upload.read_info` 同一区间),保留换行与关键字行本身。"""
+    gloss = _load_glossary()
+    out: list[str] = []
+    in_desc = False
+    for ln in text.splitlines(keepends=True):
+        body = ln.rstrip("\r\n")
+        eol = ln[len(body) :]
+        if body.startswith(INFO_TAGS_KEY):
+            in_desc = False
+            out.append(INFO_TAGS_KEY + glossary_sub(body[len(INFO_TAGS_KEY) :], gloss) + eol)
+        elif body.startswith(INFO_DESC_KEY):
+            in_desc = True
+            out.append(INFO_DESC_KEY + glossary_sub(body[len(INFO_DESC_KEY) :], gloss) + eol)
+        elif in_desc:
+            out.append(glossary_sub(body, gloss) + eol)
+        else:
+            out.append(ln)
+    return "".join(out)
+
+
+class _SafeDict(dict):  # 未知占位符原样保留,避免自定义模板 KeyError
+    def __missing__(self, k):
+        return "{" + k + "}"
+
+
+def render_info(info: dict, *, vid: str, url: str) -> str:
+    """渲染工作目录 info.txt 全文。
+
+    只有原简介与标签过术语表替换(如 淫夢→银梦):标题/原作者是源站原文,替换后
+    就对不上原投稿;简介剔除网盘行,URL 去跟踪参数(niconico 取干净 watch 链接,
+    YouTube 只保留 v=)。"""
+    date = info.get("upload_date") or ""
+    date = f"{date[:4]}-{date[4:6]}-{date[6:8]}" if len(date) == 8 else ""
+    desc = glossary_sub(
+        "\n".join(
+            line
+            for line in (info.get("description") or "").splitlines()
+            if not _NETDISK_RE.search(line)
+        ).strip()
+    )
+    tags = glossary_sub(", ".join(info.get("tags") or []))
+    if vid.lower().startswith(("sm", "nm")):
+        clean_url = f"https://www.nicovideo.jp/watch/{vid}"
+    else:
+        from urllib.parse import parse_qs, urlencode, urlparse
+
+        _u = urlparse(info.get("webpage_url") or url)
+        _q = {k: v[-1] for k, v in parse_qs(_u.query).items() if k in ("v",)}
+        clean_url = _u._replace(query=urlencode(_q)).geturl()
+    return (
+        settings.INFO_TEMPLATE.format_map(
+            _SafeDict(
+                url=clean_url,
+                title=info.get("title") or "",
+                uploader=info.get("uploader") or info.get("channel") or "",
+                date=date,
+                description=desc,
+                tags=tags,
+            )
+        )
+        + "\n"
+    )
 
 
 def _extract_info(url: str) -> dict:
@@ -321,47 +384,10 @@ def download(
         ) or next((p for p in work_dir.glob(f"{name}.*") if p.is_file()), None)
         if out_file is None:
             raise SystemExit(f"错误:下载后未找到 {work_dir}/{name}.*")
-    # 写视频元信息,供翻译参考;剔除网盘/外部下载链接避免 B 站审核问题
-    _date = info.get("upload_date") or ""
-    _date = f"{_date[:4]}-{_date[4:6]}-{_date[6:8]}" if len(_date) == 8 else ""
-    desc = glossary_sub(
-        "\n".join(
-            line for line in (info.get("description") or "").splitlines()
-            if not _NETDISK_RE.search(line)
-        ).strip()
-    )
-    tags = ", ".join(info.get("tags") or [])
-    tags = glossary_sub(tags)
+    # 写视频元信息,供翻译参考(标题/作者/简介/标签都过术语表替换)
     info_path = out_file.parent / "info.txt"
-
-    class _SafeDict(dict):  # 未知占位符原样保留,避免自定义模板 KeyError
-        def __missing__(self, k):
-            return "{" + k + "}"
-
-    # info 里的 URL 去掉跟踪参数:niconico 取干净 watch 链接,YouTube 只保留 v=
-    if vid.lower().startswith(("sm", "nm")):
-        clean_url = f"https://www.nicovideo.jp/watch/{vid}"
-    else:
-        from urllib.parse import parse_qs, urlencode, urlparse
-
-        _u = urlparse(info.get("webpage_url") or url)
-        _q = {k: v[-1] for k, v in parse_qs(_u.query).items() if k in ("v",)}
-        clean_url = _u._replace(query=urlencode(_q)).geturl()
     if not info_path.exists():
-        info_path.write_text(
-            settings.INFO_TEMPLATE.format_map(
-                _SafeDict(
-                    url=clean_url,
-                    title=info.get("title") or "",
-                    uploader=info.get("uploader") or info.get("channel") or "",
-                    date=_date,
-                    description=desc,
-                    tags=tags,
-                )
-            )
-            + "\n",
-            encoding="utf-8",
-        )
+        info_path.write_text(render_info(info, vid=vid, url=url), encoding="utf-8")
     if comment:
         comment_path = workdir.WorkDir.at(work_dir).comment
         comment_path.parent.mkdir(parents=True, exist_ok=True)

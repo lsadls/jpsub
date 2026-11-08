@@ -13,13 +13,28 @@ from __future__ import annotations
 import json
 import os
 import re
+from functools import partial
 import subprocess
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 
-from . import cli, handoff, pipeline, progress, utils, webapp, workdir
+from . import (
+    ai,
+    cli,
+    download,
+    handoff,
+    pipeline,
+    progress,
+    settings,
+    utils,
+    webapp,
+    webassets,
+    workdir,
+)
+from .jobspec import JobSpec, debug_flag, field, flag, op_label
 
 VID_EXTS = utils.VID_EXTS
 
@@ -71,675 +86,29 @@ _OP = {
     "convert": "转换字幕",
 }
 
-_PAGE = """<!doctype html><html lang=zh><meta charset=utf-8>
-<title>jpsub 主页</title><style>
-body{font:14px sans-serif;margin:16px;background:#1e1e1e;color:#ddd}
-button,input{background:#333;color:#ddd;border:1px solid #555;border-radius:4px;padding:4px 10px;font:inherit}
-button{cursor:pointer}button:hover{background:#444}
-input[type=text]{box-sizing:border-box}
-table{border-collapse:collapse;width:100%;margin-top:8px}
-#listbox{max-height:50vh;overflow-y:auto}
-th,td{border:1px solid #444;padding:4px 8px;text-align:left}
-th{background:#252525}
-tr.sel{background:#3a3a26}
-.badge{display:inline-block;padding:0 6px;border-radius:8px;font-size:12px;margin-left:4px}
-.ok{background:#363;color:#cfc}.warn{background:#a62;color:#fed}
-.job{padding:2px 0}.job.run{color:#fc6}.job.done{color:#8c8}.job.fail{color:#f88}
-h3{margin:0 0 6px;border-bottom:1px solid #444;padding-bottom:4px}
-#grid{display:grid;grid-template-columns:1fr 1fr;gap:14px 20px;margin-top:10px;align-items:start}
-.pane{border:1px solid #444;border-radius:6px;padding:10px}
-#jobs{margin-top:6px;max-height:40vh;overflow-y:auto;font-size:13px}
-.row{display:flex;gap:6px;align-items:center;margin-top:8px;flex-wrap:wrap}
-.row input[type=text]{flex:1;min-width:100px;width:auto}
-.lbl{white-space:nowrap}
-button{white-space:nowrap}
-.btns{margin-top:6px;display:flex;flex-wrap:wrap;gap:4px}
-.grp{margin-top:12px;color:#aaa}
-.sec{margin-top:10px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px}
-.st{color:#9ab;font-size:12px;font-weight:600;white-space:nowrap}
-.sec>.btns{flex-basis:100%}
-.sec.danger{border:1px solid #733;border-radius:6px;padding:6px 8px;background:rgba(120,40,40,.12)}
-.sec.danger .st{color:#f88}
-.outbox{margin-top:6px;border:1px solid #444;border-radius:4px;background:#181818;padding:6px;max-height:45vh;overflow-y:auto}
-.outbox pre{margin:0;font:12px monospace;color:#9c9;white-space:pre-wrap}
-.job{padding:2px 4px;cursor:pointer}
-.job.sel{background:#3a3a26}
-.tagb{padding:4px 10px}
-input[type=checkbox]{accent-color:#6c6;width:15px;height:15px;margin:0;cursor:pointer}
-label.chk{display:flex;align-items:center;gap:4px;cursor:pointer}
-</style>
-<div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
-<h2 style=margin:0>jpsub 主页</h2>
-<button onclick=quitApp()>退出程序</button>
-</div>
-<div id=grid>
-<div class=pane>
-<h3>① 操作</h3>
-<div class=sec><b class=st>输入</b>
-<span class=lbl>sm号或URL</span>
-<input id=url type=text placeholder="如 sm43168834" style="flex:1;min-width:120px">
-<span class=lbl>本地视频</span>
-<input id=vfile type=file accept=".mp4,.mkv,.webm,video/mp4,video/x-matroska,video/webm" style=display:none>
-<button onclick=$('vfile').click()>选视频…</button>
-<span id=locline style="color:#888;flex:1;min-width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">未选择</span>
-<div class=btns>
-<button onclick=cmd('download',[])>下载并翻译</button>
-<button onclick=cmd('download',['--download-only'])>仅下载</button>
-<button onclick=cmd('download',['--notrans'])>下载不翻译</button>
-<button onclick=cmd('download',['--burn'])>下载+烧录</button>
-<button onclick=cmd('run',[])>翻译(run)</button>
-<button onclick=cmd('run',['--burn'])>翻译+烧录</button>
-<button onclick=cmd('run',['--notrans'])>OCR</button>
-<button onclick=cmd('run',['--force'])>重新OCR翻译</button>
-<button onclick=cmd('extract',['--force','--notrans'])>重新OCR</button>
-</div></div>
-<div class=sec><b class=st>编辑与翻译</b>
-<div class=btns>
-<button onclick=cmd('edit',[])>编辑</button>
-<button onclick=cmd('mask',[])>打码</button>
-<button onclick=openCrop()>选择原视频字幕区域</button>
-<button onclick=cmd('translate',[])>续翻</button>
-<button onclick=cmd('translate',['--force'])>重翻</button>
-<button onclick=cmd('proofread',[])>AI 校对</button>
-<button onclick=showUsage()>翻译用量</button>
-<button onclick=openApi()>AI 接口/预设</button>
-<button onclick=openGlossary()>术语表</button>
-</div></div>
-<div class=sec><b class=st>字幕文件</b>
-<span class=lbl>字幕文件</span>
-<input id=subfile type=text style="flex:1;min-width:140px" placeholder="本地字幕路径,如 D:\\sub.srt">
-<select id=subop>
-<option value=import>导入工作目录</option>
-<option value=submerge>合并碎片</option>
-<option value=layout>排版(空格换行→\\N)</option>
-<option value=convert>格式转换</option>
-</select>
-<button onclick=runSub()>执行</button>
-<span id=submsg style="color:#888"></span>
-</div>
-<div class=sec><b class=st>产出与分享</b>
-<div class=btns>
-<button onclick=cmd('render',[])>生成字幕</button>
-<button onclick=cmd('burn',[])>烧录</button>
-<button onclick=openUpload()>投稿</button>
-<button onclick=copyInfo()>复制info</button>
-<button onclick=copyTag()>复制tag</button>
-</div></div>
-<div class="sec danger"><b class=st>删除(不可恢复)</b>
-<div class=btns>
-<button onclick=delWork()>删除工作目录</button>
-<button onclick=delVid()>删除视频</button>
-</div></div>
-<div class=row>
-<label class=chk title="勾选后所有按钮触发的任务自动追加 --debug,把全流程日志写入 logs/debug.log">
-<input type=checkbox id=dbg>Debug 日志(记录全流程到 logs/debug.log)</label>
-</div>
-<div class=row>
-<span class=lbl>自定义命令</span>
-<input id=ccmd type=text style="flex:1" placeholder="完整命令,如 download sm123 -v 720p -a best --download-only">
-<button onclick=runCmd()>运行</button>
-</div>
-</div>
-<div class=pane>
-<h3>② output/ 视频与工作目录（点击行选中） <span id=selname style="font-weight:normal;color:#fc6;font-size:12px"></span> <button onclick=openDir()>打开文件夹</button></h3>
-<div id=listbox><table id=list><tr><th style=width:50%>名称</th><th>状态</th></tr></table></div>
-</div>
-<div class=pane>
-<h3>③ 批量脚本（等价 jpsub -s,每行一条调用,# 注释）</h3>
-<textarea id=stext rows=10 placeholder="sm43168834
-https://www.nicovideo.jp/watch/sm12345678 --comment 剧场
-# 一行一个任务,# 是注释" style="width:100%;box-sizing:border-box;background:#333;color:#ddd;border:1px solid #555;border-radius:4px;font:inherit;padding:4px 8px;resize:vertical"></textarea>
-<div style=margin-top:6px>
-<button onclick=runScript()>运行脚本</button>
-自定义参数(可选) <input id=extra type=text style=width:220px placeholder="--fps 2.0 --comment 剧场">
-</div>
-<div class=outbox><pre id=sout>(输出显示在这里)</pre></div>
-</div>
-<div class=pane>
-<h3>④ 任务（点击选中,可终止） <button onclick=killJob()>终止选中</button></h3>
-<div id=jobs></div>
-</div>
-</div>
-<div style="color:#888;font-size:13px;line-height:2">
-<b style=color:#aaa>① 输入</b><br>
-<b>下载并翻译</b> — 完整流水线:下载→抽帧→OCR→翻译→生成ASS<br>
-<b>仅下载</b> — --download-only,只下载视频到 output/,不抽帧不 OCR<br>
-<b>下载不翻译</b> — --notrans,停在译文待编辑<br>
-<b>下载+烧录</b> — --burn,字幕直接烧进视频(新工作目录按默认字幕样式,可在「编辑」里改样式后重烧)<br>
-<b>翻译(run)</b> — 本地视频完整流水线<br>
-<b>翻译+烧录</b> — run --burn,已有ASS直接烧<br>
-<b>OCR</b> — --notrans,抽帧+OCR产出 segments.json,不翻译<br>
-<b>重新OCR翻译</b> — run --force,无视已有结果重跑全流程<br>
-<b>重新OCR</b> — extract --force,只重跑抽帧OCR<br>
-<b style=color:#aaa>① 编辑与翻译(对选中项)</b><br>
-<b>编辑</b> — 浏览器译文调整器(可一键还原OCR原始结果,并设置烧录字幕的颜色/描边/位置)<br>
-<b>打码</b> — 打码选取器(生成masks.json)<br>
-<b>选择字幕区</b> — 页内框选字幕区域,生成 --crop 参数存到工作目录,抽帧时自动优先使用<br>
-<b>续翻</b> — translate,只翻没翻过的句子<br>
-<b>重翻</b> — translate --force,忽略译文和缓存全部重翻<br>
-<b style=color:#aaa>① 产出与分享(对选中项)</b><br>
-<b>生成字幕</b> — render,用现有译文生成ASS<br>
-<b>烧录</b> — 把ASS烧进视频;有masks.json时自动先打码再烧字幕<br>
-<b>投稿</b> — 弹窗确认标题(AI 译)/简介/标签后投稿到 B 站,需先 biliup-rs 登录(见 settings.BILIUP_COOKIE)<br>
-<b>复制info</b> — 把选中条目工作目录的 info.txt 复制到剪贴板<br>
-<b>复制tag</b> — 弹窗列出 info.txt 标签行里的所有 tag,点击单个 tag 复制<br>
-<b style=color:#aaa>① 删除(不可恢复,对选中项)</b><br>
-<b>删除工作目录</b> — 删除选中条目的 <名称>.jpsub(字幕/译文全删,视频保留)<br>
-<b>删除视频</b> — 删除选中条目的视频文件(工作目录保留)<br>
-<b>AI 接口/预设</b> — 弹窗管理多组 API 供应商配置(名称/端点/密钥/模型),「★当前」那组用于翻译与校对;也可用 <code>jpsub preset</code> 命令管理<br>
-<b>术语表</b> — 弹窗查看/编辑名词对照表(全局 <code>~/.jpsub/glossary.txt</code> 或选中条目的工作目录 <code>glossary.txt</code>),可一键识别候选角色名追加待填<br>
-<b style=color:#aaa>其他</b><br>
-<b>② 打开文件夹</b> — 用系统文件管理器打开 output 目录<br>
-<b>③ 运行脚本</b> — 每行一条任务(等价 jpsub -s)批量执行,输出显示在下方<br>
-<b>① 自定义命令</b> — 输入完整 jpsub 命令(子命令+参数,如 download sm123 -v 720p),点运行即在后台执行,输出显示在任务里<br>
-<b>④ 终止选中</b> — 结束选中的任务;自定义参数框的内容会追加到所有命令后<br>
-<b>Debug 日志</b> — 勾选后所有按钮发起的任务自动加 --debug,抽帧/筛选/OCR/合并全流程写到 logs/debug.log(排查时间轴异常用;批量脚本不受影响)<br>
-<b>退出程序</b> — 右上角按钮,终止程序(含正在运行的任务)<br>
-force 操作与覆盖旧文件前都会自动备份到工作目录 backup/时间戳/ 文件夹
-</div>
-<div id=apibox style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:103;overflow:auto" onclick="if(event.target===this)this.style.display='none'">
-<div style="margin:60px auto;width:min(600px,94vw);background:#252525;border:1px solid #555;border-radius:8px;padding:14px">
-<h3 style="margin:0 0 10px">AI 接口预设 <button onclick=$('apibox').style.display='none'>关闭</button></h3>
-<div class=hint style="color:#888;margin-bottom:8px">保存多组供应商配置(名称 + 端点 + 密钥 + 模型),翻译/校对时使用「当前选中」的一组;优先级:命令行/环境变量 &gt; 预设 &gt; .env</div>
-<div class=row style="align-items:center;gap:6px;flex-wrap:wrap">
-<span class=lbl>选择</span>
-<select id=apiSel onchange=apiUse() style="background:#333;color:#ddd;border:1px solid #555;border-radius:4px;padding:4px;min-width:160px"></select>
-<span id=apiCur style="color:#fc6;font-size:12px"></span>
-</div>
-<label style="display:block;margin-top:8px">名称</label>
-<input id=apiName type=text style="width:100%;box-sizing:border-box" placeholder="如 中转A / 官方B">
-<label style="display:block;margin-top:6px">API 端点 (api_base)</label>
-<input id=apiBase type=text style="width:100%;box-sizing:border-box" placeholder="https://.../v1">
-<label style="display:block;margin-top:6px">API Key</label>
-<input id=apiKey type=text style="width:100%;box-sizing:border-box" placeholder="sk-...  (留空则保留原值)">
-<label style="display:block;margin-top:6px">模型</label>
-<input id=apiModel type=text style="width:100%;box-sizing:border-box" placeholder="如 deepseek-chat">
-<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-<button onclick=apiSave()>保存并设为当前</button>
-<button onclick=apiDel()>删除</button>
-<span id=apimsg style=color:#fc6></span>
-</div>
-</div>
-</div>
-<div id=glbox style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:104;overflow:auto" onclick="if(event.target===this)this.style.display='none'">
-<div style="margin:50px auto;width:min(720px,94vw);background:#252525;border:1px solid #555;border-radius:8px;padding:14px">
-<h3 style="margin:0 0 10px">术语表 <button onclick=$('glbox').style.display='none'>关闭</button></h3>
-<div class=row style="align-items:center;gap:6px;flex-wrap:wrap">
-<span class=lbl>范围</span>
-<select id=glscope onchange=glossLoad() style="background:#333;color:#ddd;border:1px solid #555;border-radius:4px;padding:4px">
-<option value=global>全局 ~/.jpsub/glossary.txt</option>
-<option value=work>当前工作目录(② 选中)glossary.txt</option>
-</select>
-<button onclick=glossCand()>识别角色名</button>
-<span id=glmsg style=color:#fc6></span>
-</div>
-<div style="color:#888;margin:6px 0">每行「原文 Tab 译文」(空格分隔也可以),# 开头为注释;改动后需重翻对应句子才生效</div>
-<textarea id=gltext rows=16 spellcheck=false style="width:100%;box-sizing:border-box;background:#181818;color:#ddd;border:1px solid #555;border-radius:4px;font:13px monospace;padding:6px;resize:vertical"></textarea>
-<div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-<button onclick=glossSave()>保存</button>
-<button onclick=glossLoad()>重新载入</button>
-<span id=glpath style="color:#888;font-size:12px"></span>
-</div>
-</div>
-</div>
-<div id=cropbox style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:100;overflow:auto">
-<div style="margin:24px auto;width:max-content;max-width:94vw;background:#252525;border:1px solid #555;border-radius:8px;padding:12px">
-<h3 style="margin:0 0 8px">字幕区选择 - <span id=cropname></span> <button onclick=closeCrop()>关闭</button></h3>
-<div id=cropwrap style="position:relative;display:inline-block">
-<canvas id=cropcv style="display:block;background:#000;width:min(58vw,68vh)"></canvas>
-<div id=cropov style="position:absolute;left:0;top:0;width:100%;height:100%;cursor:crosshair"></div>
-</div>
-<div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-时间 <input id=cropt type=text value=0:00.0 style=width:70px>
-<input type=range id=cropslider min=0 max=100 step=0.1 value=0 style=width:220px>
-</div>
-<div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-crop参数 <input id=cropval type=text readonly style="width:260px;background:#181818;color:#8cf">
-<button id=cropsave onclick=saveCrop()>保存</button>
-<button onclick=clearCrop()>清除</button>
-<span id=cropmsg style=color:#fc6></span>
-</div>
-<div class=hint style="color:#888;margin-top:4px">在画面上左键拖框选出字幕区域,左键拖动选框内部移动位置,右键拖动选框边缘/角调整大小,保存后抽帧(--crop 未显式指定时)优先使用;清除则恢复默认。拖动时间滑杆换画面预览。</div>
-</div>
-</div>
-<div id=tagbox style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:101;overflow:auto" onclick="if(event.target===this)this.style.display='none'">
-<div style="margin:60px auto;width:max-content;max-width:80vw;background:#252525;border:1px solid #555;border-radius:8px;padding:14px">
-<h3 style="margin:0 0 10px">标签 - <span id=tagname></span> <button onclick=$('tagbox').style.display='none'>关闭</button></h3>
-<div id=taglist style="display:flex;flex-wrap:wrap;gap:6px;max-width:70vw"></div>
-<div class=hint style="color:#888;margin-top:8px">点击任意标签复制到剪贴板;点弹层外部或「关闭」收起</div>
-</div>
-</div>
-<div id=upbox style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:102;overflow:auto" onclick="if(event.target===this)this.style.display='none'">
-<div style="margin:60px auto;width:min(680px,92vw);background:#252525;border:1px solid #555;border-radius:8px;padding:14px">
-<h3 style="margin:0 0 10px">投稿 - <span id=upname></span></h3>
-<label>标题前缀(保存后长期有效)</label>
-<div style="display:flex;gap:6px">
-<input id=upprefix type=text style="flex:1">
-<button onclick=savePrefix()>保存前缀</button>
-</div>
-<label style="display:block;margin-top:8px">标题(上限80字,留空用原标题)</label>
-<input id=uptitle type=text style="width:100%;box-sizing:border-box">
-<label style="display:block;margin-top:8px">简介</label>
-<textarea id=updesc rows=6 style="width:100%;box-sizing:border-box;background:#333;color:#ddd;border:1px solid #555;border-radius:4px;font:inherit;padding:4px;resize:vertical"></textarea>
-<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">
-<label>标签 <input id=uptags type=text style=width:300px placeholder="逗号分隔"></label>
-<label>分区 <select id=uptid style="background:#333;color:#ddd;border:1px solid #555;border-radius:4px;padding:4px">
-<option value=22>鬼畜调教</option>
-<option value=26>音MAD</option>
-<option value=126>人力VOCALOID</option>
-<option value=216>鬼畜剧场</option>
-<option value=127>教程演示</option>
-<option value=24>MAD·AMV(动画)</option>
-<option value=27>综合(动画)</option>
-<option value=21>日常(生活)</option>
-</select></label>
-<label>定时(秒) <input id=updelay type=number style=width:80px title="从现在起延迟多少秒发布,0=立即"></label>
-</div>
-<div style="margin-top:10px">
-<button onclick=doUpload()>确认投稿</button>
-<button onclick=$('upbox').style.display='none'>取消</button>
-<span id=upmsg style=color:#fc6></span>
-</div>
-</div>
-</div>
-<script>
-const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
-const $=id=>document.getElementById(id);
-async function post(path,body){
-  const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  return r.json();
-}
-let selName=null;
-function setSel(n){selName=n;
-  const el=$('selname');if(el)el.textContent=n||'未选择';
-  document.querySelectorAll('#list tr').forEach(tr=>
-    tr.classList.toggle('sel',tr.dataset.name===n));}
-async function delWork(){
-  if(!selName)return alert('请先在 ② 点击选中一个条目');
-  if(!confirm('确定删除 '+selName+' 的工作目录?\\n字幕、译文等将全部删除,视频保留'))return;
-  const j=await post('/del',{name:selName});
-  if(!j.ok)alert('失败:'+j.err);else{setSel(null);refresh()}
-}
-async function delVid(){
-  if(!selName)return alert('请先在 ② 点击选中一个条目');
-  if(!confirm('确定删除 '+selName+' 的视频文件?\\n字幕/译文等工作目录内其他文件保留'))return;
-  const j=await post('/delvid',{name:selName});
-  if(!j.ok)alert('失败:'+j.err);else{alert('已删除 '+j.n+' 个视频');refresh()}
-}
-async function openDir(){
-  const j=await post('/open',{});
-  if(!j.ok)alert('失败:'+j.err);
-}
-async function runScript(){
-  const t=$('stext').value;
-  if(!t.trim())return alert('脚本为空');
-  const j=await post('/script',{text:t});
-  if(!j.ok)alert('失败:'+j.err);else refreshJobs();
-}
-async function runCmd(){
-  const t=$('ccmd').value.trim();
-  if(!t)return alert('请输入命令,如 download sm123 -v 720p');
-  const j=await post('/runcmd',{text:t});
-  if(!j.ok)alert('失败:'+j.err);else{$('ccmd').value='';refresh();refreshJobs()}
-}
-let localPath='';
-function pickDone(p){localPath=p;$('locline').textContent=p}
-$('vfile').onchange=async e=>{  // 同打码选图片:原生对话框选文件 -> 上传临时目录
-  const f=e.target.files[0];if(!f)return;
-  const line=$('locline');const old=localPath;
-  line.textContent='上传中…';
-  try{
-    const r=await fetch('/upload-video?name='+encodeURIComponent(f.name),
-      {method:'POST',body:f});
-    const j=await r.json();
-    if(!j.ok)throw new Error(j.err||'上传失败');
-    pickDone(j.path);
-  }catch(err){pickDone(old);alert('失败:'+err.message)}
-  e.target.value='';
-};
-async function runSub(){
-  const f=$('subfile').value.trim();
-  if(!f)return alert('请先填写本地字幕文件路径');
-  const j=await post('/subtool',{op:$('subop').value,file:f,name:selName,extra:$('extra').value.trim()});
-  $('submsg').textContent=j.ok?'已提交':'失败:'+j.err;
-  if(!j.ok)alert('失败:'+j.err);else refreshJobs();
-}
-async function showUsage(){
-  const j=await(await fetch('/usage')).json();
-  alert(j.text||'暂无用量记录');
-}
-let apiCache=[];
-async function openApi(){
-  $('apibox').style.display='block';
-  await apiLoad();
-}
-async function apiLoad(){
-  const j=await(await fetch('/presets')).json();
-  if(!j.ok)return alert('失败:'+j.err);
-  apiCache=j.presets||[];
-  const sel=$('apiSel');
-  sel.innerHTML=apiCache.map(p=>`<option value="${esc(p.name)}">${esc(p.name)}${p.name===j.current?' ★当前':''}</option>`).join('')
-    ||'<option value="">(暂无预设)</option>';
-  $('apiCur').textContent=j.current?('当前:'+j.current):'当前:(未选中)';
-  const cur=apiCache.find(p=>p.name===j.current);
-  if(cur)fillApi(cur);
-}
-function fillApi(p){
-  $('apiName').value=p.name;$('apiBase').value=p.api_base||'';
-  $('apiModel').value=p.model||'';$('apiKey').value='';
-  $('apiKey').placeholder=p.has_key?'sk-...  (留空则保留原值)':'sk-...';
-}
-async function apiUse(){
-  const name=$('apiSel').value;if(!name)return;
-  const p=apiCache.find(x=>x.name===name);if(p)fillApi(p);
-  const j=await post('/presets',{action:'use',name});
-  if(!j.ok)alert('失败:'+j.err);else apiLoad();
-}
-async function apiSave(){
-  const j=await post('/presets',{action:'save',name:$('apiName').value.trim(),
-    api_base:$('apiBase').value.trim(),api_key:$('apiKey').value.trim(),
-    model:$('apiModel').value.trim()});
-  $('apimsg').textContent=j.ok?'已保存':'失败:'+j.err;
-  if(!j.ok)alert('失败:'+j.err);else apiLoad();
-}
-async function apiDel(){
-  const name=$('apiSel').value;if(!name)return;
-  if(!confirm('确定删除预设 '+name+' ?'))return;
-  const j=await post('/presets',{action:'del',name});
-  if(!j.ok)alert('失败:'+j.err);else apiLoad();
-}
-async function openGlossary(){
-  $('glbox').style.display='block';
-  await glossLoad();
-}
-function glossScope(){return {scope:$('glscope').value,name:selName||''}}
-async function glossLoad(){
-  const s=glossScope();
-  const j=await(await fetch('/glossary?scope='+encodeURIComponent(s.scope)+'&name='+encodeURIComponent(s.name))).json();
-  if(!j.ok){$('glmsg').textContent='失败:'+j.err;$('glpath').textContent='';return}
-  $('glpath').textContent=j.path;
-  $('gltext').value=j.text||'';
-  $('glmsg').textContent=j.count+' 条';
-}
-async function glossSave(){
-  const s=glossScope();
-  const j=await post('/glossary',{scope:s.scope,name:s.name,text:$('gltext').value});
-  $('glmsg').textContent=j.ok?('已保存,'+j.count+' 条'):('失败:'+j.err);
-}
-async function glossCand(){
-  if(!selName)return alert('请先在 ② 选中一个工作目录条目');
-  const j=await(await fetch('/glossary-candidates?name='+encodeURIComponent(selName))).json();
-  if(!j.ok)return alert('失败:'+j.err);
-  if(!j.candidates.length)return alert('未识别出候选角色名');
-  const have=$('gltext').value;
-  const keys=new Set(have.split('\\n').map(l=>l.split(/[\\t ]/)[0].trim()));
-  const add=j.candidates.filter(c=>!keys.has(c));
-  if(!add.length)return $('glmsg').textContent='候选角色名已全部在表中';
-  $('gltext').value=(have&&!have.endsWith('\\n')?have+'\\n':have)+add.map(c=>c+'\\t').join('\\n')+'\\n';
-  $('glmsg').textContent='已追加 '+add.length+' 条候选,填写译名后点保存';
-}
-async function cmd(sub,flags){
-  const j=await post('/cmd',{sub,flags,name:selName,
-    url:$('url').value.trim(),path:localPath,
-    extra:$('extra').value.trim(),debug:$('dbg').checked});
-  if(!j.ok)alert('失败:'+j.err);else{refresh();refreshJobs()}
-}
-let jobsLen=-1,selJob=-1;
-async function refreshJobs(){
-  const j=await(await fetch('/jobs')).json();
-  const box=$('jobs');
-  if(!j.jobs.length){box.innerHTML='';jobsLen='';selJob=-1;return}
-  jobsLen=j.n;
-  box.innerHTML=j.jobs.map((x,i)=>`<div class="job ${x.st}${i===selJob?' sel':''}" ${x.st==='fail'&&x.line?`title="${esc(x.line)}"`:''} onclick=pickJob(${i})>`+
-    (x.st==='run'?'⏳ ':x.st==='done'?'✅ ':'❌ ')+
-    (x.label?`<b>${esc(x.label)}</b> `:'')+
-    esc(x.st==='run'?(x.line||'启动中…'):x.st==='done'?'已完成':(x.line?`失败:${x.line}`:'失败'))+`</div>`).join('');
-  const sj=j.jobs.find(x=>x.lines&&x.lines.length);
-  const so=$('sout');
-  so.textContent=sj?sj.lines.join('\\n'):'(输出显示在这里)';
-  so.scrollTop=so.scrollHeight;
-}
-function pickJob(i){selJob=i;refreshJobs()}
-async function killJob(){
-  if(selJob<0)return alert('请先在 ④ 点击选中一个任务');
-  const j=await post('/kill',{idx:selJob});
-  if(!j.ok)alert('失败:'+j.err);else refreshJobs();
-}
-let lastList='';
-async function refresh(){
-  const j=await(await fetch('/list')).json();
-  const s=JSON.stringify(j.items);
-  if(s===lastList)return;  // 无变化不重建表格,避免重建瞬间吞掉点击
-  lastList=s;
-  const tb=$('list');
-  tb.innerHTML='<tr><th style=width:44%>名称</th><th style=width:26%>选择字幕区</th><th>状态</th></tr>';
-  j.items.forEach(it=>{
-    const tr=document.createElement('tr');
-    tr.dataset.name=it.name;
-    if(it.name===selName)tr.classList.add('sel');
-    let badge='';
-    if(!it.work)badge='<span class="badge warn">未抽取</span>';
-    else if(it.ass)badge='<span class="badge ok">已生成字幕</span>';
-    if(it.unt>0)badge+=` <span class="badge warn">${it.unt} 条未译</span>`;
-    tr.innerHTML=`<td>${esc(it.name)}${badge}</td>`+
-      `<td>${it.crop?esc(it.crop):'默认'}</td>`+
-      `<td>${it.video?'有视频':'无视频'}${it.work?' / 有工作目录':''}</td>`;
-    tr.onclick=()=>setSel(it.name);
-    tb.appendChild(tr);
-  });
-}
-async function copyInfo(){
-  if(!selName)return alert('请先在 ② 点击选中一个条目');
-  const j=await(await fetch('/info?name='+encodeURIComponent(selName))).json();
-  if(!j.ok)return alert('失败:'+j.err);
-  try{await navigator.clipboard.writeText(j.text);alert('info 已复制到剪贴板')}
-  catch(e){prompt('浏览器拒绝访问剪贴板,请手动复制:',j.text)}
-}
-async function copyTag(){
-  if(!selName)return alert('请先在 ② 点击选中一个条目');
-  const j=await(await fetch('/tags?name='+encodeURIComponent(selName))).json();
-  if(!j.ok)return alert('失败:'+j.err);
-  if(!j.tags.length)return alert('info 里没有标签行(旧下载或模板去掉了 {tags})');
-  $('tagname').textContent=selName;
-  $('taglist').innerHTML=j.tags.map(t=>
-    `<button class=tagb onclick=cpTag(this) data-t="${esc(t)}">${esc(t)}</button>`).join('');
-  $('tagbox').style.display='block';
-}
-async function cpTag(b){
-  try{await navigator.clipboard.writeText(b.dataset.t);
-    b.textContent='✓ 已复制';setTimeout(()=>b.textContent=b.dataset.t,800)}
-  catch(e){prompt('浏览器拒绝访问剪贴板,请手动复制:',b.dataset.t)}
-}
-async function openUpload(){  // 投稿确认弹窗:预填原标题/简介/标签,标题由用户填写
-  if(!selName)return alert('请先在 ② 点击选中一个条目');
-  $('upname').textContent=selName;$('upmsg').textContent='加载元信息…';
-  $('upbox').style.display='block';
-  const j=await(await fetch('/upload-meta?name='+encodeURIComponent(selName))).json();
-  if(!j.ok){alert('失败:'+j.err);$('upbox').style.display='none';return}
-  $('upprefix').value=j.prefix||'';
-  const t=$('uptitle');t.value=j.title;t.placeholder=j.orig_title||'';
-  $('updesc').value=j.desc;
-  $('uptags').value=j.tags;
-  $('uptid').value=String(j.tid);
-  if(!$('uptid').value)$('uptid').value='22';
-  $('updelay').value=j.delay;
-  $('upmsg').textContent='';
-}
-async function savePrefix(){
-  const j=await post('/upload-prefix',{prefix:$('upprefix').value});
-  if(!j.ok)alert('失败:'+j.err);else $('upmsg').textContent='前缀已保存';
-}
-async function doUpload(){
-  if(!$('uptitle').value.trim()&&$('upprefix').value.trim())
-    return alert('标题为空时不能只用前缀,请填写标题');
-  $('upmsg').textContent='提交中…';
-  const j=await post('/upload',{name:selName,title:$('uptitle').value,
-    desc:$('updesc').value,tags:$('uptags').value,
-    tid:+$('uptid').value||0,delay:+$('updelay').value||0});
-  if(!j.ok)alert('失败:'+j.err);
-  else{$('upbox').style.display='none';refreshJobs()}
-}
-async function quitApp(){
-  if(!confirm('确定退出 jpsub 程序?正在运行的任务将被终止'))return;
-  quitting=true;  // 停掉心跳,让 /quit 的退出流程不受干扰
-  try{await post('/quit',{})}catch(e){}
-  window.close();  // 页面随程序一同关闭(浏览器允许时);失败则显示遮罩提示
-  const d=document.createElement('div');
-  d.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.85);color:#eee;display:flex;align-items:center;justify-content:center;font-size:22px;z-index:99999';
-  d.textContent='程序已退出,请关闭此页面';
-  document.body.appendChild(d);
-}
-// ---- 心跳:程序退出(无论何种方式)后自动关闭页面/显示遮罩 ----
-let quitting=false;  // 主动退出中:停掉心跳,避免打断 /quit 的退出流程
-setInterval(async()=>{
-  if(quitting)return;
-  try{
-    const r=await fetch('/ping?t='+Date.now());
-    if(!r.ok)throw 0;
-  }catch(e){
-    if(document.getElementById('deadov'))return;
-    window.close();  // 浏览器允许时直接关页(脚本打开的窗口可以)
-    const d=document.createElement('div');d.id='deadov';
-    d.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.85);color:#eee;display:flex;align-items:center;justify-content:center;font-size:22px;z-index:99999';
-    d.textContent='程序已退出,请关闭此页面';
-    document.body.appendChild(d);
-  }
-},3000);
-// 关闭/刷新页面不影响程序(仅网页「退出程序」按钮才终止)
-// ---- 字幕区选择器(页内弹层,框选生成 --crop 参数) ----
-let cname=null,cw=0,ch=0,cdur=0,cropT=0,csel=null,cdrag=null,chov=null,cfetch=false,cpending=null,clast=null;
-const fmtT=s=>`${Math.floor(s/60)}:${(s%60).toFixed(1).padStart(4,'0')}`;
-const parseT=s=>{s=String(s).trim();if(/^\\d+(\\.\\d+)?$/.test(s))return+s;
-  const p=s.split(':');if(p.length>3)return NaN;
-  return p.reduce((a,v)=>a*60+(+v||0),0)};
-async function openCrop(){
-  if(!selName)return alert('请先在 ② 点击选中一个条目');
-  const j=await(await fetch('/crop-meta?name='+encodeURIComponent(selName))).json();
-  if(!j.ok)return alert('失败:'+j.err);
-  cname=selName;cw=j.vw;ch=j.vh;cdur=j.dur;csel=null;cdrag=null;chov=null;
-  $('cropname').textContent=selName;
-  $('cropval').value=j.crop||'';
-  $('cropmsg').textContent='';
-  $('cropt').value=fmtT(0);
-  const sl=$('cropslider');sl.max=cdur;sl.value=0;
-  $('cropbox').style.display='block';
-  const cv=$('cropcv');cv.width=cw;cv.height=ch;
-  cropT=0;loadCropFrame();
-}
-function closeCrop(){$('cropbox').style.display='none';refresh()}
-function loadCropFrame(){  // 单飞+尾随:快速拖动滑杆时只补最新一帧
-  if(cfetch){cpending=cropT;return}
-  cfetch=true;
-  const im=new Image();
-  im.onload=()=>{clast=im;drawCrop(im);cfetch=false;
-    if(cpending!==null){cpending=null;loadCropFrame()}};
-  im.onerror=()=>{cfetch=false};
-  im.src='/crop-frame?name='+encodeURIComponent(cname)+'&t='+cropT.toFixed(3)+'&r='+Math.random();
-}
-function calcCrop(r){  // 原视频像素矩形 -> --crop 的 上:下:左:右 边距比例
-  const top=r[1]/ch,bot=1-(r[1]+r[3])/ch,left=r[0]/cw,right=1-(r[0]+r[2])/cw;
-  return [top,bot,left,right].map(v=>Math.max(0,Math.min(1,v)).toFixed(4)).join(':');
-}
-function drawCrop(im){  // 不传图时用缓存帧重绘,避免拖动/松手后画面变黑
-  const cv=$('cropcv'),ctx=cv.getContext('2d');
-  ctx.clearRect(0,0,cw,ch);
-  im=im||clast;
-  if(im)ctx.drawImage(im,0,0,cw,ch);
-  for(const r of [chov,csel]){
-    if(!r)continue;
-    ctx.strokeStyle=r===csel?'#0f0':'#f44';
-    ctx.setLineDash(r===csel?[]:[5,3]);ctx.lineWidth=2;
-    ctx.strokeRect(r[0],r[1],r[2],r[3]);ctx.setLineDash([]);
-  }
-}
-const cropsc=()=>{const r=$('cropcv').getBoundingClientRect();return r.width/cw};
-$('cropov').oncontextmenu=e=>e.preventDefault();
-function normSel(x0,y0,x1,y1){  // 任意两点 -> 规范化选框(≥5px 才有效)
-  const x=Math.max(0,Math.round(Math.min(x0,x1))),y=Math.max(0,Math.round(Math.min(y0,y1)));
-  const w=Math.min(Math.round(Math.abs(x1-x0)),cw-x),h=Math.min(Math.round(Math.abs(y1-y0)),ch-y);
-  return (w<5||h<5)?null:[x,y,w,h];
-}
-function nearSel(px,py){  // 距选框边缘 8px 内返回可拖的边/角 {l,t,r,b}
-  if(!csel)return null;
-  const T=8/cropsc(),[x,y,w,h]=csel;
-  const l=Math.abs(px-x)<=T,r=Math.abs(px-(x+w))<=T,t=Math.abs(py-y)<=T,b=Math.abs(py-(y+h))<=T;
-  const inx=px>=x-T&&px<=x+w+T,iny=py>=y-T&&py<=y+h+T;
-  if(!((l||r)&&iny)&&!((t||b)&&inx))return null;
-  return {l,t,r,b};
-}
-$('cropov').onpointerdown=e=>{
-  const r=$('cropcv').getBoundingClientRect(),s=cropsc();
-  const px=(e.clientX-r.left)/s,py=(e.clientY-r.top)/s;
-  $('cropov').setPointerCapture(e.pointerId);
-  if(e.button===2){  // 右键:靠近已有选框边缘/角则调整大小,否则忽略
-    const g=nearSel(px,py);
-    if(g&&csel)cdrag={mode:'rsz',g,orig:csel.slice(),ox:px,oy:py};
-    return;
-  }
-  if(e.button!==0)return;
-  const g=nearSel(px,py);  // 边缘带优先调整大小,框内则移动,框外重新框选
-  if(g&&csel){cdrag={mode:'rsz',g,orig:csel.slice(),ox:px,oy:py};return}
-  if(csel&&px>csel[0]&&px<csel[0]+csel[2]&&py>csel[1]&&py<csel[1]+csel[3]){
-    cdrag={mode:'mv',orig:csel.slice(),ox:px,oy:py};return}
-  cdrag={mode:'new',x0:px,y0:py};chov=[px,py,px,py];
-};
-$('cropov').onpointermove=e=>{
-  const r=$('cropcv').getBoundingClientRect(),s=cropsc();
-  const px=(e.clientX-r.left)/s,py=(e.clientY-r.top)/s;
-  if(!cdrag){$('cropov').style.cursor=nearSel(px,py)?'nwse-resize':'crosshair';return}
-  if(cdrag.mode==='new'){
-    chov=[cdrag.x0,cdrag.y0,px-cdrag.x0,py-cdrag.y0];  // strokeRect 接受负宽高,实时预览跟随鼠标
-    drawCrop();return;
-  }
-  if(cdrag.mode==='mv'){  // 左键移动:整体平移,钳制在画面内
-    const [x,y,w,h]=cdrag.orig;
-    chov=[Math.max(0,Math.min(x+px-cdrag.ox,cw-w)),Math.max(0,Math.min(y+py-cdrag.oy,ch-h)),w,h];
-    drawCrop();return;
-  }
-  const [x,y,w,h]=cdrag.orig,g=cdrag.g;  // 右键调整:拖到的位置替换对应边
-  const x0=g.l?px:x,x1=g.r?px:x+w,y0=g.t?py:y,y1=g.b?py:y+h;
-  chov=[x0,y0,x1-x0,y1-y0];
-  drawCrop();
-};
-$('cropov').onpointerup=e=>{
-  if(!cdrag)return;
-  const r=$('cropcv').getBoundingClientRect(),s=cropsc();
-  const px=(e.clientX-r.left)/s,py=(e.clientY-r.top)/s;
-  let sel=null;
-  if(cdrag.mode==='new')sel=normSel(cdrag.x0,cdrag.y0,px,py);
-  else if(cdrag.mode==='mv')sel=[Math.round(chov[0]),Math.round(chov[1]),cdrag.orig[2],cdrag.orig[3]];
-  else{const [x,y,w,h]=cdrag.orig,g=cdrag.g;
-    sel=normSel(g.l?px:x,g.t?py:y,g.r?px:x+w,g.b?py:y+h)||csel}  // 拖太小则保持原框
-  cdrag=null;chov=null;
-  if(sel){csel=sel;$('cropval').value=calcCrop(csel);$('cropmsg').textContent=''}
-  drawCrop();
-};
-function setCropT(v){
-  cropT=Math.min(cdur,Math.max(0,v));
-  $('cropt').value=fmtT(cropT);$('cropslider').value=cropT;
-  loadCropFrame();
-}
-$('cropt').onchange=()=>{const v=parseT($('cropt').value);if(!isNaN(v))setCropT(v)};
-$('cropslider').oninput=()=>setCropT(+$('cropslider').value);
-async function saveCrop(){
-  if(!$('cropval').value)return alert('请先在画面上拖框选择字幕区');
-  const j=await post('/crop-save',{name:cname,crop:$('cropval').value});
-  if(!j.ok)alert('失败:'+j.err);
-  else{$('cropmsg').textContent='已保存,抽帧时将优先使用';refresh()}
-}
-async function clearCrop(){
-  const j=await post('/crop-save',{name:cname,crop:null});
-  if(!j.ok)alert('失败:'+j.err);
-  else{$('cropval').value='';$('cropmsg').textContent='已清除,恢复默认字幕区';refresh()}
-}
-refresh();refreshJobs();
-setInterval(refresh,3000);setInterval(refreshJobs,1000);
-</script>"""
-
 
 def _work_of_name(root: Path, name: str) -> Path:
-    """按列表名找工作目录:<root>/<name>。"""
-    return root / name
+    """按列表名找工作目录:<root>/<name>。
+
+    name 来自浏览器 POST 体,必须限定为 root 的直接子目录:`..`/`../x`/绝对路径
+    会让解析结果跑到 root 之外,而 `/del` 会 rmtree 这个结果 —— 等于远程删任意
+    目录。含路径分隔符或解析后父目录不是 root 的一律拒绝(返回 root/name 这个
+    不存在的路径,调用方的 is_dir()/is_file() 检查自然会失败)。
+    """
+    # 哨兵用含控制字符 \x01 的名字:浏览器提交的 JSON 里几乎不可能出现它,
+    # 也绝不会撞上用户真实目录(之前用 ".invalid-name" 这种合法名,一旦该目录
+    # 真实存在,`/del` 就能顺着它 rmtree)。不用 NUL:pathlib 对含 NUL 的路径
+    # 调用 lstat 会直接抛 ValueError,反而把调用方炸掉。
+    bad = root / ".\x01invalid"
+    if not name or name.startswith(("/", "\\")) or ".." in Path(name).parts:
+        return bad
+    p = root / name
+    try:
+        if p.resolve().parent != root.resolve():
+            return bad
+    except OSError:  # 符号链接环等
+        return bad
+    return p
 
 
 def _glossary_count(text: str) -> int:
@@ -748,12 +117,12 @@ def _glossary_count(text: str) -> int:
 
 
 def _glossary_path(root: Path, scope: str, name: str) -> tuple[Path, str]:
-    """术语表文件路径:global 为 ~/.jpsub/glossary.txt,work 为选中工作目录下的 glossary.txt。"""
+    """术语表文件路径:global 为程序根 glossary.txt,work 为选中工作目录下的 glossary.txt。"""
     if scope == "work":
         if not name:
-            return Path(), "请先在 ② 选中一个工作目录条目"
+            return Path(), "请先在 ② 选中条目"
         return _work_of_name(root, name) / "glossary.txt", ""
-    return Path.home() / ".jpsub" / "glossary.txt", ""
+    return settings.program_root() / "glossary.txt", ""
 
 
 def _scan_output(root: Path) -> list[dict]:
@@ -854,7 +223,7 @@ def _named_video(root: Path, name: str) -> Path | None:
 def _on_error(req: webapp.Request, exc: Exception) -> None:
     """路由处理抛异常时的兜底:POST 回 JSON 错误(与改动前一致),GET 交给 stdlib。"""
     if req.http.command == "POST":
-        req.send_json({"ok": False, "err": str(exc)})
+        req.send_json({"ok": False, "err": webapp.clean_text(exc)})
         return
     raise exc
 
@@ -882,42 +251,59 @@ def _routes(home: _Home) -> list[webapp.Route]:
     return [
         webapp.Route("GET", "/", _h_index),
         webapp.Route("GET", "/ping", _h_ping, prefix=True),
+        webapp.Route("GET", "/api/boot", _h_boot),
         webapp.Route("GET", "/list", _h_list),
-        webapp.Route("GET", "/upload-video", _h_upload_video, prefix=True),
+        webapp.Route("POST", "/upload-video", _h_upload_video, prefix=True),
         webapp.Route("GET", "/crop-meta?", _h_crop_meta, prefix=True),
         webapp.Route("GET", "/crop-frame?", _h_crop_frame, prefix=True),
         webapp.Route("GET", "/info?", _h_info, prefix=True),
         webapp.Route("GET", "/tags?", _h_tags, prefix=True),
         webapp.Route("GET", "/upload-meta?", _h_upload_meta, prefix=True),
-        webapp.Route("GET", "/presets", _h_presets),
+        webapp.Route("GET", "/bili-cookie", _h_bili_cookie),
+        webapp.Route("POST", "/login-cookie", _h_login_cookie),
+        webapp.Route("GET", "/api-config", _h_api_config),
         webapp.Route("GET", "/usage", _h_usage),
         webapp.Route("GET", "/glossary-candidates", _h_glossary_candidates, prefix=True),
         webapp.Route("GET", "/glossary", _h_glossary, prefix=True),
-        webapp.Route("GET", "/jobs", _h_jobs),
-        webapp.Route("POST", "/open", _h_open),
+            webapp.Route("POST", "/open", _h_open),
         webapp.Route("POST", "/del", _h_del),
         webapp.Route("POST", "/delvid", _h_delvid),
         webapp.Route("POST", "/kill", _h_kill),
         webapp.Route("POST", "/crop-save", _h_crop_save),
+        webapp.Route("POST", "/info-save", _h_info_save),
         webapp.Route("POST", "/upload-prefix", _h_upload_prefix),
         webapp.Route("POST", "/upload", _h_upload),
-        webapp.Route("POST", "/page-close", _h_page_close, prefix=True),
         webapp.Route("POST", "/quit", _h_quit),
         webapp.Route("POST", "/script", _h_script),
         webapp.Route("POST", "/subtool", _h_subtool),
-        webapp.Route("POST", "/presets", _h_presets_post),
+        webapp.Route("POST", "/api-config", _h_api_config_post),
+        webapp.Route("POST", "/api-test", _h_api_test),
         webapp.Route("POST", "/glossary", _h_glossary_post),
         webapp.Route("POST", "/runcmd", _h_runcmd),
-        webapp.Route("POST", "/cmd", _h_cmd),
+        *(webapp.Route("POST", f"/job/{a}", partial(_h_job, action=a)) for a in _JOBS),
     ]
 
 
 def _h_index(req: webapp.Request) -> None:
-    req.page(_PAGE)
+    req.page(webassets.page("home.html"))  # 每次读盘:改模板刷新即生效
 
 
 def _h_ping(req: webapp.Request) -> None:
     req.send_json({})
+
+
+def _h_boot(req: webapp.Request) -> None:
+    """GET:主页初始数据(工作目录、程序根、日志路径)。
+
+    主页的页面正文是纯静态的(没有需要服务端注入的文本),这里只提供页面显示
+    「在哪里干活」需要的信息,并作为前端拆文件后统一的初始化入口。
+    """
+    req.send_json({
+        "ok": True,
+        "page": "home",
+        "root": str(req.app.root),
+        "cwd": str(Path.cwd()),
+    })
 
 
 def _h_list(req: webapp.Request) -> None:
@@ -928,13 +314,19 @@ def _h_upload_video(req: webapp.Request) -> None:
     # 原生文件对话框选中的视频上传到临时目录(同打码选图片机制)
     import tempfile
 
-    name = Path(req.q("name", "video.mp4").replace("\\", "/")).name
+    name = Path(req.q("name", "").replace("\\", "/")).name
+    if not name:
+        req.send_json({"ok": False, "err": "缺少文件名"})
+        return
     if Path(name).suffix.lower() not in VID_EXTS:
         req.send_json({"ok": False, "err": f"不是视频文件:{name}"})
         return
+    import uuid
+
     d = Path(tempfile.gettempdir()) / "jpsub_home_vid"
     d.mkdir(exist_ok=True)
-    dst = d / name
+    # 带随机前缀:同名文件两次上传会互相覆盖,旧 path 指向的内容悄悄变了
+    dst = d / f"{uuid.uuid4().hex[:8]}_{name}"
     try:
         n = int(req.header("Content-Length", 0))
         with open(dst, "wb") as fp:  # 分块写盘,不占内存
@@ -945,9 +337,13 @@ def _h_upload_video(req: webapp.Request) -> None:
                     break
                 fp.write(chunk)
                 rem -= len(chunk)
+        if rem > 0:  # 连接中途断了:半截文件不是视频,不能报成功
+            dst.unlink(missing_ok=True)
+            req.send_json({"ok": False, "err": f"上传不完整(还差 {rem} 字节),请重试"})
+            return
         req.send_json({"ok": True, "path": str(dst)})
     except Exception as e:  # noqa: BLE001
-        req.send_json({"ok": False, "err": str(e)})
+        req.send_json({"ok": False, "err": webapp.short_err(e)})
 
 
 def _h_crop_meta(req: webapp.Request) -> None:
@@ -999,20 +395,39 @@ def _h_crop_frame(req: webapp.Request) -> None:
     req.http.wfile.write(data)
 
 
+def _h_info_save(req: webapp.Request) -> None:
+    # 复制info 弹窗保存:只把「原简介」段与「标签」行过术语表(标题/原作者等源站原文
+    # 不动),再原子写回工作目录 info.txt;替换后的文本回传前端覆盖 textarea,
+    # 用户看得见改了什么(不静默改内容)
+
+    body, _exe, _extra = _post_ctx(req)
+    name = str(body.get("name", "")).strip()
+    work = _work_of_name(req.app.root, name)
+    if not name or not work.is_dir():
+        req.send_json({"ok": False, "err": "工作目录不存在"})
+        return
+    raw = str(body.get("text", ""))
+    text = download.glossary_sub_info(raw)
+    fp = work / "info.txt"
+    try:
+        tmp = fp.with_name(fp.name + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(fp)
+    except OSError as e:
+        req.send_json({"ok": False, "err": webapp.short_err(e)})
+        return
+    req.send_json({"ok": True, "text": text, "replaced": text != raw})
+
+
 def _h_info(req: webapp.Request) -> None:
-    # 复制info:读工作目录 info.txt 返回给前端复制到剪贴板(不含标签行)
+    # 复制info:读工作目录 info.txt 原样返回给前端弹窗(含标签行)
 
     name = req.q("name")
     fp = _work_of_name(req.app.root, name) / "info.txt"
     if not name or not fp.is_file():
         req.send_json({"ok": False, "err": "工作目录没有 info.txt"})
         return
-    text = "\n".join(
-        ln
-        for ln in fp.read_text(encoding="utf-8").splitlines()
-        if not ln.startswith("标签:")
-    )
-    req.send_json({"ok": True, "text": text})
+    req.send_json({"ok": True, "text": fp.read_text(encoding="utf-8")})
 
 
 def _h_tags(req: webapp.Request) -> None:
@@ -1050,31 +465,64 @@ def _h_upload_meta(req: webapp.Request) -> None:
     try:
         meta = build_meta(work)
     except Exception as e:  # noqa: BLE001
-        req.send_json({"ok": False, "err": str(e)})
+        req.send_json({"ok": False, "err": webapp.short_err(e)})
         return
     req.send_json({"ok": True, "prefix": load_prefix(), **meta})
 
 
-def _h_presets(req: webapp.Request) -> None:
-    # API 配置预设(~/.jpsub/api-presets.json):网页里选择/保存供应商
-    from . import aiassist as _a
+def _env_source() -> tuple[str, dict]:
+    """当前生效配置及其来源:环境变量 > .env(显式传参只影响单次运行,不算常驻来源)。"""
+    eff = ai.resolve_config()
+    if os.environ.get("JPSUB_API_BASE") or os.environ.get("OPENAI_BASE_URL"):
+        return "环境变量 JPSUB_API_*", eff
+    return ".env", eff
 
-    d = _a.load_presets()
-    items = [
-        {
-            "name": n,
-            "api_base": c.get("api_base", ""),
-            "model": c.get("model", ""),
-            "has_key": bool(c.get("api_key")),
-        }
-        for n, c in d["presets"].items()
-    ]
-    req.send_json({"ok": True, "current": d.get("current", ""), "presets": items}
-    )
+
+def _h_bili_cookie(req: webapp.Request) -> None:
+    # 登录弹窗预填:登录态只有一个量,存在程序目录 .env 的 BILI_COOKIE
+    from . import upload
+
+    req.send_json({
+        "ok": True,
+        "cookie": upload.cookie_text(),
+        "path": str(settings.env_path()),
+    })
+
+
+def _h_login_cookie(req: webapp.Request) -> None:
+    # 复用浏览器 cookie 登录:校验后写 .env 的 BILI_COOKIE(并派生 cookies.json)
+    body = req.json() if req.body else {}
+    text = str(body.get("cookie", "")).strip()
+    if not text:
+        req.send_json({"ok": False, "err": "请粘贴 B 站 cookie(SESSDATA=...)"})
+        return
+    from . import bili_login, upload
+
+    try:
+        uname = upload.save_login(text)
+    except bili_login.LoginError as e:
+        req.send_json({"ok": False, "err": webapp.short_err(e)})
+        return
+    req.send_json({"ok": True, "uname": uname, "path": str(settings.env_path())})
+
+
+def _h_api_config(req: webapp.Request) -> None:
+    # 三组 AI 配置:全部存在程序目录 .env,AI_PROFILE 记当前组
+    source, eff = _env_source()
+    path = settings.env_path()
+    req.send_json({
+        "ok": True,
+        "profiles": settings.env_profiles(),
+        "current": settings.current_profile(),
+        "effective_base": eff["api_base"],
+        "effective_model": eff["model"],
+        "source": source,
+        "path": str(path) if path.is_file() else "",
+    })
 
 
 def _h_usage(req: webapp.Request) -> None:
-    # 翻译用量统计(持久化在 ~/.jpsub/usage.json)
+    # 翻译用量统计(持久化在 data/usage.json)
     from . import aiassist
 
     req.send_json({"ok": True, "text": aiassist.usage_summary()},
@@ -1115,20 +563,25 @@ def _h_glossary(req: webapp.Request) -> None:
     )
 
 
-def _h_jobs(req: webapp.Request) -> None:
-    for j in req.app.jobs:
+def jobs_snapshot(app) -> dict:
+    """任务列表快照:顺手把已结束子进程的状态收口。
+
+    以前由 ``GET /jobs`` 轮询时算;现在状态变化经 SSE 推送,快照也在这里生成,
+    测试与前端都只认这一份数据结构。
+    """
+    for j in app.jobs:
         if (
             j["proc"] is not None
             and j["st"] == "run"
             and j["proc"].poll() is not None
         ):
             j["st"] = "done" if j["proc"].returncode == 0 else "fail"
-            req.app._log(
+            app._log(
                 f"子进程结束:{j.get('label') or j.get('desc')}"
                 f" -> {j['st']}(退出码 {j['proc'].returncode})"
             )
-    req.send_json({
-            "n": len(req.app.jobs),
+    return {
+            "n": len(app.jobs),
             "jobs": [
                 {
                     "idx": i,
@@ -1139,10 +592,9 @@ def _h_jobs(req: webapp.Request) -> None:
                     if j.get("show")
                     else [],
                 }
-                for i, j in enumerate(req.app.jobs)
+                for i, j in enumerate(app.jobs)
             ],
         }
-    )
 
 
 def _h_open(req: webapp.Request) -> None:
@@ -1178,10 +630,12 @@ def _h_del(req: webapp.Request) -> None:
 
 def _h_delvid(req: webapp.Request) -> None:
     body, _exe, _extra = _post_ctx(req)
-    n = int(req.header("Content-Length", 0))
     # 删除选定工作目录里的视频文件,保留字幕等其余文件
     name = str(body.get("name", "")).strip()
     work = _work_of_name(req.app.root, name)
+    if not name or not work.is_dir():
+        req.send_json({"ok": False, "err": "该条目还没有工作目录,先点「OCR」"})
+        return
     n = 0
     for ext in VID_EXTS:
         v = work / (name + ext)
@@ -1198,7 +652,7 @@ def _h_kill(req: webapp.Request) -> None:
     body, _exe, _extra = _post_ctx(req)
     idx = int(body.get("idx", -1))
     if not 0 <= idx < len(req.app.jobs):
-        req.send_json({"ok": False, "err": "请先在 ④ 选中一个任务"})
+        req.send_json({"ok": False, "err": "请先在 ④ 选中任务"})
         return
     j = req.app.jobs[idx]
     if j["proc"] is None:  # 内联任务:排队/运行中打取消标记
@@ -1218,7 +672,7 @@ def _h_crop_save(req: webapp.Request) -> None:
     name = str(body.get("name", "")).strip()
     work = _work_of_name(req.app.root, name)
     if not name or not work.is_dir():
-        req.send_json({"ok": False, "err": "工作目录不存在,请先抽取"})
+        req.send_json({"ok": False, "err": "该条目还没有工作目录,先点「OCR」"})
         return
     crop = body.get("crop")
     cf = workdir.WorkDir.at(work).crop_file
@@ -1235,10 +689,14 @@ def _h_crop_save(req: webapp.Request) -> None:
 
 def _h_upload_prefix(req: webapp.Request) -> None:
     body, _exe, _extra = _post_ctx(req)
-    # 保存标题前缀(settings.UPLOAD_PREFIX 运行时配置)
+    # 保存标题前缀:写回 .env 的 UPLOAD_PREFIX(重启后仍有效)
     from .upload import save_prefix
 
-    save_prefix(str(body.get("prefix", "")))
+    try:
+        save_prefix(str(body.get("prefix", "")))
+    except OSError as e:  # .env 只读/磁盘满:写盘失败须报错,不能返回成功
+        req.send_json({"ok": False, "err": f"写入 .env 失败:{webapp.short_err(e)}"})
+        return
     req.send_json({"ok": True})
 
 
@@ -1265,15 +723,13 @@ def _h_upload(req: webapp.Request) -> None:
     req.send_json({"ok": True})
 
 
-def _h_page_close(req: webapp.Request) -> None:
-    # 页面关闭信号:忽略,关闭页面不影响程序
-    req.send_json({"ok": True})
-
-
 def _h_quit(req: webapp.Request) -> None:
-    n = int(req.header("Content-Length", 0))
+    """POST /quit {from:"button"|"pagehide"}:主页只在点按钮时退,关页始终不退。"""
+    src = webapp.quit_source(req)
+    if src is None:
+        return
     req.send_json({"ok": True})
-    if n == 0:
+    if src == "pagehide":
         # 页面卸载 beacon:忽略,不因页面关闭而退出
         req.app._log("收到页面关闭信号,忽略(关闭页面不影响程序)")
         return
@@ -1326,7 +782,7 @@ def _h_subtool(req: webapp.Request) -> None:
     if op == "import":
         work = _work_of_name(req.app.root, str(body.get("name", "")).strip())
         if not work.is_dir():
-            req.send_json({"ok": False, "err": "请先在 ② 选中一个工作目录条目"}
+            req.send_json({"ok": False, "err": "请先在 ② 选中条目"}
             )
             return
         argv = ["import", str(f), "--work", str(work), *extra()]
@@ -1335,56 +791,78 @@ def _h_subtool(req: webapp.Request) -> None:
     else:
         req.send_json({"ok": False, "err": f"未知字幕操作:{op}"})
         return
+    op_label = str(body.get("label", "")).strip() or _OP.get(op, op)
     req.app.spawn(
-        f"{f.name} {_OP.get(op, op)}",
+        f"{f.name} {op_label}",
         [*exe, *argv],
-        label=f"{f.name} {_OP.get(op, op)}",
+        label=f"{f.name} {op_label}",
         show=True,
     )
     req.send_json({"ok": True})
 
 
-def _h_presets_post(req: webapp.Request) -> None:
+def _h_api_config_post(req: webapp.Request) -> None:
     body, _exe, _extra = _post_ctx(req)
-    # API 配置预设:action=save/use/del
-    from . import aiassist as _a
+    raw = body.get("profiles")
+    current = body.get("current", settings.current_profile())
+    profiles = []
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            try:
+                slot = int(item.get("slot") or 0)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= slot <= settings.AI_PROFILE_COUNT:
+                profiles.append({
+                    "slot": slot,
+                    "api_base": str(item.get("api_base", "")).strip(),
+                    "api_key": str(item.get("api_key", "")).strip(),
+                    "model": str(item.get("model", "")).strip(),
+                    "keep": bool(item.get("keep")),  # 页面没改密钥时回填原值
+                })
+    if not profiles:
+        req.send_json({"ok": False, "err": "至少要有 1 组配置"})
+        return
+    try:
+        current = int(current)
+    except (TypeError, ValueError):
+        current = 1
+    if not 1 <= current <= settings.AI_PROFILE_COUNT:
+        req.send_json({"ok": False, "err": f"当前组必须是 1~{settings.AI_PROFILE_COUNT}"})
+        return
+    chosen = next((p for p in profiles if p["slot"] == current), None)
+    if chosen is not None and not (chosen["api_base"] and chosen["model"]):
+        req.send_json({"ok": False, "err": f"第 {current} 组(当前组)的端点与模型不能为空"})
+        return
+    try:
+        settings.save_env_profiles(profiles, current)
+    except OSError as e:
+        req.send_json({"ok": False, "err": f"写入 .env 失败:{webapp.short_err(e)}"})
+        return
+    req.send_json({"ok": True, "current": current})
 
-    act = str(body.get("action", "")).strip()
-    name = str(body.get("name", "")).strip()
-    if act == "save":
-        if not name:
-            req.send_json({"ok": False, "err": "请填写预设名"})
-            return
-        old = _a.load_presets()["presets"].get(name) or {}
-        cfg = {
-            "api_base": str(body.get("api_base", "")).strip()
-            or old.get("api_base", ""),
-            "api_key": str(body.get("api_key", "")).strip()
-            or old.get("api_key", ""),
-            "model": str(body.get("model", "")).strip()
-            or old.get("model", ""),
-        }
-        if not (cfg["api_base"] and cfg["model"]):
-            req.send_json({"ok": False, "err": "api_base 与 model 不能为空"}
-            )
-            return
-        _a.set_preset(name, cfg)
-        req.send_json({"ok": True, "current": name})
-    elif act == "use":
-        if not _a.get_preset(name):
-            req.send_json({"ok": False, "err": f"不存在预设:{name}"})
-            return
-        d = _a.load_presets()
-        d["current"] = name
-        _a.save_presets(d)
-        req.send_json({"ok": True, "current": name})
-    elif act == "del":
-        if not _a.delete_preset(name):
-            req.send_json({"ok": False, "err": f"不存在预设:{name}"})
-            return
-        req.send_json({"ok": True})
-    else:
-        req.send_json({"ok": False, "err": f"未知操作:{act}"})
+
+def _h_api_test(req: webapp.Request) -> None:
+    """弹窗「测试连接」:按表单值发一次最小对话请求,失败原样返回可读错误。"""
+    body, _exe, _extra = _post_ctx(req)
+    cfg = {k: str(body.get(k, "")).strip() for k in ("api_base", "api_key", "model")}
+    if not (cfg["api_base"] and cfg["api_key"] and cfg["model"]):
+        req.send_json({"ok": False, "err": "端点/密钥/模型都要填"})
+        return
+    try:
+        out = ai.chat(
+            [{"role": "user", "content": "回复 OK"}],
+            cfg,
+            retries=1,
+            quiet=True,
+            timeout=12,
+        )
+    except Exception as e:  # noqa: BLE001
+        req.send_json({"ok": False, "err": webapp.short_err(e)})
+        return
+    req.send_json({"ok": True, "msg": f"{cfg['model']} 返回 {out.strip()[:20]!r}"})
 
 
 def _h_glossary_post(req: webapp.Request) -> None:
@@ -1405,7 +883,7 @@ def _h_glossary_post(req: webapp.Request) -> None:
         tmp.write_text(text, encoding="utf-8")
         tmp.replace(fp)
     except OSError as e:
-        req.send_json({"ok": False, "err": str(e)})
+        req.send_json({"ok": False, "err": webapp.short_err(e)})
         return
     req.send_json({"ok": True, "count": _glossary_count(text)})
 
@@ -1433,91 +911,141 @@ def _h_runcmd(req: webapp.Request) -> None:
     req.send_json({"ok": True})
 
 
-def _h_cmd(req: webapp.Request) -> None:
-    body, exe, extra = _post_ctx(req)
-    # 通用子命令入口:{sub, flags[], url, path, name}
-    sub = str(body.get("sub", "")).strip()
-    flags = [str(f) for f in body.get("flags", [])]
-    if body.get("debug"):  # 主页 Debug 勾选:本次任务追加 --debug
-        flags = [*flags, "--debug"]
-    url = str(body.get("url", "")).strip()
-    name = str(body.get("name", "")).strip()
-    video = _named_video(req.app.root, name) or req.app.root / name
+def _video_target(req: webapp.Request, body: dict) -> tuple[Path | None, str]:
+    """① 下拉框(名称或路径)优先级高于 ② 选中条目。"""
+    v = field(body, "path", 4096)
+    name = field(body, "name", 200)
+    p = Path(v) if v else None
+    if p is not None and not p.is_file():
+        # 下拉框里是条目名而不是路径
+        name = v
+        p = None
+    if p is None:
+        p = _named_video(req.app.root, name) if name else None
+    return p, name
+
+
+def _need_work(req: webapp.Request, body: dict) -> tuple[Path, str]:
+    name = field(body, "name", 200)
     work = _work_of_name(req.app.root, name)
-
-    def need(cond: bool, err: str) -> bool:
-        if not cond:
-            req.send_json({"ok": False, "err": err})
-            return False
-        return True
-
-    if sub in ("download", "run", "extract"):
-        if sub == "download":
-            if not need(bool(url), "请先在 ① 填写 sm 号或 URL"):
-                return
-            req.app.spawn(
-                f"{url} {_OP[sub]}",
-                [
-                    *exe,
-                    "download",
-                    url,
-                    "-o",
-                    str(req.app.root),
-                    *flags,
-                    *extra(),
-                ],
-                label=f"{url} {_OP[sub]}",
-            )
-        else:
-            # 视频来源优先级:① 下拉框(名称或路径) > ② 选中条目
-            v = str(body.get("path", "")).strip()
-            p = Path(v) if v else None
-            if p is not None and not p.is_file():
-                p = None  # 下拉框传的是名称,不是路径
-                name = v
-            if p is None:
-                name = name or str(body.get("name", "")).strip()
-                p = _named_video(req.app.root, name)
-            if not need(
-                p is not None,
-                "请先在 ① 选择视频,或在 ② 选中条目",
-            ):
-                return
-            # run/extract 进程内执行:OCR 模型只加载一次,复用
-            req.app._spawn_inline(
-                cli.prepare_run([sub, str(p), *flags, *extra()]),
-                op=_OP.get(sub, sub),
-            )
-    elif sub in ("render", "translate", "edit", "proofread"):
-        if not need(work.is_dir(), "请先在 ② 选择有工作目录的条目"):
-            return
-        req.app.spawn(
-            f"{name} {_OP[sub]}",
-            [*exe, sub, str(work), *flags, *extra()],
-            label=f"{name} {_OP[sub]}",
-            kind="launch" if sub == "edit" else "long",
+    if not work.is_dir():
+        raise ValueError(
+            "请先在 ② 选中一个有工作目录的条目(先点「OCR」或「翻译」生成)"
         )
-    elif sub in ("mask", "maskapply", "burn"):
-        if not need(video.is_file(), "请先在 ② 选择有视频的条目"):
-            return
-        if sub == "burn" and workdir.WorkDir.of(work).masks.is_file():
-            # 链式:工作目录里有打码清单 → 先打码再烧字幕
-            pre = ["maskapply", str(video), "--burn"]
-            op = "打码+烧录"
-        elif sub == "burn":
-            pre = ["run", str(video), "--burn"]
-            op = _OP[sub]
-        else:
-            pre = [sub, str(video)]
-            op = _OP[sub]
-        req.app.spawn(
-            f"{name} {op}",
-            [*exe, *pre, *flags, *extra()],
-            label=f"{name} {op}",
-        )
+    return work, name
+
+
+def _job_download(req: webapp.Request, body, exe, extra) -> JobSpec:
+    url = field(body, "url", 200)
+    if not url:
+        raise ValueError("请先在 ① 填写 sm 号或 URL")
+    only = field(body, "only", 40)
+    modes = {
+        "": [],
+        "download-only": ["--download-only"],
+        "notrans": ["--notrans"],
+        "burn": ["--burn"],
+    }
+    if only not in modes:
+        raise ValueError(f"未知的下载方式:{only}")
+    op = op_label(body, "download", _OP)
+    argv = [
+        *exe,
+        "download",
+        url,
+        "-o",
+        str(req.app.root),
+        *modes[only],
+        *debug_flag(body),
+        *extra(),
+    ]
+    return JobSpec(argv, desc=f"{url} {op}", label=f"{url} {op}")
+
+
+def _job_video(req: webapp.Request, body, exe, extra, sub: str) -> JobSpec:
+    """run/extract:进来一个视频,进程内跑(run 的 OCR 模型只加载一次,复用)。"""
+    p, name = _video_target(req, body)
+    if p is None:
+        raise ValueError("请先在 ① 选择视频,或在 ② 选中条目")
+    op = op_label(body, sub, _OP)
+    argv = cli.prepare_run(
+        [sub, str(p), *flag(body, "force"), *flag(body, "notrans"),
+         *flag(body, "burn"), *debug_flag(body), *extra()]
+    )
+    # inline 任务名由 _spawn_inline 拼成 "<视频/目录名> <op>",这里只传 op 文本
+    return JobSpec(argv, desc=f"{name or p.name} {op}", label=op, mode="inline")
+
+
+def _job_work(req: webapp.Request, body, exe, extra, sub: str) -> JobSpec:
+    """translate/render/edit/proofread:对工作目录操作。"""
+    work, name = _need_work(req, body)
+    op = op_label(body, sub, _OP)
+    flags = [*flag(body, "force"), *debug_flag(body), *extra()]
+    argv = [*exe, sub, str(work), *flags]
+    kind = "launch" if sub == "edit" else "long"
+    return JobSpec(argv, desc=f"{name} {op}", label=f"{name} {op}", kind=kind)
+
+
+def _job_mask(req: webapp.Request, body, exe, extra, sub: str) -> JobSpec:
+    """mask/maskapply/burn:对视频操作;烧录遇到打码清单时先打码再烧。"""
+    video, name = _video_target(req, body)
+    if video is None or not video.is_file():
+        raise ValueError("请先在 ② 选中一个已下载视频的条目")
+    work = _work_of_name(req.app.root, name)
+    if sub == "burn" and workdir.WorkDir.of(work).masks.is_file():
+        # 链式:工作目录里有打码清单 → 先打码再烧字幕(任务名点明,免得以为只烧录)
+        pre = ["maskapply", str(video), "--burn"]
+        op = f"{op_label(body, sub, _OP)}(先打码)"
+    elif sub == "burn":
+        pre = ["run", str(video), "--burn"]
+        op = op_label(body, sub, _OP)
     else:
-        req.send_json({"ok": False, "err": f"未知子命令:{sub}"})
+        pre = [sub, str(video)]
+        op = op_label(body, sub, _OP)
+    argv = [*exe, *pre, *debug_flag(body), *extra()]
+    return JobSpec(argv, desc=f"{name} {op}", label=f"{name} {op}")
+
+
+_JOBS: dict[str, object] = {
+    "download": _job_download,
+    "run": lambda req, body, exe, extra: _job_video(req, body, exe, extra, "run"),
+    "extract": lambda req, body, exe, extra: _job_video(req, body, exe, extra, "extract"),
+    "translate": lambda req, body, exe, extra: _job_work(req, body, exe, extra, "translate"),
+    "render": lambda req, body, exe, extra: _job_work(req, body, exe, extra, "render"),
+    "edit": lambda req, body, exe, extra: _job_work(req, body, exe, extra, "edit"),
+    "proofread": lambda req, body, exe, extra: _job_work(req, body, exe, extra, "proofread"),
+    "mask": lambda req, body, exe, extra: _job_mask(req, body, exe, extra, "mask"),
+    "maskapply": lambda req, body, exe, extra: _job_mask(req, body, exe, extra, "maskapply"),
+    "burn": lambda req, body, exe, extra: _job_mask(req, body, exe, extra, "burn"),
+}
+
+
+def _h_job(req: webapp.Request, action: str) -> None:
+    """显式任务端点 ``POST /job/<action>``。
+
+    请求体只有具名字段(``name``/``url``/``path``/``force``/``notrans``/``burn``/
+    ``debug``/``extra``/``label``);不再有 ``sub`` + ``flags[]``。失败一律
+    ``{"ok": false, "err": "<中文原因>"}``,成功 ``{"ok": true}``。
+    """
+    build = _JOBS.get(action)
+    if build is None:
+        req.send_json({"ok": False, "err": f"未知任务:{action}"})
         return
+    body, exe, extra = _post_ctx(req)
+    try:
+        spec = build(req, body, exe, extra)
+    except ValueError as e:
+        req.send_json({"ok": False, "err": str(e)})
+        return
+    if spec.mode == "inline":
+        req.app._spawn_inline(spec.argv, op=spec.label)
+    else:
+        req.app.spawn(
+            spec.desc,
+            spec.argv,
+            label=spec.label,
+            kind=spec.kind or "long",
+        )
     req.send_json({"ok": True})
 
 
@@ -1559,7 +1087,13 @@ class _Home:
                     lines.append(line)
                     del lines[:-200]
 
-        # ---- 进程内任务队列:任务串行执行 ----
+        # ---- 进程内任务队列:任务串行执行(OCR/翻译单实例,避免重复请求) ----
+        def _refresh_queue() -> None:
+            """排队中的内联任务标出等待状态:串行执行时排在后面的要等前一个跑完。"""
+            for x in home.jobs:
+                if x.get("inline") and x["st"] == "run" and x is not home._cur:
+                    x["line"] = "排队中,等前一个任务结束"
+
         def _worker():
             while True:
                 j, req = home._q.get()
@@ -1569,6 +1103,8 @@ class _Home:
                     home._q.task_done()
                     continue
                 home._cur = j
+                _on_line(j, "运行中…")
+                _refresh_queue()
                 _log(f"内联任务开始:{j.get('label')} {req}")
                 try:
                     with (
@@ -1597,7 +1133,10 @@ class _Home:
                 except Exception as e:  # noqa: BLE001
                     j["st"] = "fail"
                     j["line"] = f"{e}"
-                    _log(f"内联任务异常:{j.get('label')} {j['line']}")
+                    # 只记首末帧,否则事后无从定位抛出点
+                    tb = traceback.extract_tb(e.__traceback__)
+                    where = f" @ {Path(tb[-1].filename).name}:{tb[-1].lineno}" if tb else ""
+                    _log(f"内联任务异常:{j.get('label')} {type(e).__name__}: {e}{where}")
                 finally:
                     home._cur = None
                     home._q.task_done()
@@ -1609,15 +1148,31 @@ class _Home:
         def _spawn_inline(req: pipeline.RunRequest, op: str = "") -> None:
             tgt = req.extract.work or req.extract.video
             base = Path(tgt).name if tgt else "内联"
+            if req.translate is not None and not req.translate.work:
+                # 翻译请求统一带上已知的工作目录/视频,避免下游再推断(与旧行为一致)
+                req.translate.work = req.extract.work
+                req.translate.video = req.extract.video
             j = {
                 "proc": None,
                 "inline": True,
                 "desc": "内联",
                 "st": "run",
                 "label": f"{base} {op}".strip(),
-                "line": "排队/加载模型中…",
+                # 队列空则马上开始,否则进去排队;worker 取到任务时统一改「运行中…」
+                "line": "排队中,等前一个任务结束"
+                if (home._cur is not None or home._q.qsize())
+                else "启动中…",
                 "show": False,
             }
+
+            def _prog(i: int, n: int) -> None:
+                # OCR 逐帧进度直接写状态行(不进 home.log,否则每帧一行)
+                j["line"] = f"OCR {i}/{n} 帧"
+
+            req.extract.progress = _prog
+            # 网页任务不开译文调整器:editor() 会阻塞到用户关窗,把唯一的任务线程锁死,
+            # 之后点的任务永远停在排队(连点两个工作目录时尤其明显)
+            req.open_editor = False
             home.jobs.append(j)
             home._q.put((j, req))
 
@@ -1713,6 +1268,9 @@ class _Home:
         self.app = webapp.App(
             self, _routes(self), ports=range(8790, 8800), on_error=_on_error
         )
+        # 任务状态来自子进程 poll(),没有可挂的变化事件:有人订阅时每 0.4s
+        # 算一次快照,内容变了才推(没人订阅时线程自己退出)
+        self.app.hub.ticker("jobs", lambda: jobs_snapshot(self))
 
     @property
     def srv(self):

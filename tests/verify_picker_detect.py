@@ -18,6 +18,8 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import webkit  # noqa: E402
 sys.path.insert(0, str(ROOT))
 
 passed = 0
@@ -99,11 +101,11 @@ class Picker:
     def wait_done(self, timeout: float = 5.0) -> dict:
         end = time.monotonic() + timeout
         while time.monotonic() < end:
-            st = fetch_json(self.addr, "/detect-status")
+            st = webkit.sse_frame(self.addr, "detect")
             if st["done"]:
                 return st
             time.sleep(0.02)
-        return fetch_json(self.addr, "/detect-status")
+        return webkit.sse_frame(self.addr, "detect")
 
 
 def mask_entry(start: float, x: int = 10) -> object:
@@ -122,16 +124,21 @@ def check_page() -> None:
         status, html = fetch(pk.addr, "/")
         page = html.decode("utf-8")
         check("A1 GET / 200", status == 200, str(status))
+        js = fetch(pk.addr, "/web/mask.js")[1].decode("utf-8")
+        page_all = page + js
         for token in ("自动检测", "自动去人", "敏感词打码", "autopeople", "autosens"):
-            check(f"A1 页面含 {token}", token in page)
+            check(f"A1 页面含 {token}", token in page_all)
         check(
             "A1 分组位置:效果 < 自动检测 < 保存与应用",
             page.index("效果(拖框新增") < page.index("自动检测") < page.index("保存与应用"),
         )
         check("A1 提示文案", "结果并入列表" in page)
         # 前端轮询逻辑存在
-        check("A1 前端调用 /detect", "'/detect'" in page or '"/detect"' in page)
-        check("A1 前端轮询 /detect-status", "/detect-status" in page)
+        check("A1 前端调用 /detect", "'/detect'" in page_all or '"/detect"' in page_all)
+        js = fetch(pk.addr, "/web/mask.js")[1].decode("utf-8")
+        page_all = page + js
+        check("A1 前端订阅 detect 通道", "subscribe('detect'" in js)
+        check("A1 前端不再轮询 /detect-status", "/detect-status" not in page_all)
         # 既有分组仍在
         for token in ("时间与定位", "导出片段", "还原改动", "应用打码"):
             check(f"A1 既有控件 {token} 仍在", token in page)
@@ -159,9 +166,9 @@ def check_endpoint() -> None:
     try:
         r = fetch_json(pk.addr, "/detect", {"mode": "auto"})
         check("A2 POST /detect 立即返回 ok", r.get("ok") is True, str(r))
-        st0 = fetch_json(pk.addr, "/detect-status")
-        check("A2 预置文案按 mode", st0["msg"] == "自动去人检测中...", st0["msg"])
-        st = fetch_json(pk.addr, "/detect-status")
+        st0 = webkit.sse_frame(pk.addr, "detect")
+        check("A2 预置文案按 mode", st0["msg"] == "自动去人检测中…", st0["msg"])
+        st = webkit.sse_frame(pk.addr, "detect")
         check("A2 检测中 busy=true", st["busy"] is True, str(st))
         check("A2 检测中 done=false", st["done"] is False, str(st))
         check("A2 检测中文案", "自动去人" in st["msg"], st["msg"])
@@ -192,13 +199,13 @@ def check_endpoint() -> None:
         check("A2 非法 JSON 有响应", status == 200, str(status))
         r = json.loads(data)
         check("A2 非法 JSON 返回 ok=false", r.get("ok") is False, str(r))
-        check("A2 非法 JSON 有 error", "不是合法 JSON" in str(r.get("error")), str(r))
+        check("A2 非法 JSON 有 err 文案", "不是合法 JSON" in str(r.get("err")), str(r))
 
         # 非法 mode
         r = fetch_json(pk.addr, "/detect", {"mode": "nope"})
         check("A2 非法 mode 返回 ok=false", r.get("ok") is False, str(r))
-        check("A2 非法 mode 有 error", "未知检测模式" in str(r.get("error")), str(r))
-        st = fetch_json(pk.addr, "/detect-status")
+        check("A2 非法 mode 有 err 文案", "未知检测模式" in str(r.get("err")), str(r))
+        st = webkit.sse_frame(pk.addr, "detect")
         check("A2 非法 mode 不启动线程", st["busy"] is False, str(st))
     finally:
         pk.mod.deman.detect_masks = real
@@ -249,8 +256,9 @@ def check_incremental() -> None:
     pk.mod.deman.detect_masks = lambda *a, **k: [mask_entry(2.0, x=7)]
     try:
         before = pk.masks.read_bytes()
-        page = fetch(pk.addr, "/")[1].decode("utf-8")
-        check("A3 页面初始含已有条目", '"x": 99' in page or '"x":99' in page)
+        boot = fetch_json(pk.addr, "/api/boot")
+        check("A3 初始条目由 /api/boot 提供",
+              any(m.get("x") == 99 for m in boot.get("masks", [])), str(boot.get("masks"))[:200])
         fetch_json(pk.addr, "/detect", {"mode": "auto"})
         st = pk.wait_done()
         check("A3 items 只含本次检出", len(st["items"]) == 1 and st["items"][0]["x"] == 7,
@@ -263,7 +271,8 @@ def check_incremental() -> None:
         check("A3 检测不写盘", pk.masks.read_bytes() == before)
         check("A3 masks.json 仍只有 1 条", len(pk.mod.parse_masks(pk.masks)) == 1)
         # 页面把 items 追加到 masks 末尾(等价逻辑)
-        check("A3 前端追加到 masks", "masks.push(it)" in fetch(pk.addr, "/")[1].decode("utf-8"))
+        js = fetch(pk.addr, "/web/mask.js")[1].decode("utf-8")
+        check("A3 前端追加到 masks", "masks.push(it)" in js)
     finally:
         pk.mod.deman.detect_masks = real
         pk.close()
@@ -333,8 +342,8 @@ def check_busy() -> None:
         fetch_json(pk.addr, "/detect", {"mode": "auto"})
         r = fetch_json(pk.addr, "/detect", {"mode": "auto"})
         check("A5 第二次返回 ok=false", r.get("ok") is False, str(r))
-        check("A5 第二次 error 文案", "已有检测进行中" in str(r.get("error")), str(r))
-        st = fetch_json(pk.addr, "/detect-status")
+        check("A5 第二次 err 文案", "已有检测进行中" in str(r.get("err")), str(r))
+        st = webkit.sse_frame(pk.addr, "detect")
         check("A5 busy 仍为 true", st["busy"] is True, str(st))
         gate.set()
         pk.wait_done()

@@ -14,7 +14,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import workdir
+from . import utils, workdir
 
 
 @dataclass
@@ -69,9 +69,8 @@ def save_masks(entries: list[MaskEntry], path: Path) -> None:
         }
         for m in entries
     ]
-    path.write_text(
-        json.dumps(items, ensure_ascii=False, indent=1) + "\n",
-        encoding="utf-8",
+    utils.atomic_write_text(
+        path, json.dumps(items, ensure_ascii=False, indent=1) + "\n"
     )
 
 

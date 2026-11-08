@@ -1,7 +1,8 @@
 """B 站投稿:工作目录成品(打码视频>原视频)+ AI 翻译标题 → 提交 B 站(jpsub/bili.py,自 biliup 裁剪的 vendored 实现)。
 
-登录:一次性 `biliup-rs login` 扫码,cookies.json 放 settings.BILIUP_COOKIE
-(默认 ~/.jpsub/cookies.json);token 过期由调用方提示重新登录。
+登录:复用浏览器里已登录的 cookie(实现见 jpsub/bili_login.py,不扫码、不依赖 biliup-rs)。
+真源是 `.env` 的 `BILI_COOKIE`(一个量),`jpsub upload --login` 与主页「登录B站」都写它;
+投稿前 `sync_cookie_file()` 把它派生成 bili.py 需要的 cookies.json(settings.BILIUP_COOKIE)。
 
 产物:BV 号写回工作目录 upload.json({bvid, aid, time}),重复投稿先查此文件拦截。
 """
@@ -9,7 +10,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import time
 from pathlib import Path
 
@@ -23,7 +23,37 @@ def upload_json(work: Path) -> Path:
 
 
 def cookie_path() -> Path:
-    return Path(settings.BILIUP_COOKIE).expanduser()
+    """派生 cookies.json 的路径:相对路径按程序根解析(默认 data/cookies.json),绝对/`~` 原样展开。
+
+    真源是 `.env` 的 `BILI_COOKIE`;这个文件只是 `bili.py` 需要文件入参时的派生物。"""
+    p = Path(settings.BILIUP_COOKIE).expanduser()
+    return p if p.is_absolute() else settings.program_root() / p
+
+
+def cookie_text() -> str:
+    """当前登录 cookie 文本(.env 的 BILI_COOKIE),未配置返回空串。"""
+    return str(getattr(settings, "BILI_COOKIE", "") or "").strip()
+
+
+def sync_cookie_file() -> Path | None:
+    """把 .env 的 BILI_COOKIE 落成 cookies.json(bili.py 的入参);没配返回 None。"""
+    from . import bili_login
+
+    cookies = bili_login.parse_cookie_string(cookie_text())
+    if not cookies:
+        return None
+    return bili_login.save_cookies(cookie_path(), cookies)
+
+
+def save_login(text: str) -> str:
+    """校验 cookie 并保存:写 .env 的 BILI_COOKIE,同时派生 cookies.json。返回用户名。"""
+    from . import bili_login
+
+    cookies, uname = bili_login.check(text)
+    settings.set_bili_cookie(text)
+    bili_login.save_cookies(cookie_path(), cookies)
+    print(f"登录成功{(':' + uname) if uname else ''} -> {settings.env_path()}", flush=True)
+    return uname
 
 
 def read_info(work: Path) -> dict:
@@ -67,12 +97,24 @@ def pick_tags(info_tags: str) -> list[str]:
 
 
 def load_prefix() -> str:
-    """标题前缀(settings.UPLOAD_PREFIX,网页保存到运行时配置)。"""
+    """标题前缀(`settings.UPLOAD_PREFIX`,真源是 `.env`,网页「保存前缀」写回那里)。"""
     return str(getattr(settings, "UPLOAD_PREFIX", "") or "")
 
 
-def save_prefix(text: str) -> None:
-    settings.UPLOAD_PREFIX = text
+def save_prefix(text: str) -> Path:
+    """保存标题前缀:写回 `.env` 的 `UPLOAD_PREFIX` 并立即生效,重启后仍在。
+
+    走 `settings.save_env_values`(与 `set_bili_cookie` 同一套写回逻辑),它保留 .env
+    其余行、缩进与行尾注释;只改运行时变量的话,页面标的「保存后长期有效」在重启后失效。
+    """
+    one_line = " ".join(str(text).split())
+    p = settings.save_env_values(
+        {"UPLOAD_PREFIX": one_line},
+        order=["UPLOAD_PREFIX"],
+        hints={"UPLOAD_PREFIX": '  # 投稿标题前缀(如 "[搬运] "),主页「保存前缀」写入这里'},
+    )
+    settings.UPLOAD_PREFIX = one_line
+    return p
 
 
 def build_meta(work: Path) -> dict:
@@ -122,27 +164,22 @@ def _find_upload_video(work: Path) -> Path:
     return v
 
 
-def login() -> None:
-    """扫码登录:优先调用 biliup-rs login,产物 cookies.json 拷到 BILIUP_COOKIE。"""
-    p = cookie_path()
-    if p.is_file():
-        print(f"已有登录态:{p}(重新登录请先删除)")
-        return
-    rs = shutil.which("biliup")
-    if not rs:
-        raise SystemExit(
-            "未找到 biliup-rs(命令名 biliup)。请先安装:biliup-rs releases 下载后放入 PATH,"
-            f"运行 `biliup login` 扫码,再把 cookies.json 放到 {p}"
-        )
-    import subprocess
+def login(text: str | None = None) -> None:
+    """B 站登录:复用浏览器里已登录的 cookie,校验后写 .env 的 BILI_COOKIE。
 
-    subprocess.run([rs, "login"], check=True)
-    if Path("cookies.json").is_file():
-        p.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2("cookies.json", p)
-        print(f"登录态已保存:{p}")
-    else:
-        raise SystemExit(f"登录后没找到 cookies.json,请手动放到 {p}")
+    text 为空时从 stdin 读(方便 `pbpaste | jpsub upload --login --cookie -`)。
+    不扫码,也不依赖已归档的 biliup-rs。
+    """
+    import sys
+
+    from . import bili_login
+
+    if text is None:
+        text = sys.stdin.read()
+    try:
+        save_login(text)
+    except bili_login.LoginError as e:
+        raise SystemExit(f"登录失败:{e}") from e
 
 
 def upload(
@@ -165,11 +202,11 @@ def upload(
             f"该条目已投稿过:{old.get('bvid', '?')}(如需重投请删除 {rec})"
         )
 
-    cp = cookie_path()
-    if not cp.is_file():
+    cp = sync_cookie_file()
+    if cp is None:
         raise SystemExit(
-            f"未登录:先运行 `jpsub upload <工作目录> --login` 或 biliup-rs login,"
-            f"并把 cookies.json 放到 {cp}"
+            "未登录:先在 .env 填 BILI_COOKIE(浏览器复制/yt-dlp 导出后只留 bilibili 域),"
+            "或运行 `jpsub upload --login`(主页「登录B站」同效)"
         )
 
     meta = build_meta(work)
@@ -197,10 +234,10 @@ def upload(
     with BiliBili(data) as bili:
         try:
             bili.login(str(cp), str(cp))
-        except Exception as e:  # noqa: BLE001  cookie 过期等:提示重新扫码
+        except Exception as e:  # noqa: BLE001  cookie 过期等:提示重新登录
             raise SystemExit(
-                f"登录失败(cookies 可能已过期):{e}\n"
-                f"删除 {cp} 后重新 `biliup-rs login` 扫码"
+                f"登录失败(cookie 可能已过期):{e}\n"
+                "更新 .env 的 BILI_COOKIE(或 `jpsub upload --login`)后重试"
             ) from None
         part = bili.upload_file(str(video_path), "AUTO", 3)
         part["title"] = title[:80]
@@ -215,7 +252,12 @@ def upload(
         ret = bili.submit("web")
     if ret.get("code") != 0:
         raise SystemExit(f"投稿提交失败:{ret}")
-    out = {"bvid": ret["data"]["bvid"], "aid": ret["data"]["aid"],
+    d = ret.get("data") or {}
+    if not d.get("bvid"):
+        # 没有 bvid 就无法定位稿件;写进 upload.json 会让该条目之后一律被
+        # 「已投稿」拦截,等于永久卡住。按失败处理,不落盘。
+        raise SystemExit(f"投稿返回缺少 bvid,按失败处理:{ret}")
+    out = {"bvid": d["bvid"], "aid": d.get("aid", ""),
            "time": time.strftime("%Y-%m-%d %H:%M:%S")}
     rec.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"投稿成功:{out['bvid']} https://www.bilibili.com/video/{out['bvid']}")

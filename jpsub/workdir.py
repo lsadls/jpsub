@@ -24,6 +24,14 @@ from . import handoff, settings, utils
 HIDDEN_DIR = ".jpsub"  # 工作目录里收内部文件的隐藏子目录
 ORIG_NAME = "segments.orig.json"  # OCR 原始备份文件名
 
+# 派生视频的命名后缀(打码/烧录/片段导出):识别原视频时要排除,见 WorkDir.video
+PRODUCT_SUFFIXES = (".masked", ".burned", ".cut")
+
+
+def is_product(path: Path) -> bool:
+    """是否派生产物(如 `xxx.masked.mp4`),而非原视频。"""
+    return Path(path).stem.lower().endswith(PRODUCT_SUFFIXES)
+
 # 条目名尾部的视频 id(如 `_sm29889006`):ASS/产物命名时去掉,保持可读
 _VIDEO_ID_RE = re.compile(r"_[a-z]{2}\d+$")
 
@@ -180,19 +188,21 @@ class WorkDir:
         return self.root / (Path(video).stem + suffix)
 
     def video(self) -> Path | None:
-        """目录内的视频:优先与目录同名,否则按扩展名顺序取第一个。
+        """目录内的原视频:优先与目录同名,否则按扩展名顺序取第一个。
 
-        扩展名顺序敏感、大小写敏感(与改动前一致);目录不存在时返回 None。
+        产物(`.masked`/`.burned`/`.cut`)一律跳过:它们由原视频派生,拿它们当原视频
+        会让预览/再打码/再烧录都作用在已处理的画面上。扩展名顺序敏感、大小写敏感
+        (与改动前一致);目录不存在时返回 None。
         """
         if not self.root.is_dir():
             return None
         for ext in utils.VID_EXTS:
             v = self.root / (self.name + ext)  # 目录全名,不去尾部视频 id
-            if v.exists():
+            if v.exists() and not is_product(v):
                 return v
         for ext in utils.VID_EXTS:
             for v in sorted(self.root.glob(f"*{ext}")):
-                if v.is_file():
+                if v.is_file() and not is_product(v):
                     return v
         return None
 
@@ -226,12 +236,18 @@ class WorkDir:
         if not self.segments_orig.exists():
             raise FileNotFoundError(self.segments_orig)
         segs = handoff.read_segments(self.segments_orig)
-        comment = (
-            handoff.read_meta(self.segments).get("comment")
-            if self.segments.exists()
-            else None
+        # comment/long 属于「视频级元信息」,不在 segments.orig.json 里(它是纯 OCR
+        # 结果),还原时必须从当前 segments.json 继承,否则还原后长文开关与视频描述
+        # 一起丢掉,edit 页面与续翻策略会静默改变
+        meta = (
+            handoff.read_meta(self.segments) if self.segments.exists() else {}
         )
-        handoff.write_segments(segs, self.segments, comment=comment)
+        handoff.write_segments(
+            segs,
+            self.segments,
+            comment=meta.get("comment"),
+            long=meta.get("long"),
+        )
         return len(segs)
 
     # ---- 标签与字幕区 ----
@@ -279,6 +295,11 @@ class WorkDir:
 
         name 为空用时间戳(人可读格式),指定则用自定义名;同秒/同名追加 -n 序号。
         """
+        # 先判有无文件再建目录:全不存在时留一个空的 .jpsub/backup/ 会让外部
+        # 视频目录被 WorkDir.of 误判成工作目录(它以 .jpsub/ 存在为判据)
+        flist = [f for f in files if f.is_file()]
+        if not flist:
+            return
         ts = name.strip() or time.strftime("%Y%m%d-%H%M%S")
         ts = "".join(c if c not in '\\/:*?"<>|' else "-" for c in ts).strip("- ")
         self.backups.mkdir(parents=True, exist_ok=True)
@@ -287,9 +308,6 @@ class WorkDir:
         while dest.exists():  # 同一秒多次保存:追加序号,保证每次备份独立
             dest = self.backups / f"{ts}-{n}.tar.gz"
             n += 1
-        flist = [f for f in files if f.is_file()]
-        if not flist:
-            return
         with tarfile.open(dest, "w:gz") as tf:
             for f in flist:
                 tf.add(f, arcname=f.name)
@@ -312,8 +330,19 @@ class WorkDir:
         return out
 
     def backup_src(self, name: str, fname: str) -> Path:
-        """按备份名取 fname 的可读路径:旧目录直接返回,tar.gz 解到临时文件。"""
+        """按备份名取 fname 的可读路径:旧目录直接返回,tar.gz 解到临时文件。
+
+        备份名来自页面 POST,只接受 backups/ 的直接子项:``../x``/绝对路径能把
+        别的工作目录(甚至任意含同名文件的目录)当备份还原,等于覆盖当前数据。
+        """
+        name = Path(str(name).strip()).name
+        # Path("..").name 仍是 "..":必须额外校验解析后的父目录,否则 backups/..
+        # 就是工作目录本身,能读到当前 segments.json 等
+        if not name or name in (".", ".."):
+            raise FileNotFoundError(f"非法备份名:{name!r}")
         p = self.backups / name
+        if p.parent.resolve() != self.backups.resolve():
+            raise FileNotFoundError(f"非法备份名:{name!r}")
         if p.is_dir():
             src = p / fname
             if src.is_file():

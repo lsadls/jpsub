@@ -25,3 +25,8 @@ jpsub = "jpsub.cli:main"
 
 [tool.setuptools]
 packages = ["jpsub"]
+
+# 前端资源(页面/样式/脚本)随包安装:安装后由 GET /web/<file> 直接提供。
+# 漏了这一行,源码树里能跑、装完就 404(webassets 会明确报缺哪个文件)。
+[tool.setuptools.package-data]
+jpsub = ["web/*.html", "web/*.css", "web/*.js", "web/*.json", "web/*.png", "web/*.svg"]

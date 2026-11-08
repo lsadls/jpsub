@@ -16,7 +16,7 @@ niconico 日语视频 → 中文外挂 ASS 字幕（在线 OCR + AI 翻译 + 烧
 - jpsub/ 核心代码
 - docs/ 文档（见 [index.md](index.md)）
 - tools/ 上游同步脚本
-- prompts/ 翻译提示词
+- prompts/ 翻译提示词(程序根目录,可直接编辑)
 - tests/ 端到端验收脚本
 - output/ 产物与工作目录
 

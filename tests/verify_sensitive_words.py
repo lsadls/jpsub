@@ -205,6 +205,151 @@ def check_tracked() -> None:
         check("A5 sensitive.txt 已入库", True)
 
 
+# ---- A7:定位(切框/锚定/投票) ----
+
+
+def _frame_with_lines(lines, path):
+    """画一帧字幕图并返回其文字掩膜,供切框用例使用。"""
+    from PIL import Image, ImageDraw, ImageFont
+
+    from jpsub import sensitive
+
+    font = None
+    for cand in (
+        "/usr/share/fonts/wqy-zenhei/wqy-zenhei.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        str(Path.home() / ".local/share/fonts/notosanscjk-regular.ttc"),
+        "C:/Windows/Fonts/msyh.ttc",
+    ):
+        try:
+            font = ImageFont.truetype(cand, 20)
+            break
+        except OSError:
+            continue
+    if font is None:
+        return None, None
+    im = Image.new("RGB", (640, 120), (40, 40, 40))
+    d = ImageDraw.Draw(im)
+    boxes = []
+    for i, line in enumerate(lines):
+        y = 20 + i * 30
+        d.text((20, y), line, font=font, fill=(255, 255, 255))
+        b = d.textbbox((20, y), line, font=font)
+        boxes.append((b[0], b[1], b[2] - b[0], b[3] - b[1]))
+    im.save(path)
+    with Image.open(path) as im2:
+        return sensitive._mask_of(im2.convert("RGB")), boxes
+
+
+def check_split_box() -> None:
+    """切框必须落在目标字上:全角/半角混排、行首符号都不能把词位带偏。"""
+    import tempfile
+
+    from jpsub import sensitive
+
+    tmp = Path(tempfile.mkdtemp(prefix="senssplit-"))
+    try:
+        for line, word in (
+            ("拓也特製媚薬", "媚薬"),
+            ("ジャイアンは全裸のまま床に転がっている。", "全裸"),
+            ("・特製媚薬（ピンク）", "媚薬"),
+        ):
+            jp = tmp / "f.jpg"
+            mask, boxes = _frame_with_lines([line], jp)
+            if mask is None:
+                ok("A7 缺少日文字体,跳过切框用例")
+                return
+            box = boxes[0]
+            i = line.index(word)
+            got = sensitive._split_box(box, line, i, len(word), mask)
+            check(
+                f"A7 {word} 切框落在行框内",
+                box[0] <= got[0] and got[0] + got[2] <= box[0] + box[2] + 8,
+                f"{got} box={box}",
+            )
+            # 框宽换算成字数应与词长相称(误差 ≤1.2 字);超出则说明框压到邻字或未覆盖整词
+            cap = got[2] / (sensitive.FONT_RATIO * max(1, got[3]))
+            check(
+                f"A7 {word} 框宽与词长相称({cap:.1f} vs {len(word)})",
+                abs(cap - len(word)) <= 1.2,
+                f"{got} cap={cap:.2f}",
+            )
+            plain = sensitive._split_box(box, line, i, len(word), None)
+            check(
+                f"A7 {word} 用掩膜后与纯比例不同(掩膜生效)",
+                mask is not None and got != plain,
+                f"{got} vs {plain}",
+            )
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def check_split_box_halfwidth() -> None:
+    """半角括号/拉丁字母按 0.5 字宽计,否则同一行里全角与半角混排时词位会漂移。"""
+    from jpsub import sensitive
+
+    text = "ABC媚薬です"
+    units = [sensitive._char_width(c) for c in text]
+    check("A7 半角字母算 0.5 字宽", units[0] == 0.5, str(units[:3]))
+    check("A7 全角假名算 1 字宽", units[3] == 1.0, str(units[3]))
+
+
+def check_anchor_rejects_stale() -> None:
+    """画面换内容后 OCR 仍报旧文字时,锚定必须拒绝(不拿上一屏的坐标打码)。"""
+    from jpsub import sensitive
+
+    words = ["股間", "媚薬", "性欲"]
+    rows = [("拓也は22世紀からやってきたネコ型ロボットドラえもん。", (9, 27, 507, 22))]
+    check("A7 词不在画面行时锚定失败", sensitive._anchor(rows, words, "のび太は股間に手をやる。") is None)
+    rows = [("のび太は股間に手をやる。", (12, 18, 216, 20))]
+    got = sensitive._anchor(rows, words, "のび太は股間に手をやる。")
+    check("A7 词与原文一致时锚定成功", got is not None and got[0] == rows[0][0], str(got))
+    # 同屏更长的行中含该词(词后还接正文)照常锚定:切框按字符位置计算,词在长行中同样准确
+    got = sensitive._anchor([("性欲増進剤", (19, 234, 108, 21))], words, "性欲増進剤")
+    check("A7 长行里的词可锚定", got is not None, str(got))
+    # 词条式短行(行首符号/词后括号说明)同样可锚定
+    for line in ("●拓也特製媚薬", "拓也特製媚薬", "特製媚薬（ピンク）"):
+        got = sensitive._anchor([(line, (19, 99, 200, 20))], words, "・拓也特製媚薬拓也が作った。")
+        check(f"A7 词条短行可锚定 {line}", got is not None, str(got))
+
+
+def check_vote() -> None:
+    """跨帧投票:半数以上帧一致的行框才算数,单帧错位被丢掉。"""
+    from jpsub import sensitive
+
+    a = ("拓也は股間に手をやる。", (12, 18, 216, 20))
+    b = ("性欲増進剤", (19, 234, 108, 21))
+    voted = sensitive._vote_lines([[a], [a], [b]], ["股間", "性欲"])
+    check("A7 多数帧一致的框保留", any(v[0] == a[0] for v in voted), str(voted))
+    check("A7 单帧孤立的框被丢弃", all(v[0] != b[0] for v in voted), str(voted))
+    single = sensitive._vote_lines([[a]], ["股間"])
+    check("A7 单帧采样时原样返回", len(single) == 1, str(single))
+
+
+def check_short_line_guard() -> None:
+    """算法路径的短行保护:只放行容量与该词相称的行框,整屏行一律不出框。"""
+    from jpsub import sensitive
+
+    kept = sensitive._short_line_guard("・奴隷", ["奴隷"], [(0, 0, 40, 20)])
+    check("A7 短行保护放行容量吻合的行", len(kept) == 1, str(kept))
+    kept = sensitive._short_line_guard("・奴隷", ["奴隷"], [(0, 0, 592, 20)])
+    check("A7 短行保护拒绝整屏行", kept == [], str(kept))
+    kept = sensitive._short_line_guard("・奴隷\n二行目", ["奴隷"], [(0, 0, 40, 20)])
+    check("A7 多行段不由短行保护接管", kept == [], str(kept))
+
+
+def check_pure_ratio() -> None:
+    """短行判据:命中字占该行可见字宽的比例。"""
+    from jpsub import sensitive
+
+    check("A7 整行即词比例高", sensitive._pure_ratio("拓也特製媚薬", "媚薬") > 0.3)
+    check(
+        "A7 长行里的词比例低于短行阈值",
+        sensitive._pure_ratio("ジャイアンは全裸のまま床に転がっている。", "全裸")
+        < sensitive.PURE_LINE_RATIO,
+    )
+
+
 # ---- A6:回归 ----
 
 
@@ -233,6 +378,14 @@ def main() -> int:
         "priority": [check_format_and_priority],
         "docs": [check_docs],
         "tracked": [check_tracked],
+        "locate": [
+            check_split_box,
+            check_split_box_halfwidth,
+            check_anchor_rejects_stale,
+            check_vote,
+            check_short_line_guard,
+            check_pure_ratio,
+        ],
         "regression": [check_regression],
     }
     for name, fns in groups.items():

@@ -81,12 +81,14 @@
 ```
 
 > 加 `--bcc` 输出必剪 `.bcc`（JSON）而不是 `.ass`（不做 ASS 式自动折行，译文最多保留一个换行），字段对齐 B 站 CC 导出格式。生成的 `.ass` 文件名会用条目名（去掉尾部视频 id）。
+>
+> **导出会自动消除时间轴重叠。** ASS 允许同一时刻显示多条字幕，但 B 站 CC / 必剪 `.bcc` 是单轨，导入时重叠条目只保留一条、其余静默丢失；ASS 烧录进视频时同层多条也会互相遮盖。所以两种产物在写出前都统一归一化：按开始时间排序，冲突时**后句优先**（后句代表新台词开始），把前句的结束时间截到后句的开始时间；截断后不足 `MIN_DISPLAY_DUR`（默认 0.5 秒）的前句直接丢弃，避免一闪而过的碎字幕。发生丢弃时命令行会打印条数。
 
 > 如果 `segments.json` 不小心改乱了：点调整器里的 **还原改动** 按钮（或删除它后重跑 `extract`）可从原始备份 `segments.orig.json` 恢复到 OCR 刚识别完的状态。
 
 > **防误操作备份**：OCR 覆盖 segments.json、翻译/调整器写回译文之前,都会自动把旧文件备份到工作目录的 `backup/时间戳/` 文件夹,改坏了可以从那里找回。
 
-> **默认不重复劳动**：已有 segments.json 时跳过 OCR 直接沿用,已译的句子续翻时自动跳过,都读缓存。想推倒重来加 `--force`：`run --force` 重新抽帧 OCR+翻译、`extract --force` 只重跑 OCR、`translate --force` 忽略已有译文和缓存全部重翻（主页对应「重新OCR翻译」「重新OCR」「重翻」按钮,force 操作同样先备份）。
+> **默认不重复劳动**：已有 segments.json 时跳过 OCR 直接沿用,已译的句子续翻时自动跳过,都读缓存。想推倒重来加 `--force`：`run --force` 重新抽帧 OCR+翻译（翻译阶段同样忽略已有译文和缓存全部重翻）、`extract --force` 只重跑 OCR（已译句子沿用）、`translate --force` 忽略已有译文和缓存全部重翻（主页对应「重新OCR翻译」「重新OCR」「重翻」按钮,force 操作同样先备份）。
 
 > 也可以直接修正 AI 译文后重 render,改动会自动进缓存。
 
@@ -102,6 +104,8 @@
 - `上:下:左:右` 四边距: 从各边裁掉对应比例后保留中间区域, 如 `--crop 0.78:0.1:0.1:0.1`.
 
 **`--crop` 选的范围越小越好**：只框住文字区域即可。范围越小，文字之外变化的像素（背景、人物动作）越少，换段判定（哪帧算一句话的结尾）与 OCR 识别准确率都越高。只有字幕不在底部的特殊素材才需要 `--crop 1` 全帧（此时程序会自动把小图放大 2 倍送识别以改善小字精度）。
+
+改了 `--crop` / `--fps`（或 `--start` / `--end`）后重跑，工作目录里的 OCR 帧缓存会整批作废重新识别：缓存的键是抽帧序号（`frame_000001.jpg`），序号本身不含裁剪区信息，沿用旧缓存会把上一轮识别到的文字套到这一轮完全不同的画面上，整片字幕错位。
 
 AI拓也使用 `--crop 1` 获取全部文字,并使用 `--long` 拆句翻译降低长段翻坏的概率
 
@@ -167,6 +171,14 @@ CROP_PRESETS = {"1": "0.03:0.03:0.02:0.02"}  # --crop 1 -> 0.03:0.03:0.02:0.02
 
 `translate` / `text` 加 `--long` 后，每条原文按「。」拆成单句逐句翻译再按原序拼回——单句被审查或翻坏只回退那一句，不会毁掉整条；单句译文也进缓存。请求次数明显变多，适合对付经常翻坏长段的素材（如 AI 拓也的大长篇）。
 
+拆句规则（`handoff.split_sents`，引号感知）：
+
+- 句末符号 `。!?`（半角 `!` `?`，全角 `！？` 不参与拆句）只在引号外拆；紧跟的句末符号或闭引号时不断开（`来たそ!!!!`、`「そうだ」。` 都当成一句）；
+- 闭引号 `」』` 后接续接助词（`という`／`など`／`って`／`と思った` 这类）不拆，引号是句中成分时整句保留；
+- OCR 漏闭引号（`「…?」と` 被认成 `「…?と`，闭引号落到很远）时引号内不再整体不拆：引号内句末符号到最近闭引号还隔着 40 字以上，即判为漏闭引号并就地拆开；正常闭合的短引号句（含引号内多句台词）仍整句保留；
+- 闭引号紧邻句末标点时由标点判定，标点归上句；拆出来的碎标点句（只由 `。!?、，…」』` 这类符号构成）原位并入前一句，不会被当成独立一句送翻；
+- 整条都没有句末标点（OCR 丢标点）时按整条翻；一句都没译成时整条记 `[[原文]]` 占位等续翻重试，不会把原文当译文写进字幕。
+
 翻译失败（含拒译）的单句以 `[[原句]]` 占位，续翻时自动只重翻这些句子；失败原句同时追加写到工作目录的 `translate-fails.txt`，方便提取关键词补进术语表。
 
 ## 13. 名词对照表（glossary）
@@ -178,7 +190,7 @@ CROP_PRESETS = {"1": "0.03:0.03:0.02:0.02"}  # --crop 1 -> 0.03:0.03:0.02:0.02
  BB劇場	BB剧场
 ```
 
-加载顺序（后加载覆盖同名词条）：全局 `~/.jpsub/glossary.txt` → 工作目录 `glossary.txt` → `.env` 的 `GLOSSARY_FILE` → `--glossary` 指定文件。
+加载顺序（后加载覆盖同名词条）：全局 `程序根/glossary.txt` → 工作目录 `glossary.txt` → `.env` 的 `GLOSSARY_FILE` → `--glossary` 指定文件。
 
 自动识别候选角色名（单独成行、长度 ≤12、无标点/空格、出现 ≥2 次），确认后加入对照表：
 
@@ -187,7 +199,7 @@ CROP_PRESETS = {"1": "0.03:0.03:0.02:0.02"}  # --crop 1 -> 0.03:0.03:0.02:0.02
 .venv\Scripts\jpsub.exe glossary output/sm114514.jpsub --append glossary.txt   # 追加「词=空」待填
 ```
 
-主页「术语表」按钮可直接查看/编辑（全局 `~/.jpsub/glossary.txt` 与当前工作目录 `glossary.txt`），并一键从原文追加候选。
+主页「术语表」按钮可直接查看/编辑（全局 `程序根/glossary.txt` 与当前工作目录 `glossary.txt`），并一键从原文追加候选。
 
 词条**不随提示词发送**，而是在发送前把原文里的词条直接替换成译文（长词优先，⟦⟧标记提醒 AI 原样保留），专有名词必准，也大幅降低含敏感词素材被 API 拒译的概率。改动对照表后需重翻对应句子才生效（旧译文不自动改）。
 
@@ -215,7 +227,7 @@ TARGET_LANG = "简体中文"   # 目的语言
 .venv\Scripts\jpsub.exe translate output/sm114514.jpsub --prompt myprompt.txt
 ```
 
-留空用内置默认（`prompts/bb.txt`）。文件里可用占位符：`{src}` 源语言名、`{tgt}` 目的语言名、`{punct}` 标点规则（目的语为中文时生成）。也可写 `.env` 的 `PROMPT_FILE` 永久生效。
+留空依次回退到 `.env` 的 `PROMPT_FILE`、程序根目录的 `prompts/bb.txt`。提示词是程序根目录资源（与 `.env`、`glossary.txt` 同类，可直接编辑），**非源码部署（wheel/打包）需自带 `prompts/`**，缺了会直接报错并提示路径。程序根在源码部署下是仓库根，在 `pip install` 环境下是 `site-packages`（`settings.program_root()`，冻结成 exe 时是 exe 所在目录）——用 `pip` 装又不想往 `site-packages` 里放文件时，直接用 `--prompt` 指到自己的提示词文件即可。相对路径的解析顺序按来源区分：`--prompt` 先按当前工作目录找、找不到再回退程序根目录；`PROMPT_FILE` 先按程序根目录找、找不到再回退当前工作目录。文件缺失直接报错，不会改用别的提示词（代码里没有第二份副本）——要自定义就复制一份出去改，再用 `--prompt`/`PROMPT_FILE` 指过去。同目录另有 `voiceroid.txt`（Voiceroid/合成语音解说类语气）可直接 `--prompt` 选用。文件里可用占位符：`{src}` 源语言名、`{tgt}` 目的语言名、`{punct}` 标点规则（目的语为中文时生成，独占一行，非中文目标语时该行整行去掉）。
 
 ## 16. B 站投稿（upload）
 
@@ -223,7 +235,7 @@ TARGET_LANG = "简体中文"   # 目的语言
 .venv\Scripts\jpsub.exe upload output/sm114514.jpsub --delay 3600
 ```
 
-把工作目录成品（打码视频 > 原视频）上传并提交稿件（上传接口为内置的 `jpsub/bili.py`，自 biliup 裁剪）：标题默认 info.txt 原标题（可 `--title`/`--desc` 覆盖，支持标题前缀）、简介由 info.txt 组装、标签取 info 标签行（兜底 `UPLOAD_TAGS`）、封面 `cover.jpg` 自动上传、转载 URL 自动填、`--delay` 定时发布。一次性登录用 `jpsub upload <目录> --login`（代跑 biliup-rs 扫码）或 `biliup login` 后把 cookies.json 放 `~/.jpsub/`。BV 号写回工作目录 `upload.json`，重复投稿先查此文件拦截。直接传**裸条目名**也可以，自动按 output/ 下的条目查找。详见 [upload.md](upload.md)。
+把工作目录成品（打码视频 > 原视频）上传并提交稿件（上传接口为内置的 `jpsub/bili.py`，自 biliup 裁剪）：标题默认 info.txt 原标题（可 `--title`/`--desc` 覆盖，支持标题前缀）、简介由 info.txt 组装、标签取 info 标签行（兜底 `UPLOAD_TAGS`）、封面 `cover.jpg` 自动上传、转载 URL 自动填、`--delay` 定时发布。登录用 `jpsub upload --login --cookie 'SESSDATA=...; bili_jct=...'`（复用浏览器 cookie，先校验后写 `.env` 的 `BILI_COOKIE`；`--cookie -` 从 stdin 读，投稿时派生成 `data/cookies.json`）。BV 号写回工作目录 `upload.json`，重复投稿先查此文件拦截。直接传**裸条目名**也可以，自动按 output/ 下的条目查找。详见 [upload.md](upload.md)。
 
 > `mask` / `maskapply` 的视频参数同样支持直接传工作目录或裸条目名，自动定位其中的视频。
 
@@ -272,7 +284,7 @@ TARGET_LANG = "简体中文"   # 目的语言
 
 ## 19. AI 校对（proofread）
 
-对工作目录已有译文再送一次 AI，按编号行协议逐条校对（保持原意、人物语气与字幕长度），失败批次保留原译文不动：
+对工作目录已有译文再送一次 AI，按编号行协议逐条校对（保持原意、人物语气与字幕长度），失败批次保留原译文不动。校对会加载名词对照表（与 translate 同源：程序根/工作目录 `glossary.txt`、`GLOSSARY_FILE`、`--glossary`），把本批实际出现的定稿译名作为硬约束发给 AI——已定译名不许回译、不许换同义词，原文含该词而译文漏译时要补上：
 
 ```
 .venv\Scripts\jpsub.exe proofread output/sm114514.jpsub --dry-run     # 只看条数
@@ -281,17 +293,29 @@ TARGET_LANG = "简体中文"   # 目的语言
 
 主页「AI 校对」按钮等价于此。逐条校对完不自动生成 ASS，仍需 `render`。
 
-## 20. API 预设（preset）与用量（usage）
+## 20. API 配置（`.env`）与用量（usage）
+
+翻译端点只有 `.env` 一个来源,没有预设文件：
+
+```ini
+# .env  —— 3 组平铺,AI_PROFILE 选当前组
+API_BASE   = "https://xx/v1"      # 第 1 组
+API_KEY    = "sk-xx"
+MODEL      = "deepseek-chat"
+API_BASE_2 = "https://yy/v1"      # 第 2 组
+API_KEY_2  = "sk-yy"
+MODEL_2    = "deepseek-chat"
+API_BASE_3 = ""                   # 第 3 组
+API_KEY_3  = ""
+MODEL_3    = ""
+AI_PROFILE = "1"                  # 当前用第几组(1/2/3)
+```
 
 ```
-.venv\Scripts\jpsub.exe preset list
-.venv\Scripts\jpsub.exe preset add 中转A --api-base https://xx/v1 --api-key sk-xx --model deepseek-chat
-.venv\Scripts\jpsub.exe preset use 中转A
-.venv\Scripts\jpsub.exe preset del 中转A
-
 .venv\Scripts\jpsub.exe usage          # token 用量与费用估算
 .venv\Scripts\jpsub.exe usage --json
 .venv\Scripts\jpsub.exe usage --clear
 ```
 
-预设存 `~/.jpsub/api-presets.json`，用量存 `~/.jpsub/usage.json`（跨进程累计）。优先级：命令行/环境变量 > 预设 > `.env`。单价在 `.env` 的 `PRICE_HIT`/`PRICE_IN`/`PRICE_OUT`（元/百万 token）按所用端点实际价格修改。接口报错会转成可读提示（额度不足/被 Cloudflare 拦截/网关后端故障等），不再直接抛整页 HTML。
+优先级：命令行 `--api-base`/`--api-key`/`--model` > 环境变量 `JPSUB_API_*`（或 `OPENAI_BASE_URL`/`OPENAI_API_KEY`）> `.env`。主页「AI 接口」弹窗里 3 组并排填、点「使用」切换当前组，写回 `.env` 的上列 10 个键（其余配置与注释不动，保存即生效，每行可「测试」验证），等价于手改 `.env` 后重启。选中组在启动时展开成 `API_BASE`/`API_KEY`/`MODEL`，所以翻译/校对/续翻都走当前组。用量存 `data/usage.json`（跨进程累计，`data/` 已 gitignore）。单价在 `.env` 的 `PRICE_HIT`/`PRICE_IN`/`PRICE_OUT`（元/百万 token）按所用端点实际价格修改。接口报错会转成可读提示（额度不足/被 Cloudflare 拦截/网关后端故障等），不再直接抛整页 HTML。
+

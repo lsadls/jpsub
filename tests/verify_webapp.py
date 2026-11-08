@@ -26,6 +26,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import webkit  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
@@ -119,6 +122,21 @@ def fetch(addr: str, path: str, method: str = "GET") -> tuple[int, str, bytes]:
         return e.code, e.headers.get("Content-Type", ""), e.read()
 
 
+def post_json(addr: str, path: str, body: dict) -> dict:
+    """POST JSON 并解析 JSON 响应(主页的 /job/*、/login-cookie 等)。"""
+    req = urllib.request.Request(
+        addr + path,
+        data=json.dumps(body).encode(),
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        return {"ok": False, "err": f"HTTP {e.code}"}
+
+
 def compare_endpoints(name: str, addr: str, endpoints: list) -> None:
     golden = json.loads((GOLDEN / name / "responses.json").read_text(encoding="utf-8"))
     for want, (method, path) in zip(golden["endpoints"], endpoints, strict=True):
@@ -175,21 +193,18 @@ def build_edit(tmp: Path):
 
 TOOLS = {
     "home": (build_home, [("GET", "/"), ("GET", "/ping"), ("GET", "/list"),
-                          ("GET", "/jobs"), ("GET", "/presets"), ("GET", "/usage"),
                           ("GET", "/crop-meta?name=nope"),
                           ("GET", "/crop-frame?name=nope"),
                           ("GET", "/info?name=nope"), ("GET", "/tags?name=nope"),
                           ("GET", "/upload-meta?name=nope"),
                           ("GET", "/glossary-candidates?name=nope"),
-                          ("GET", "/glossary?scope=global&name="),
-                          ("GET", "/upload-video?name=a.txt"),
-                          ("POST", "/page-close"), ("POST", "/kill"), ("POST", "/del"),
+                          ("POST", "/upload-video?name=a.txt"),
+                          ("POST", "/kill"), ("POST", "/del"),
                           ("GET", "/no-such-endpoint")]),
     "mask": (build_mask, [("GET", "/"), ("GET", "/exists"), ("GET", "/backups"),
-                          ("GET", "/apply-status"), ("GET", "/video"),
+                          ("GET", "/video"),
                           ("GET", "/no-such-endpoint")]),
-    "edit": (build_edit, [("GET", "/"), ("GET", "/ping"), ("GET", "/trstatus"),
-                          ("GET", "/backups"), ("GET", "/no-such-endpoint")]),
+    "edit": (build_edit, [("GET", "/"), ("GET", "/ping"), ("GET", "/backups"), ("GET", "/no-such-endpoint")]),
 }
 
 
@@ -203,6 +218,68 @@ MARKERS = {
     "edit": ("<title>", "<video", "<script"),
     "home": ("<title>", "<script"),
 }
+
+
+def check_upload_routes() -> None:
+    """上传链路的真实方法:主页 POST /upload-video、打码页 POST /upload。
+
+    这两条曾经"前端 POST、路由只注册 GET"和"响应缺 ok 字段",而基线只按 GET 探测
+    /upload-video、完全不测 /upload,于是功能整条走不通却全绿。
+    """
+    import io
+
+    from PIL import Image
+
+    tmp = Path(tempfile.mkdtemp(prefix="webapp-upl-"))
+    home = build_home(tmp)
+    srv = srv_of(home)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    addr = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        status, _, data = fetch(addr, "/upload-video?name=a.txt", "POST")
+        ctype = data[:1]
+        check(
+            "A7 主页上传走 POST 路由",
+            status == 200 and ctype == b"{",
+            f"{status} {data[:120]!r}",
+        )
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    tmp2 = Path(tempfile.mkdtemp(prefix="webapp-upl2-"))
+    pk = build_mask(tmp2)
+    srv2 = srv_of(pk)
+    threading.Thread(target=srv2.serve_forever, daemon=True).start()
+    addr2 = f"http://127.0.0.1:{srv2.server_address[1]}"
+    try:
+        buf = io.BytesIO()
+        Image.new("RGB", (16, 16), (0, 128, 255)).save(buf, "PNG")
+        body = (
+            b"--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.png\"\r\n"
+            b"Content-Type: image/png\r\n\r\n" + buf.getvalue() + b"\r\n--B--\r\n"
+        )
+        req = urllib.request.Request(
+            addr2 + "/upload",
+            data=body,
+            method="POST",
+            headers={"Content-Type": "multipart/form-data; boundary=B"},
+        )
+        with urllib.request.urlopen(req, timeout=15) as r:
+            got = json.loads(r.read().decode())
+        check(
+            "A7 打码页上传返回 ok 与绝对路径",
+            got.get("ok") is True and Path(got.get("name", "")).is_file(),
+            str(got),
+        )
+        check(
+            "A7 上传图落在工作目录 .jpsub/mask_img/",
+            ".jpsub/mask_img" in str(got.get("name", "")),
+            str(got.get("name")),
+        )
+    finally:
+        srv2.shutdown()
+        srv2.server_close()
 
 
 def check_http(names: list[str]) -> None:
@@ -248,7 +325,7 @@ def check_idle_quit() -> None:
                 return sock.connect_ex(("127.0.0.1", port)) == 0
 
         # 发 /quit 后继续轮询:请求续期,服务不关
-        fetch(addr, "/quit", "POST")
+        post_json(addr, "/quit", {"from": "button"})
         for _ in range(10):
             time.sleep(0.3)
             fetch(addr, "/ping")
@@ -256,7 +333,7 @@ def check_idle_quit() -> None:
         check("A4 有请求时 /ping 仍可用", fetch(addr, "/ping")[0] == 200)
 
         # 再发 /quit 后保持静默:超过阈值后关闭
-        fetch(addr, "/quit", "POST")
+        post_json(addr, "/quit", {"from": "button"})
         deadline = time.time() + timeout * 4 + 4
         while time.time() < deadline and alive():
             time.sleep(0.2)
@@ -288,7 +365,12 @@ def check_request_semantics() -> None:
         req = urllib.request.Request(addr + "/quit", data=b"", method="POST")
         with urllib.request.urlopen(req, timeout=10) as r:
             quit_body = json.loads(r.read())
-        check("A3 /quit 空体仍回 ok:true", quit_body.get("ok") is True, str(quit_body)[:80])
+        # 统一契约后 /quit 要有 {"from": ...}:空体属于参数非法,回 ok:false + 中文原因
+        check(
+            "A3 /quit 空体回 ok:false 并说明原因",
+            quit_body.get("ok") is False and "退出" in str(quit_body.get("err", "")),
+            str(quit_body)[:80],
+        )
         srv.shutdown()
         srv.server_close()
     finally:
@@ -308,14 +390,474 @@ def check_home_jobs() -> None:
             h.spawn("验收启动页", [sys.executable, "-c", "import sys; sys.exit(3)"], kind="launch")
             time.sleep(1.2)
             check("A5 launch 任务退出不联动主页", h.jobs[idx]["st"] == "done", str(h.jobs[idx]))
-            status, _, data = fetch(addr, "/jobs")
-            jobs = json.loads(data)["jobs"]
+            snap = webkit.sse_frame(addr, "jobs")
+            jobs = snap["jobs"]
             fields = {"idx", "st", "label", "line", "lines"}
             check("A5 任务状态板字段不变",
-                  status == 200 and jobs and fields <= set(jobs[0]),
+                  bool(jobs) and fields <= set(jobs[0]),
                   f"{jobs[:1]}")
             alive = fetch(addr, "/ping")[0] == 200
             check("A5 主页在 launch 任务退出后仍存活", alive)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def check_home_inline_queue() -> None:
+    """A6:内联任务串行排队时状态行要说清在等谁,运行中/OCR 进度要实时更新。
+
+    旧实现只有一句「排队/加载模型中…」(本地模型时代的残留),两个任务一起提交时
+    两个都停在这句上,用户无法判断是排队还是在跑,也不知道进度。
+    """
+    from jpsub import home as home_mod
+    from jpsub import pipeline
+
+    tmp = Path(tempfile.mkdtemp(prefix="webapp-queue-"))
+    orig = pipeline.run
+    order: list[str] = []
+    opened: list[bool] = []
+    gates = {"aa": threading.Event(), "bb": threading.Event()}
+    fins = {"aa": threading.Event(), "bb": threading.Event()}
+
+    def fake_run(req):
+        name = req.extract.work.name
+        order.append(name)
+        opened.append(req.open_editor)
+        gates[name].wait(5)  # 由测试放行,精确控制状态行检查时机
+        for i in range(2):
+            if req.extract.progress:
+                req.extract.progress(i + 1, 2)
+        fins[name].wait(5)  # 停在最后一帧上,便于断言状态行
+
+    pipeline.run = fake_run
+    try:
+        h = build_home(tmp)
+        for name in ("aa", "bb"):
+            h._spawn_inline(
+                pipeline.RunRequest(
+                    extract=pipeline.ExtractRequest(
+                        video=h.root / f"{name}.mp4", work=h.root / name
+                    )
+                ),
+                "OCR",
+            )
+        first, second = h.jobs[-2], h.jobs[-1]
+        check("A6 第二个任务提示在排队", "排队中" in second["line"], second["line"])
+        check("A6 排队任务不冒充在跑", "运行中" not in second["line"], second["line"])
+        time.sleep(0.2)
+        check("A6 运行中任务状态行更新", first["line"] == "运行中…", first["line"])
+        check("A6 排队任务保持排队提示", "排队中" in second["line"], second["line"])
+        gates["aa"].set()
+        time.sleep(0.2)
+        check("A6 OCR 进度写到状态行", first["line"] == "OCR 2/2 帧", first["line"])
+        fins["aa"].set()
+        gates["bb"].set()
+        time.sleep(0.2)
+        check("A6 前一个完成后后一个接着跑", second["line"] == "OCR 2/2 帧", second["line"])
+        fins["bb"].set()
+        time.sleep(0.4)
+        check("A6 两个任务串行跑完", order == ["aa", "bb"], str(order))
+        check(
+            "A6 完成后状态行显示已完成",
+            [j["line"] for j in (first, second)] == ["已完成", "已完成"],
+            str([j["line"] for j in (first, second)]),
+        )
+        check("A6 网页任务不开译文调整器", opened == [False, False], str(opened))
+        check(
+            "A6 已去掉加载模型旧提示",
+            all("加载模型" not in j["line"] for j in h.jobs),
+            str([j["line"] for j in h.jobs]),
+        )
+    finally:
+        pipeline.run = orig
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def check_home_job_labels() -> None:
+    """A6:任务列表里的名字必须就是用户点的那个按钮的文案(全过程一致),
+    不能出现点「重新OCR」却显示「抽帧」这类对不上的情况。"""
+    from jpsub import pipeline
+
+    tmp = Path(tempfile.mkdtemp(prefix="webapp-labels-"))
+    orig_run = pipeline.run
+    pipeline.run = lambda req: None  # 内联任务不真跑,只看任务名
+    try:
+        h = build_home(tmp)
+        srv = srv_of(h)
+        addr = f"http://127.0.0.1:{srv.server_address[1]}"
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        video = h.root / "aa.mp4"
+        video.write_bytes(b"")
+        spawned: list[str] = []
+        h.spawn = lambda desc, cmd, label="", kind="long", show=False: (
+            spawned.append(label) or 0
+        )
+        try:
+            # 显式端点:动作在路径里,请求体只有具名字段
+            cases = (
+                ("/job/run", {"force": True, "label": "重新OCR翻译", "path": str(video)}, "重新OCR翻译"),
+                ("/job/extract", {"force": True, "notrans": True, "label": "重新OCR", "path": str(video)}, "重新OCR"),
+                ("/job/run", {"notrans": True, "label": "OCR", "path": str(video)}, "OCR"),
+                ("/job/download", {"notrans": True, "label": "下载不翻译", "url": "sm1"}, "下载不翻译"),
+            )
+            for path, payload, _want in cases:
+                _post_json(addr, path, payload)
+            time.sleep(0.6)
+            inline = [j["label"] for j in h.jobs]
+            for i, (_path, _payload, want) in enumerate(cases[:3]):
+                check(
+                    f"A6 内联任务名等于按钮文案「{want}」",
+                    i < len(inline) and inline[i].endswith(want),
+                    str(inline),
+                )
+            check(
+                "A6 子进程任务名等于按钮文案「下载不翻译」",
+                spawned and spawned[-1].endswith("下载不翻译"),
+                str(spawned),
+            )
+            # 没有 label(旧前端/命令行调用)时退回子命令默认名,不能变成空名
+            _post_json(addr, "/job/run", {"path": str(video)})
+            time.sleep(0.4)
+            check(
+                "A6 缺按钮文案时回退默认任务名",
+                h.jobs[-1]["label"].endswith("翻译"),
+                h.jobs[-1]["label"],
+            )
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        pipeline.run = orig_run
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _post_json(addr: str, path: str, payload: dict) -> dict:
+    req = urllib.request.Request(
+        addr + path, method="POST", data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=40) as r:
+        return json.loads(r.read())
+
+
+def check_api_config() -> None:
+    """A5:主页「AI 接口」三组配置存在 .env,切换/保存只动 AI 相关行。"""
+    from jpsub import settings
+
+    tmp = Path(tempfile.mkdtemp(prefix="webapp-apicfg-"))
+    env = tmp / ".env"
+    env.write_text(
+        'X_KEEP = "keep"  # 别的配置\n'
+        'API_BASE = "http://old/v1"\n'
+        'API_KEY = "old-key"  # 行尾注释\n'
+        'MODEL = "old-model"\n',
+        encoding="utf-8",
+    )
+    saved_root = settings.program_root
+    keys = [*settings.profile_keys(1), *settings.profile_keys(2),
+            *settings.profile_keys(3), "AI_PROFILE"]
+    saved = {k: getattr(settings, k) for k in keys}
+    try:
+        settings.program_root = lambda: tmp
+        settings._load_user_settings()  # 让 settings 读临时 .env,而不是项目根的
+        settings.apply_profile()
+        h = build_home(tmp)
+        srv = srv_of(h)
+        addr = f"http://127.0.0.1:{srv.server_address[1]}"
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            status, _, data = fetch(addr, "/api-config")
+            got = json.loads(data)
+            check("A5 GET /api-config 返回三组与生效来源",
+                  status == 200 and got["ok"] and len(got["profiles"]) == 3
+                  and got["profiles"][0]["api_base"] == "http://old/v1"
+                  and {"current", "source", "effective_base", "effective_model"} <= set(got),
+                  str(got)[:200])
+            status, _, udata = fetch(addr, "/usage")
+            check("A5 GET /usage 返回用量文本",
+                  status == 200 and "text" in json.loads(udata), udata[:80])
+
+            three = [
+                {"slot": 1, "api_base": "http://p1/v1", "api_key": "k1", "model": "m1"},
+                {"slot": 2, "api_base": "http://p2/v1", "api_key": "k2", "model": "m2"},
+                {"slot": 3, "api_base": "", "api_key": "", "model": ""},
+            ]
+            saved_ok = _post_json(addr, "/api-config", {"profiles": three, "current": 2})["ok"]
+            text = env.read_text(encoding="utf-8")
+            check("A5 POST 三组写回 .env",
+                  saved_ok and 'API_BASE_2 = "http://p2/v1"' in text
+                  and 'API_KEY_3 = ""' in text and 'AI_PROFILE = "2"' in text, text)
+            check("A5 保存不碰其它配置行", 'X_KEEP = "keep"  # 别的配置' in text)
+            check("A5 已有键原地改值(保留行尾注释)",
+                  'API_KEY = "k1"  # 行尾注释' in text, text)
+            check("A5 切换当前组立即生效",
+                  settings.current_profile() == 2 and settings.MODEL == "m2",
+                  f"{settings.current_profile()} {settings.MODEL}")
+
+            bad = _post_json(addr, "/api-config", {
+                "profiles": [{"slot": 1, "api_base": "", "api_key": "", "model": ""}],
+                "current": 1,
+            })
+            check("A5 当前组缺端点/模型拒绝保存", bad["ok"] is False, str(bad))
+            bad2 = _post_json(addr, "/api-config", {"profiles": [], "current": 1})
+            check("A5 空配置拒绝保存", bad2["ok"] is False, str(bad2))
+            bad3 = _post_json(addr, "/api-config", {"profiles": three, "current": 9})
+            check("A5 当前组越界拒绝保存", bad3["ok"] is False, str(bad3))
+
+            t = _post_json(addr, "/api-test",
+                           {"slot": 1, "api_base": "http://127.0.0.1:1/v1",
+                            "api_key": "k", "model": "m"})
+            check("A5 测试连接失败返回可读原因",
+                  t["ok"] is False and ("Connection refused" in t["err"] or "urlopen" in t["err"]),
+                  str(t))
+            t2 = _post_json(addr, "/api-test",
+                            {"slot": 3, "api_base": "", "api_key": "", "model": ""})
+            check("A5 空组测试连接提示补全",
+                  t2["ok"] is False and "都要填" in t2["err"], str(t2))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        settings.program_root = saved_root
+        for k, v in saved.items():
+            setattr(settings, k, v)
+        settings._load_user_settings()  # 恢复项目根 .env 的值
+        settings.apply_profile()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def check_config_paths() -> None:
+    """A5:配置/状态文件一律落程序根目录,不再写用户主目录 ~/.jpsub。"""
+    from jpsub import aiassist, download, ocr, pipeline, settings, upload
+
+    root = settings.program_root()
+    data = root / "data"
+    check("A5 用量统计落 data/",
+          aiassist.usage_path() == data / "usage.json", str(aiassist.usage_path()))
+    check("A5 百度 OCR 额度状态落 data/",
+          ocr.BaiduOcrEngine._state_file() == data / "baidu_ocr_state.json",
+          str(ocr.BaiduOcrEngine._state_file()))
+    check("A5 投稿 cookies 默认落 data/",
+          upload.cookie_path() == data / "cookies.json", str(upload.cookie_path()))
+    ignored = (root / ".gitignore").read_text(encoding="utf-8").splitlines()
+    check("A5 data/ 已 gitignore", "/data/" in ignored, str(ignored[-8:]))
+    # 翻译侧与下载侧(写 info.txt 时替换)必须读同一份程序根 glossary.txt
+    empty = root / "no_such_work"
+    check("A5 翻译侧术语表 = 程序根 glossary.txt",
+          pipeline.load_glossary(empty) == download._load_glossary(),
+          f"{len(pipeline.load_glossary(empty))} vs {len(download._load_glossary())}")
+    # info.txt 只有原简介与标签过术语表:标题/原作者是源站原文(替换后对不上原投稿)
+    raw_title, raw_tags, raw_uploader = "淫夢を語る", ["淫夢"], "淫夢投稿者"
+    txt = download.render_info(
+        {
+            "title": raw_title,
+            "uploader": raw_uploader,
+            "description": "ホモ\nhttps://mega.nz/x",
+            "tags": raw_tags,
+            "upload_date": "20240102",
+            "webpage_url": "https://www.nicovideo.jp/watch/sm1?track=1",
+        },
+        vid="sm1",
+        url="",
+    )
+    check("A5 下载 info 的标题/原作者保留原文",
+          f"原标题:{raw_title}" in txt and f"原作者:{raw_uploader}" in txt,
+          txt.replace("\n", " | ")[:160])
+    check("A5 下载 info 的原简介/标签过术语表",
+          f"标签:{download.glossary_sub(raw_tags[0])}" in txt
+          and f"原简介:{download.glossary_sub('ホモ')}" in txt,
+          txt.replace("\n", " | ")[:160])
+    check("A5 下载 info 剔除网盘行", "mega.nz" not in txt, txt)
+    if download.glossary_sub("淫夢") != "淫夢":
+        check("A5 下载 info 标签不残留敏感词原文", "淫夢," not in txt, txt)
+
+    # 文本级替换(/info-save 用):只动原简介段与标签行
+    got = download.glossary_sub_info(
+        "https://www.nicovideo.jp/watch/sm1\n"
+        "原标题:淫夢を語る\n"
+        "原作者:淫夢投稿者\n"
+        "投稿时间:2024-01-02\n"
+        "原简介:ホモの話\n"
+        "続きの行 淫夢\n"
+        "标签:淫夢,ホモ\n"
+    )
+    check("A5 info 文本替换只覆盖原简介段与标签行",
+          "原标题:淫夢を語る" in got and "原作者:淫夢投稿者" in got
+          and "https://www.nicovideo.jp/watch/sm1" in got
+          and download.glossary_sub("原简介:ホモの話") in got
+          and f"标签:{download.glossary_sub('淫夢,ホモ')}" in got,
+          got.replace("\n", " | "))
+
+    tmp = Path(tempfile.mkdtemp(prefix="webapp-cfg-"))
+    try:
+        h = build_home(tmp)
+        srv = srv_of(h)
+        addr = f"http://127.0.0.1:{srv.server_address[1]}"
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            got = json.loads(fetch(addr, "/glossary?scope=global&name=")[2])
+            prog = root / "glossary.txt"
+            check("A5 主页术语表全局指向程序根",
+                  got["ok"] and got["path"] == str(prog)
+                  and got["text"] == prog.read_text(encoding="utf-8"),
+                  str(got.get("path")))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def check_bili_login() -> None:
+    """A5:主页「登录B站」——只复用浏览器 cookie,不扫码;解析/校验/落盘/错误路径。"""
+    from jpsub import bili_login
+    from jpsub import settings as settings_mod
+    from jpsub import upload as upload_mod
+
+    tmp = Path(tempfile.mkdtemp(prefix="webapp-login-"))
+    real_cookie_path = upload_mod.cookie_path
+    real_env_path = settings_mod.env_path
+    # 登录态真源是程序根 .env 的 BILI_COOKIE,派生物是 data/cookies.json;
+    # 测试两个都要指到临时目录,不能改真实 .env / 真实 cookies
+    upload_mod.cookie_path = lambda: tmp / "data" / "cookies.json"
+    settings_mod.env_path = lambda: tmp / ".env"
+    (tmp / ".env").write_text('UPLOAD_TID = 22\n', encoding="utf-8")
+    try:
+        h = build_home(tmp)
+        srv = srv_of(h)
+        addr = f"http://127.0.0.1:{srv.server_address[1]}"
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            got = post_json(addr, "/login-cookie", {"cookie": ""})
+            check("A5 登录:空 cookie 被拒", not got.get("ok") and "cookie" in got.get("err", ""), str(got))
+
+            got = post_json(addr, "/login-cookie", {"cookie": "bili_jct=1"})
+            check("A5 登录:缺 SESSDATA 被拒",
+                  not got.get("ok") and "SESSDATA" in got.get("err", ""), str(got))
+
+            # 校验用 stub:断言「先校验、通过才落盘」,不依赖网络与真实账号
+            seen = {}
+            real_verify = bili_login.verify
+
+            def fake_verify(cookies, s=None):
+                seen["names"] = [c["name"] for c in cookies]
+                return "测试用户"
+
+            bili_login.verify = fake_verify
+            try:
+                got = post_json(
+                    addr, "/login-cookie",
+                    {"cookie": "SESSDATA=abc; bili_jct=def; DedeUserID=42"},
+                )
+            finally:
+                bili_login.verify = real_verify
+            cp = tmp / "data" / "cookies.json"
+            saved = json.loads(cp.read_text(encoding="utf-8")) if cp.is_file() else {}
+            env = (tmp / ".env").read_text(encoding="utf-8")
+            check("A5 登录:写 .env 的 BILI_COOKIE 并派生 cookies.json",
+                  got.get("ok") and got.get("uname") == "测试用户"
+                  and seen["names"] == ["SESSDATA", "bili_jct", "DedeUserID"]
+                  and 'BILI_COOKIE = "SESSDATA=abc; bili_jct=def; DedeUserID=42"' in env
+                  and "UPLOAD_TID = 22" in env  # 其余行逐字保留
+                  and [c["name"] for c in saved["cookie_info"]["cookies"]]
+                  == ["SESSDATA", "bili_jct", "DedeUserID"]
+                  and "token_info" in saved,
+                  f"{got} / env={env[:120]!r}")
+
+            got = json.loads(fetch(addr, "/bili-cookie")[2])
+            check("A5 登录:弹窗能读到 .env 里已存的 cookie",
+                  got["ok"] and got["cookie"].startswith("SESSDATA=abc")
+                  and got["path"] == str(tmp / ".env"), str(got)[:120])
+
+            # bili.py 能直接读这份文件(login_by_cookies 的入参形状)
+            from jpsub.bili import BiliBili
+
+            class _D:
+                pass
+
+            b = BiliBili(_D())
+            b.persistence_path = str(cp)
+            b.load()
+            check("A5 登录:cookies.json 可被 bili.py 读取",
+                  b.cookies and b.access_token == "" and b.refresh_token == "",
+                  str(b.cookies)[:80])
+        finally:
+            srv.shutdown()
+    finally:
+        upload_mod.cookie_path = real_cookie_path
+        settings_mod.env_path = real_env_path
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # 解析器:浏览器复制的三种形状都要认
+    netscape = (
+        "# Netscape HTTP Cookie File\n"
+        ".bilibili.com\tTRUE\t/\tFALSE\t1900000000\tSESSDATA\ta\n"
+        ".bilibili.com\tTRUE\t/\tFALSE\t1900000000\tbili_jct\tb\n"
+    )
+    cases = {
+        "分号": "SESSDATA=a; bili_jct=b",
+        "换行": "SESSDATA=a\nbili_jct=b",
+        "cookies.json": '{"cookie_info": {"cookies": [{"name": "SESSDATA", "value": "a"}]}}',
+        "cookies.txt": netscape,
+    }
+    got = {k: [c["name"] for c in bili_login.parse_cookie_string(v)] for k, v in cases.items()}
+    check("A5 登录:cookie 四种粘贴形状都能解析",
+          got == {"分号": ["SESSDATA", "bili_jct"], "换行": ["SESSDATA", "bili_jct"],
+                  "cookies.json": ["SESSDATA"], "cookies.txt": ["SESSDATA", "bili_jct"]},
+          str(got))
+
+def check_info_edit() -> None:
+    """A5:主页「复制info」弹窗——读全文(含标签行)、编辑后写回、标签同步、越界名拒绝。"""
+    from jpsub import download
+
+    tmp = Path(tempfile.mkdtemp(prefix="webapp-info-"))
+    try:
+        h = build_home(tmp)
+        work = tmp / "out" / "sm1.jpsub"
+        work.mkdir(parents=True)
+        info = work / "info.txt"
+        info.write_text("标题: 原标题\n标签: A,B\n", encoding="utf-8")
+        srv = srv_of(h)
+        addr = f"http://127.0.0.1:{srv.server_address[1]}"
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            got = json.loads(fetch(addr, "/info?name=sm1.jpsub")[2])
+            check("A5 /info 返回全文含标签行",
+                  got["ok"] and "标签: A,B" in got["text"], str(got)[:120])
+
+            new = "标题: 改后标题\n标签: C,D\n"
+            saved = _post_json(addr, "/info-save", {"name": "sm1.jpsub", "text": new})
+            check("A5 /info-save 写回 info.txt",
+                  saved["ok"] and info.read_text(encoding="utf-8") == new,
+                  repr(info.read_text(encoding="utf-8")))
+
+            tags = json.loads(fetch(addr, "/tags?name=sm1.jpsub")[2])["tags"]
+            check("A5 改标签行后 /tags 同步", tags == ["C", "D"], str(tags))
+
+            # 保存时按程序根 glossary.txt 替换敏感词,只动原简介段与标签行,
+            # 标题/原作者等源站原文不动;替换后的文本回传
+            raw = (
+                "原标题: 淫夢を語る\n"
+                "原作者: 淫夢投稿者\n"
+                "原简介: ホモの話\n"
+                "标签: 淫夢,ホモ\n"
+            )
+            rep = _post_json(addr, "/info-save", {"name": "sm1.jpsub", "text": raw})
+            on_disk = info.read_text(encoding="utf-8")
+            check("A5 /info-save 只替换原简介与标签里的敏感词",
+                  rep["ok"] and rep["replaced"]
+                  and "原标题: 淫夢を語る" in on_disk
+                  and "原作者: 淫夢投稿者" in on_disk
+                  and f"原简介: {download.glossary_sub('ホモの話')}" in on_disk
+                  and f"标签: {download.glossary_sub('淫夢,ホモ')}" in on_disk
+                  and rep["text"] == on_disk, on_disk)
+
+            bad = _post_json(addr, "/info-save", {"name": "../x", "text": "z"})
+            check("A5 /info-save 拒绝越界名", bad["ok"] is False, str(bad))
+            no = _post_json(addr, "/info-save", {"name": "nope", "text": "z"})
+            check("A5 /info-save 无工作目录回 ok:false", no["ok"] is False, str(no))
         finally:
             srv.shutdown()
             srv.server_close()
@@ -332,12 +874,19 @@ def main() -> int:
     check_sources()
     check_import_isolation()
     check_http(names)
+    check_upload_routes()
     if not args.only or "edit" in names:
         check_idle_quit()
     if not args.only or "edit" in names:
         check_request_semantics()
     if not args.only or "home" in names:
         check_home_jobs()
+        check_home_inline_queue()
+        check_home_job_labels()
+        check_config_paths()
+        check_info_edit()
+        check_bili_login()
+        check_api_config()
 
     total = PASSES + len(FAILS)
     print(f"\n通过 {PASSES} 项,失败 {len(FAILS)} 项(共 {total} 项)")

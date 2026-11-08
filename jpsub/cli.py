@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from pathlib import Path
 
 from . import ai, handoff, pipeline, settings, utils, workdir
@@ -138,15 +139,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         a.add_argument("--api-key", help="默认 $JPSUB_API_KEY/$OPENAI_API_KEY")
         a.add_argument("--model", help="模型名,默认 $JPSUB_MODEL")
         a.add_argument(
-            "--preset",
-            default=None,
-            help="使用已保存的 API 配置预设(~/.jpsub/api-presets.json;默认用当前选中项)",
-        )
-        a.add_argument(
             "--glossary",
             type=Path,
             default=None,
-            help="名词对照表文件(默认读 ~/.jpsub/glossary.txt、工作目录 glossary.txt 与 settings.GLOSSARY_FILE)",
+            help="名词对照表文件(默认读程序根 glossary.txt、工作目录 glossary.txt 与 settings.GLOSSARY_FILE)",
         )
         a.add_argument(
             "--batch-size",
@@ -168,7 +164,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "--prompt",
             type=Path,
             default=None,
-            help="翻译提示词文件(默认 settings.PROMPT_FILE,内置默认);支持 {src}/{tgt}/{punct} 占位",
+            help="翻译提示词文件(默认 settings.PROMPT_FILE,再默认程序根目录 prompts/bb.txt);支持 {src}/{tgt}/{punct} 占位",
         )
 
     def add_style(a):
@@ -405,7 +401,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     pr.add_argument(
         "--instruct",
         default=None,
-        help="校对要求(默认「保持原意、人物语气和字幕长度,修正错译、漏译和不自然表达。」)",
+        help="校对要求(默认三条:保持原意/语气/长度、修正错译漏译与照搬语序、不改编号与行数)",
     )
     pr.add_argument(
         "--dry-run",
@@ -414,20 +410,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     add_api(pr)
     pr.set_defaults(batch_size=10)  # 校对每批行数(默认 10),复用 add_api 的 --batch-size
-
-    ps = sub.add_parser("preset", help="管理 API 配置预设(~/.jpsub/api-presets.json)")
-    pss = ps.add_subparsers(dest="preset_cmd")
-    pss.add_parser("list", help="列出全部预设与当前选中项")
-    ps_add = pss.add_parser("add", help="保存/覆盖一组预设")
-    ps_add.add_argument("name", help="预设名")
-    ps_add.add_argument("--api-base")
-    ps_add.add_argument("--api-key")
-    ps_add.add_argument("--model")
-    ps_add.add_argument("--no-select", action="store_true", help="保存但不切换为当前组")
-    ps_use = pss.add_parser("use", help="切换当前预设")
-    ps_use.add_argument("name")
-    ps_del = pss.add_parser("del", help="删除预设")
-    ps_del.add_argument("name")
 
     gl = sub.add_parser(
         "glossary", help="术语表:从工作目录原文自动识别候选角色名"
@@ -556,7 +538,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
 
     up = sub.add_parser("upload", help="把工作目录成品投稿到 B 站")
-    up.add_argument("work", type=Path, help="工作目录(含视频/info.txt/cover.jpg)")
+    up.add_argument(
+        "work",
+        type=Path,
+        nargs="?",
+        help="工作目录(含视频/info.txt/cover.jpg);--login 时可省略",
+    )
     up.add_argument("--title", help="稿件标题(默认 info.txt 原标题的 AI 译文)")
     up.add_argument("--desc", help="稿件简介(默认 info.txt 组装)")
     up.add_argument("--tags", help="逗号分隔标签(默认 settings.UPLOAD_TAGS)")
@@ -564,7 +551,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     up.add_argument(
         "--delay", type=int, help="定时发布:从现在起延迟秒数(默认 settings.UPLOAD_DELAY)"
     )
-    up.add_argument("--login", action="store_true", help="扫码登录(biliup-rs),保存 cookies")
+    up.add_argument(
+        "--login",
+        action="store_true",
+        help="登录 B 站:复用浏览器里的 cookie,校验后存 data/cookies.json",
+    )
+    up.add_argument(
+        "--cookie",
+        default=None,
+        help="配合 --login:浏览器里复制的 cookie(SESSDATA=...; bili_jct=...);- 表示读 stdin",
+    )
 
     d = sub.add_parser(
         "download",
@@ -669,7 +665,6 @@ def _translate_request(args) -> pipeline.TranslateRequest:
         api_base=getattr(args, "api_base", None),
         api_key=getattr(args, "api_key", None),
         model=getattr(args, "model", None),
-        preset=getattr(args, "preset", None),
         cache=getattr(args, "cache", None),
         force=getattr(args, "force", False),
         long=getattr(args, "long", False),
@@ -706,6 +701,9 @@ def _run_request(args) -> pipeline.RunRequest:
         or getattr(args, "selected_only", False)
     ):
         req.translate = _translate_request(args)
+        if getattr(args, "command", "run") != "run":
+            # extract 的 --force 只重跑 OCR(docs/cli.md):已译句子沿用,不整片重翻
+            req.translate.force = False
         req.render = _render_request(args)
     req.burn = getattr(args, "burn", False)
     req.batch = getattr(args, "batch", False)
@@ -1005,9 +1003,17 @@ def _proofread(args) -> Path:
     workdir.WorkDir.at(work).backup(seg_file)  # 校对会覆盖译文,先备份
     cfg = ai.resolve_config(args)
     bs = max(1, min(1000, args.batch_size))
+    glossary = pipeline.load_glossary(work, getattr(args, "glossary", None))
+    if glossary:
+        print(f"名词对照表:{len(glossary)} 条(术语不许被校对改掉)")
     print(f"校对 {len(rows)} 条,每批 {bs} 条...")
     out = ai.proofread(
-        rows, cfg, batch_size=bs, prompt=args.instruct, quiet=False
+        rows,
+        cfg,
+        batch_size=bs,
+        prompt=args.instruct,
+        quiet=False,
+        glossary=glossary or None,
     )
     changed = 0
     it = iter(out)
@@ -1037,49 +1043,6 @@ def _usage(args) -> None:
         print(json.dumps(data, ensure_ascii=False, indent=1))
     else:
         print(_a.usage_summary(data))
-
-
-def _preset(args) -> None:
-    """管理 API 配置预设。"""
-    from . import aiassist as _a
-
-    cmd = getattr(args, "preset_cmd", None)
-    d = _a.load_presets()
-    if cmd in (None, "list"):
-        cur = d.get("current") or "(未选中)"
-        if not d["presets"]:
-            print("暂无预设。用 jpsub preset add <名> --api-base ... --api-key ... --model ...")
-            return
-        print(f"当前预设:{cur}")
-        for name, cfg in d["presets"].items():
-            mark = "*" if name == d["current"] else " "
-            print(
-                f" {mark} {name}: base={cfg.get('api_base') or '(空)'} "
-                f"model={cfg.get('model') or '(空)'} key={'***' if cfg.get('api_key') else '(空)'}"
-            )
-        return
-    if cmd == "add":
-        _a.set_preset(
-            args.name,
-            {"api_base": args.api_base, "api_key": args.api_key, "model": args.model},
-            select=not args.no_select,
-        )
-        print(f"已保存预设 {args.name}")
-        return
-    if cmd == "use":
-        if not _a.get_preset(args.name):
-            raise SystemExit(f"错误:不存在预设 {args.name}")
-        d = _a.load_presets()
-        d["current"] = args.name
-        _a.save_presets(d)
-        print(f"当前预设 -> {args.name}")
-        return
-    if cmd == "del":
-        if not _a.delete_preset(args.name):
-            raise SystemExit(f"错误:不存在预设 {args.name}")
-        print(f"已删除预设 {args.name}")
-        return
-    raise SystemExit(f"错误:未知 preset 子命令 {cmd}")
 
 
 def _glossary(args) -> None:
@@ -1151,7 +1114,7 @@ def run(argv: list[str] | argparse.Namespace | None = None) -> Path | None:
         "extract", "render", "run", "status", "translate", "text",
         "mask", "maskapply", "voice", "edit", "home", "download", "upload",
         "import", "submerge", "layout", "convert", "proofread", "usage",
-        "preset", "glossary",
+        "glossary",
     }
     if isinstance(argv, list) and argv and argv[0] not in _SUBS:
         from pathlib import Path as _Path
@@ -1217,8 +1180,6 @@ def _dispatch(args) -> Path | None:
         return _proofread(args)
     if args.command == "usage":
         return _usage(args)
-    if args.command == "preset":
-        return _preset(args)
     if args.command == "glossary":
         return _glossary(args)
     if args.command == "status":
@@ -1284,6 +1245,14 @@ def _dispatch(args) -> Path | None:
     if args.command == "upload":
         from . import upload as _up
 
+        if args.login:  # 登录不需要工作目录
+            text = args.cookie
+            if text == "-":
+                text = sys.stdin.read()
+            _up.login(text)
+            return None
+        if args.work is None:
+            raise SystemExit("错误:upload 需要工作目录(或加 --login 只做登录)")
         work = args.work
         if not work.exists():  # 裸条目名(批量脚本 upload <名>)按 output/ 下的条目找
             cand = workdir.WorkDir.output_root().root / work.name
@@ -1291,9 +1260,6 @@ def _dispatch(args) -> Path | None:
                 work = cand
         if not work.is_dir():
             raise SystemExit(f"错误:找不到工作目录 {work}")
-        if args.login:
-            _up.login()
-            return None
         return _up.upload(
             work,
             title=args.title, desc=args.desc, tags=args.tags,

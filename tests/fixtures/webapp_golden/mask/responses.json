@@ -6,8 +6,8 @@
    "status": 200,
    "ctype": "text/html; charset=utf-8",
    "sha_len": [
-    22780,
-    "b8978d773ba2921cb62d4a434b831c5d53911c2f8db99f071d1b077152b3abb1"
+    3499,
+    "0e4207fdd61805e48a719ad2b277761d7774a9fc0ad2da123445e99c22dba13a"
    ],
    "body": null
   },
@@ -24,13 +24,6 @@
    "status": 200,
    "ctype": "application/json",
    "body": "{\"ok\": true, \"names\": []}"
-  },
-  {
-   "method": "GET",
-   "path": "/apply-status",
-   "status": 200,
-   "ctype": "application/json",
-   "body": "{\"msg\": \"空闲\"}"
   },
   {
    "method": "GET",

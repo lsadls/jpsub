@@ -6,8 +6,8 @@
    "status": 200,
    "ctype": "text/html; charset=utf-8",
    "sha_len": [
-    26758,
-    "fdf92759ce5d04938edb6c680e235764e21a3396e6a095a6e182a9a85091573c"
+    5159,
+    "cdfd2a2c80aa236484b899e69e62758259b03af6fe61bc940c1817b49cc4c328"
    ],
    "body": null
   },
@@ -17,13 +17,6 @@
    "status": 200,
    "ctype": "application/json",
    "body": "{}"
-  },
-  {
-   "method": "GET",
-   "path": "/trstatus",
-   "status": 200,
-   "ctype": "application/json",
-   "body": "{\"busy\": false, \"log\": []}"
   },
   {
    "method": "GET",

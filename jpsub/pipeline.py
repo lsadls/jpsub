@@ -45,18 +45,19 @@ class ExtractRequest:
     cache: Path | None = None  # 翻译缓存路径(None = 工作目录内)
     engine: object | None = None  # OCR 引擎;None = 按 settings 构造
     quiet: bool = False
+    progress: object | None = None  # 可选 OCR 进度回调(done,total),主页任务板用
 
 
 @dataclass
 class TranslateRequest:
     """segments.json 的待翻句子 → AI → 写回 segments.json 与缓存。"""
 
-    work: Path
-    cfg: dict | None = None  # 完整 API 配置;None = 由 api_* 与预设/环境解析
+    work: Path | None = None  # None = 由 video 推断(主页「翻译」只带视频路径)
+    video: Path | None = None
+    cfg: dict | None = None  # 完整 API 配置;None = 由 api_* 与 .env 当前组解析
     api_base: str | None = None
     api_key: str | None = None
     model: str | None = None
-    preset: str | None = None
     cache: Path | None = None
     force: bool = False
     long: bool = False
@@ -92,6 +93,9 @@ class RunRequest:
     render: RenderRequest | None = None  # None = 单视频模式交给译文调整器
     burn: bool = False
     batch: bool = False
+    # 翻译完是否同步打开译文调整器。CLI 期望打开并阻塞到用户关窗;网页任务必须关掉,
+    # 否则 editor() 会一直占着主页唯一的任务线程,后续任务全部无限排队
+    open_editor: bool = True
 
 
 # ---- OCR ----
@@ -138,11 +142,17 @@ def ocr_many(engine, paths: list[Path], quiet: bool = False, on_item=None) -> li
     return out
 
 
-def ocr_dedup(engine, items: list[tuple[bytes, Path]], on_text=None) -> list[str]:
+def ocr_dedup(
+    engine,
+    items: list[tuple[bytes, Path]],
+    on_text=None,
+    progress=None,
+) -> list[str]:
     """按文字掩膜去重:同一画面复用已识别文本,只为新画面跑推理。
 
     `items` 是 [(掩膜字节, 帧路径), ...],返回与 items 等长的文本列表。
     on_text(帧路径, 文本) 每识别完一帧回调一次,供上层增量落盘缓存。
+    progress(已完成帧数, 去重后总帧数) 供主页任务板显示 OCR 进度。
 
     粗掩膜可能把不同画面压成同一字节(如深底居中暗字的说明卡,暗字被
     亮度门槛剔除后只剩相同的人物轮廓),故对掩膜碰撞组再用未二值化的
@@ -167,11 +177,13 @@ def ocr_dedup(engine, items: list[tuple[bytes, Path]], on_text=None) -> list[str
         if k not in path_of:
             path_of[k] = p
             uniq.append(k)
-    texts = ocr_many(
-        engine,
-        [path_of[k] for k in uniq],
-        on_item=lambda i, t: on_text(path_of[uniq[i]], t) if on_text else None,
-    )
+    def _item(i: int, t: str) -> None:
+        if on_text:
+            on_text(path_of[uniq[i]], t)
+        if progress:
+            progress(i + 1, len(uniq))
+
+    texts = ocr_many(engine, [path_of[k] for k in uniq], on_item=_item)
     saved = len(items) - len(uniq)
     if saved:
         print(f"重复画面去重:识别 {len(uniq)}/{len(items)} 帧,省 {saved} 次 OCR")
@@ -260,6 +272,9 @@ def _dbg_spans(spans, paths):
     )
 
 
+# 长文拆句分时长的句末停顿等价字数:一个句末标点约等于多读两个字的停顿
+_PAUSE_CHARS = 2.0
+
 _NO_TEXT = "\x00"  # 缓存哨兵:确认识别过且无字;空串/缺失 = 未完成,续跑时重 OCR
 
 
@@ -273,19 +288,35 @@ def _cache_text(val: str) -> str:
     return "" if val == _NO_TEXT else val
 
 
-def _ocr_cache_meta() -> dict:
-    """OCR 缓存元数据:引擎/语言变化时旧缓存整体作废(如把 CHN_ENG 改成 JAP)。"""
-    return {
-        "v": 2,  # v2:空文本存 _NO_TEXT 哨兵;v1 的空串是真实无字,加载时迁移
+def _ocr_cache_meta(geom: dict | None = None) -> dict:
+    """OCR 缓存元数据:引擎/语言/抽帧几何变化时旧缓存整体作废。
+
+    缓存以帧文件名为键,而帧名是抽帧序号(frame_000001.jpg),不含任何几何信息。
+    只校验引擎/语言时,改了 --crop(如换成全屏 `--crop 1`)或 --fps 重跑,同一帧名
+    指向画面上完全不同的区域,旧识别文本会被套到新帧上,再按它分段翻译 —— 整片
+    字幕错位。故把抽帧几何(geom:crop/fps/start/end)一并纳入校验,几何变了即整批
+    作废重新识别。geom 缺省表示调用方没有几何信息(续跑同一批帧),此时不参与校验。
+    """
+    meta = {
+        "v": 3,  # v3:纳入抽帧几何;v2:空文本存 _NO_TEXT 哨兵;v1:空串是真实无字
         "provider": settings.OCR_PROVIDER,
         "language": settings.ocr_language(),
         "upscale": bool(settings.OCR_UPSCALE),
         "model": settings.OCR_MODEL,
     }
+    if geom:
+        meta["geom"] = geom
+    return meta
 
 
-def _load_ocr_cache(path: Path | None, force: bool) -> dict:
-    """读工作目录 OCR 缓存;--force 忽略;元数据(引擎/语言)不匹配则全部作废。"""
+def _load_ocr_cache(
+    path: Path | None, force: bool, geom: dict | None = None
+) -> dict:
+    """读工作目录 OCR 缓存;--force 忽略;元数据(引擎/语言/抽帧几何)不符则作废。
+
+    geom 传入时要求缓存里的几何完全一致(缺 geom 键的旧缓存也作废);不传时跳过
+    几何校验,供「同一批帧续跑」这类调用方使用。
+    """
     if not path or force or not path.exists():
         return {}
     try:
@@ -293,26 +324,38 @@ def _load_ocr_cache(path: Path | None, force: bool) -> dict:
     except (json.JSONDecodeError, OSError):
         return {}
     meta = data.get("__meta__") if isinstance(data, dict) else None
-    if not isinstance(meta, dict) or {
-        k: v for k, v in meta.items() if k != "v"
-    } != {k: v for k, v in _ocr_cache_meta().items() if k != "v"}:
-        return {}  # 引擎/语言变了,旧识别结果不可信
+    want = {k: v for k, v in _ocr_cache_meta(geom).items() if k != "v"}
+    got = (
+        {k: v for k, v in meta.items() if k != "v"} if isinstance(meta, dict) else None
+    )
+    if geom is None:
+        # 调用方没有几何信息(例如只用缓存里的帧名续跑):引擎/语言仍要匹配,
+        # 几何键不计入比较,否则带 geom 的缓存会被一律作废
+        want.pop("geom", None)
+        if got is not None:
+            got.pop("geom", None)
+    if got != want:
+        return {}  # 引擎/语言/抽帧几何变了,旧识别结果不可信
     data.pop("__meta__", None)
-    if meta.get("v") != 2:
+    if meta.get("v") not in (2, 3):
         # v1 旧缓存:空串 = 真实识别过但无字,迁移为哨兵
         data = {k: _cache_val(v) for k, v in data.items()}
     else:
-        # v2:空串 = 未完成占位(中断),当作不存在,续跑重 OCR
+        # v2/v3:空串 = 未完成占位(中断),当作不存在,续跑重 OCR
         data = {k: v for k, v in data.items() if v != ""}
     return data
 
 
-def _save_ocr_cache(path: Path | None, cache: dict) -> None:
-    if not path or not cache:
+def _save_ocr_cache(
+    path: Path | None, cache: dict, geom: dict | None = None
+) -> None:
+    # 空 cache 也要落盘:几何变了而这一轮没有帧要识别时,只有写出新 __meta__
+    # 才能让旧几何的缓存彻底失效,否则文件里留着旧 meta 会被下次误读
+    if not path:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        json.dumps({**cache, "__meta__": _ocr_cache_meta()}, ensure_ascii=False),
+        json.dumps({**cache, "__meta__": _ocr_cache_meta(geom)}, ensure_ascii=False),
         encoding="utf-8",
     )
 
@@ -324,9 +367,17 @@ def ocr_segments(
     paths, spans, masks, cores, frame_dur, offset = select_keyframes(req, extract_dir)
     key_idx = [k for _, _, k in spans]
     # 无字帧靠 predict 内部跳过 rec,空文本在 build_segments 里被丢弃,无需额外检测
-    # OCR 缓存:已识别过的帧序号/文本存工作目录,重跑时直接复用(--force 时忽略,全部重识别)
+    # OCR 缓存:已识别过的帧序号/文本存工作目录,重跑时直接复用(--force 时忽略,全部重识别)。
+    # 抽帧几何(crop/fps/start/end)一并进元数据:改了裁剪区或帧率后同序号帧的画面
+    # 完全不同,必须整批作废,否则旧识别文本会被套到新帧上导致字幕错位。
     ocr_cache_path = workdir.WorkDir.at(work).ocr_cache if work else None
-    ocr_cache: dict[str, str] = _load_ocr_cache(ocr_cache_path, req.force)
+    geom = {
+        "crop": str(req.crop),
+        "fps": req.fps,
+        "start": req.start,
+        "end": req.end,
+    }
+    ocr_cache: dict[str, str] = _load_ocr_cache(ocr_cache_path, req.force, geom)
     todo = [
         (masks[k].tobytes(), paths[k])
         for k in key_idx
@@ -337,17 +388,17 @@ def ocr_segments(
     # OCR 前先落盘占位(空串=未完成,中断重跑会重识别),缓存随时反映当前进度
     for _, p in todo:
         ocr_cache.setdefault(p.name, "")
-    _save_ocr_cache(ocr_cache_path, ocr_cache)
+    _save_ocr_cache(ocr_cache_path, ocr_cache, geom)
 
     def _flush(p: Path, text: str) -> None:
         """每识别完一帧就落盘缓存,中断重跑不用从头再识别。"""
         ocr_cache[p.name] = _cache_val(text)
-        _save_ocr_cache(ocr_cache_path, ocr_cache)
+        _save_ocr_cache(ocr_cache_path, ocr_cache, geom)
 
-    fresh = ocr_dedup(engine, todo, on_text=_flush) if todo else []
+    fresh = ocr_dedup(engine, todo, on_text=_flush, progress=req.progress) if todo else []
     for (mask, p), text in zip(todo, fresh):
         ocr_cache[p.name] = _cache_val(text)
-    _save_ocr_cache(ocr_cache_path, ocr_cache)
+    _save_ocr_cache(ocr_cache_path, ocr_cache, geom)
     texts = [_cache_text(ocr_cache.get(paths[k].name, "")) for k in key_idx]
     saved = 100 * (1 - len(key_idx) / max(1, len(paths)))
     print(f"停顿触发:识别 {len(key_idx)}/{len(paths)} 帧,省 {saved:.0f}% OCR")
@@ -410,14 +461,17 @@ def ocr_batch_stage(
     hashes = meta["hashes"]
 
     ocr_cache_path = workdir.WorkDir.at(work).ocr_cache
-    ocr_cache: dict[str, str] = _load_ocr_cache(ocr_cache_path, force)
+    # 阶段A 已把本批帧固化在 _batch/ 下,帧名固定对应这批画面;抽帧几何取自同批
+    # meta(阶段A 写),batch 换过裁剪区/帧率时几何变化即整批作废重识别
+    geom = {"crop": meta.get("crop"), "fps": fps, "start": meta.get("start")}
+    ocr_cache: dict[str, str] = _load_ocr_cache(ocr_cache_path, force, geom)
     todo = [(h, p) for h, p in zip(hashes, frames_) if p.name not in ocr_cache]
     if len(todo) < len(frames_):
         _say(f"OCR 缓存:复用 {len(frames_) - len(todo)} 帧,新识别 {len(todo)} 帧")
     # OCR 前先落盘占位(空串=未完成,中断重跑会重识别),缓存随时反映当前进度
     for _, p in todo:
         ocr_cache.setdefault(p.name, "")
-    _save_ocr_cache(ocr_cache_path, ocr_cache)
+    _save_ocr_cache(ocr_cache_path, ocr_cache, geom)
     # 按掩膜哈希去重:同一画面只识别一次
     uniq: dict[str, Path] = {}
     for h, p in todo:
@@ -428,7 +482,7 @@ def ocr_batch_stage(
     for i, p in enumerate(uniq_paths):
         fresh.append(_ocr_one(engine, p))
         ocr_cache[p.name] = _cache_val(fresh[-1])
-        _save_ocr_cache(ocr_cache_path, ocr_cache)
+        _save_ocr_cache(ocr_cache_path, ocr_cache, geom)
         if progress:
             progress(i + 1, len(uniq_paths))
     saved = len(todo) - len(uniq)
@@ -437,7 +491,7 @@ def ocr_batch_stage(
     text_of = dict(zip(uniq.keys(), fresh))
     for h, p in todo:
         ocr_cache[p.name] = _cache_val(text_of[h])
-    _save_ocr_cache(ocr_cache_path, ocr_cache)
+    _save_ocr_cache(ocr_cache_path, ocr_cache, geom)
     texts = [_cache_text(ocr_cache.get(p.name, "")) for p in frames_]
 
     timed = []
@@ -481,15 +535,20 @@ def save_work(
     wd = workdir.WorkDir.at(work)
     cache = TranslationCache(req.cache or wd.cache)
     comment_path = wd.comment  # download --comment 写入的视频描述
-    comment = (
-        comment_path.read_text(encoding="utf-8").strip()
-        if comment_path.exists()
-        else None
-    )
     seg_file = wd.segments
     orig_file = wd.segments_orig
+    old_meta = handoff.read_meta(seg_file) if seg_file.exists() else {}
+    # comment.txt 缺失或为空时沿用 segments.json 里已有的描述:重跑 OCR / 批量模式
+    # 否则会把 comment 写成 None/空串,翻译侧拿不到视频背景,译文质量下降
+    from_txt = (
+        comment_path.read_text(encoding="utf-8").strip()
+        if comment_path.exists()
+        else ""
+    )
+    comment = from_txt or old_meta.get("comment")
     if seg_file.exists():
-        # 已有识别结果:同键同原文的段保留旧 tr 快照(重跑免重翻,含 --force)
+        # 已有识别结果:同键同原文的段保留旧 tr 快照(重跑免重翻;--force 时
+        # 由 translate 的 force 全量覆盖,这里保留只为 extract --notrans 不丢译文)
         # 键用纯秒数表示(0.01s 精度),旧军方时间键体系已废弃
         old = {f"{s.start:.2f}-{s.end:.2f}": s for s in handoff.read_segments(seg_file)}
         for s in segs:
@@ -501,7 +560,7 @@ def save_work(
         segs,
         seg_file,
         comment=comment,
-        long=handoff.read_meta(seg_file).get("long") if seg_file.exists() else None,
+        long=old_meta.get("long"),
     )
     if fresh or not orig_file.exists():
         wd.save_orig(segs)  # OCR 原始备份(调整器「还原改动」用)
@@ -518,29 +577,15 @@ def save_work(
 
 
 def load_glossary(work: Path, extra: Path | None = None) -> dict[str, str]:
-    """加载名词对照表:全局 ~/.jpsub/glossary.txt + 工作目录 glossary.txt + settings 指定文件,
+    """加载名词对照表:程序根 glossary.txt + 工作目录 glossary.txt + settings 指定文件,
     extra 指定的文件优先级最高(后加载覆盖同名词条)。"""
-    paths = [Path.home() / ".jpsub" / "glossary.txt", Path(work) / "glossary.txt"]
+    paths = [settings.program_root() / "glossary.txt", Path(work) / "glossary.txt"]
     cfg_file = settings.GLOSSARY_FILE
     if cfg_file:
         paths.append(Path(cfg_file).expanduser())
     if extra:
         paths.append(Path(extra))
-    gloss: dict[str, str] = {}
-    for p in paths:
-        if not p.exists():
-            continue
-        for ln in p.read_text(encoding="utf-8").splitlines():
-            ln = ln.strip()
-            if not ln or ln.startswith("#"):
-                continue
-            k, _, v = ln.partition("\t")  # Tab 分隔;无 Tab 时回退首个空白
-            if not _:
-                k, _, v = ln.partition(" ")
-            k, v = k.strip(), v.strip()
-            if k and v:
-                gloss[k] = v
-    return gloss
+    return utils.read_glossary(paths)
 
 
 def long_translate(
@@ -551,6 +596,7 @@ def long_translate(
     glossary: dict[str, str] | None = None,
     quiet: bool = False,
     cache: TranslationCache | None = None,
+    use_cache: bool = True,
     on_item=None,
     src_lang: str | None = None,
     to_lang: str | None = None,
@@ -561,8 +607,11 @@ def long_translate(
     """长文模式(--long):每条原文按「。」拆成单句,逐句单独翻译后按原序拼回。
 
     单句失败只丢那一句(以[[原文]]占位),不会毁掉整条;拆出的重复句子只翻一次。
-    cache 传入时单句译文进缓存(跳过已缓存句);on_item(key, 合并译文) 在每条
-    原文的全部句子翻完后回调,供调用方实时写回。
+    整条一句都没译成(含无句末标点、拆不出句的原文)时整条记 [[原文]],不把
+    空串当译文写回 segments——否则 expand_long_segments 的保留整条分支会因
+    tr 为空把原文当成译文。cache 传入时单句译文进缓存(use_cache=False 时不读缓存,
+    也就是「重翻」必须整条重新翻译,不能拿旧单句译文凑);
+    on_item(key, 合并译文) 在每条原文的全部句子翻完后回调,供调用方实时写回。
     """
     split_of: list[list[str]] = []
     sents: list[str] = []
@@ -575,11 +624,11 @@ def long_translate(
             if p not in seen:
                 seen.add(p)
                 sents.append(p)
-    # 单句先查缓存,命中直接用,只把没缓存的发给 AI
+    # 单句先查缓存,命中直接用,只把没缓存的发给 AI(重翻 use_cache=False:全部重来)
     got: dict[str, str] = {}
     todo: list[tuple[str, str]] = []
     for s in sents:
-        v = cache.get(s) if cache else None
+        v = cache.get(s) if (cache and use_cache) else None
         if v and not handoff.is_untranslated(v):
             got[s] = v
         else:
@@ -616,13 +665,49 @@ def long_translate(
     out: dict[str, str] = {}
     for (k, _t), parts in zip(items, split_of):
         buf = []
+        miss: list[str] = []
         for p in parts:
             tr = got.get(p, "")
-            buf.append(tr if tr and not handoff.is_bad_tr(tr) else f"[[{p}]]")
-        out[k] = "".join(buf)
+            if tr and not handoff.is_bad_tr(tr):
+                buf.append(tr)
+            else:
+                miss.append(p)  # 先记缺失:整条无有效句时退回原文,不写占位
+                buf.append(tr or "")
+        merged = "".join(buf)
+        if len(miss) == len(parts):
+            merged = f"[[{k}]]"  # 整条一句没译成:[[原文]] 占位,续翻整条重试
+        out[k] = merged
         if on_item:
-            on_item(k, out[k])
+            on_item(k, merged)
     return out
+
+
+def _distribute_dur(parts: list[str], t0: float, t1: float) -> list[float]:
+    """把 [t0,t1] 按时长权重分给各句,保证每句至少 settings.MIN_SENT_DUR。
+
+    权重 = 字数 + 句末标点停顿:整条台词里句与句之间的停顿是真实存在的,
+    只按字数分配会让「短句+长停顿」的场景(如「えっ。」「……そうか。」)
+    短句一闪而过。句末标点(。!?!…)追加 _PAUSE_CHARS 个字的等价权重。
+
+    短句兜底:按比例算出来不足 MIN_SENT_DUR 的句按 MIN_SENT_DUR 计,超出总时长
+    时整体等比压缩(此时全部句都短,只能一起缩,不再保证下限)。返回值总和
+    恒等于 t1-t0。
+    """
+    span = t1 - t0
+    if span <= 0 or not parts:
+        return [0.0] * len(parts)
+    weights = [
+        len(p) + (_PAUSE_CHARS if p and p[-1] in handoff.SENT_END else 0.0)
+        for p in parts
+    ]
+    total = sum(weights) or 1.0
+    durs = [span * w / total for w in weights]
+    floor = settings.MIN_SENT_DUR
+    if floor > 0:
+        durs = [max(floor, d) for d in durs]
+        k = span / sum(durs)  # 补足下限后总和会变大,等比拉回原区间
+        durs = [d * k for d in durs]
+    return durs
 
 
 def expand_long_segments(
@@ -631,7 +716,7 @@ def expand_long_segments(
     """长文模式收尾:把拆句翻译的段展开成单句段(每句一个 Segment)。
 
     时间按句长比例分配;每句译文取单句缓存,缺失句以[[原句]]占位。
-    某段若拆出的句子缺缓存、而整条译文又是有效合并译文(旧普通模式产物,
+    某段若拆出的句子缺缓存、而整条译文又不是未译占位(旧普通模式产物,
     无法对应到句),保持整条不拆。返回(新段列表, 展开的段数)。"""
     out: list[segment.Segment] = []
     n = 0
@@ -646,19 +731,21 @@ def expand_long_segments(
         if missing and not merged_bad:
             out.append(s)  # 对应不到句,保持整条
             continue
-        total = sum(len(p) for p in parts)
-        t0, t1, cur = s.start, s.end, s.start
-        for p, tr in zip(parts, trs):
-            end = round(cur + (t1 - t0) * len(p) / total, 3)
+        durs = _distribute_dur(parts, s.start, s.end)
+        prev = cur = s.start
+        for k, (p, tr, dur) in enumerate(zip(parts, trs, durs)):
+            # 只用未取整的累加值,末句强制对齐 s.end:逐句 round 到毫秒会在
+            # 极短段(总长几毫秒)把末尾几句压平成 0 时长,渲染出空字幕条目
+            cur = s.end if k == len(parts) - 1 else min(cur + dur, s.end)
             out.append(
                 segment.Segment(
+                    prev,
                     cur,
-                    end,
                     p,
                     tr=tr if tr and not handoff.is_bad_tr(tr) else f"[[{p}]]",
                 )
             )
-            cur = end
+            prev = cur
         n += 1
     return out, n
 
@@ -724,6 +811,9 @@ def extract(req: ExtractRequest) -> Path:
     preview = req.preview or req.selected_only
     keep = work  # 预览模式下帧保存到工作目录
     extract_dir = Path(tempfile.mkdtemp(prefix="jpsub_"))
+    # OCR/筛选中途失败时沿用已有 segments.json,不能把上一次的陈旧结果当成本次识别写回
+    seg_file = workdir.WorkDir.at(work).segments
+    reused = False  # segs 是否沿用已有 segments.json(而非本次识别),决定失败提示
     try:
         if preview:
             all_frames = frames.extract_frames(
@@ -762,14 +852,18 @@ def extract(req: ExtractRequest) -> Path:
                 shutil.copy2(fp, keep / fp.name)
             print(f"保留 {len(saved_frames)} 帧 -> {keep}")
         else:
-            seg_file = workdir.WorkDir.at(work).segments
             if seg_file.exists() and not req.force:
                 # 已有识别结果:跳过抽帧/OCR,直接沿用(--force 可强制重跑)
                 print(f"已有 {seg_file},跳过 OCR(--force 可强制重跑)")
                 segs = handoff.read_segments(seg_file)
+                reused = True
                 return save_work(req, segs, work, fresh=False)
             engine = req.engine or make_engine()
             segs, _ = ocr_segments(req, extract_dir, engine, work=work)
+    except Exception:
+        if seg_file.exists() and not reused:
+            print(f"本次识别失败,保留已有 {seg_file}(未改动);可用 --force 重跑")
+        raise
     finally:
         shutil.rmtree(extract_dir, ignore_errors=True)
 
@@ -780,10 +874,19 @@ def extract(req: ExtractRequest) -> Path:
     return save_work(req, segs, work, fresh=True)
 
 
+def _work_of(work: Path | None, video: Path | None) -> Path:
+    """工作目录缺省时按视频推断(主页「翻译(run)」只带视频路径,work/video 都可能为空)。"""
+    if work:
+        return Path(work)
+    if video:
+        return workdir.WorkDir.of(video).root
+    raise SystemExit("错误:缺少工作目录,先运行 extract")
+
+
 def translate(req: TranslateRequest) -> Path:
     """翻译工作目录里的 segments.json:待翻句子发给 AI,译文写回段的 tr 并落盘。"""
     quiet = req.quiet
-    work = Path(req.work)
+    work = _work_of(req.work, req.video)
     wd = workdir.WorkDir.at(work)
     seg_file = wd.segments
     if not seg_file.exists():
@@ -836,7 +939,6 @@ def translate(req: TranslateRequest) -> Path:
         api_base=req.api_base,
         api_key=req.api_key,
         model=req.model,
-        preset=req.preset,
     )
     comment = req.comment  # 命令行/请求显式指定优先
     if comment is None:
@@ -888,11 +990,14 @@ def translate(req: TranslateRequest) -> Path:
             print(f"译文已写回 {seg_file}(新翻译 {n} 句)")
 
     def _run(bs: int, todo: list[tuple[str, str]]):
-        # 普通翻译也走并发对话:实测比单对话更省 token(历史不滚雪球)且更快
+        # 普通翻译也走并发对话:实测比单对话更省 token(历史不滚雪球)且更快。
+        # bs 必须透传成 group_batch:否则 --batch-size / settings.BATCH_SIZE
+        # 对翻译完全无效(一直用 ai 的默认 20 句一批)
         return ai.translate_texts_parallel(
             todo,
             cfg,
             concurrency=ai.calc_concurrency(todo),
+            group_batch=max(1, bs),
             comment=comment,
             glossary=glossary or None,
             progress=req.progress,
@@ -932,6 +1037,7 @@ def translate(req: TranslateRequest) -> Path:
                 glossary=glossary or None,
                 quiet=quiet,
                 cache=cache,
+                use_cache=not req.force,
                 on_item=_on_item,
                 src_lang=src_lang,
                 to_lang=to_lang,
@@ -986,9 +1092,9 @@ def render(req: RenderRequest) -> Path:
         trs = [s.text for s in segs]
     style_conf = ass.read_style(work)  # 工作目录样式:edit 页设置,命令行与主页共用
     if req.bcc:
-        ass.write_bcc(segs, trs, out, style_conf=style_conf)
+        dropped = ass.write_bcc(segs, trs, out, style_conf=style_conf)
     else:
-        ass.write_ass(
+        dropped = ass.write_ass(
             segs,
             trs,
             out,
@@ -997,6 +1103,12 @@ def render(req: RenderRequest) -> Path:
             style_conf=style_conf,
         )
     if not req.quiet:
+        if dropped:
+            # 静默修复会让用户以为导出结果和编辑页完全一致,必须说明
+            print(
+                f"时间轴归一化:丢弃 {dropped} 条过短字幕"
+                f"(时间轴重叠;B 站 CC 单轨会合并,已按后句优先截断)"
+            )
         print(f"完成:{out}")
     utils.dbg(
         {
@@ -1005,6 +1117,7 @@ def render(req: RenderRequest) -> Path:
             "work": str(work),
             "out": str(out),
             "n": len(segs),
+            "dropped": dropped,
             "font": req.font,
             "font_size": req.font_size,
         }
@@ -1038,7 +1151,9 @@ def finish(req: RunRequest, work: Path) -> Path:
     video = req.extract.video
     if req.translate is None:
         return work
-    if has_pending(work):
+    # force(run --force/重新OCR翻译)必须重翻:save_work 会保留同键同原文的旧译文,
+    # 只看 has_pending 会判成"无待译"而整条跳过,用户点了重跑却什么都没重翻
+    if req.translate.force or has_pending(work):
         translate(req.translate)
     if req.batch:
         # 批量模式无人值守:照旧直接渲染
@@ -1051,6 +1166,10 @@ def finish(req: RunRequest, work: Path) -> Path:
         out = render(req.render)
         return burn(video, out)
     # 单视频:不自动渲染,打开浏览器译文调整器,由用户确认后点「生成字幕」
+    if not req.open_editor:
+        # 网页内联任务:不阻塞任务线程,用户用主页「编辑」按钮打开调整器
+        print("翻译完成,点主页「编辑」可打开译文调整器确认后生成字幕")
+        return work
     from .edit import editor
 
     print("翻译完成,正在打开译文调整器……确认无误后点「生成字幕」输出 ASS(Ctrl+C 跳过)")

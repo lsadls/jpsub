@@ -73,6 +73,14 @@ def text_boost(im):
         return im
 
 
+# 无位置版切帧用的编号判据:允许前后各最多 3 个噪声字符,故 "1."、"(1)"、"v1"
+# 都算编号行(匹配前已去掉空格)。
+_MARKER = re.compile(r"^\D{0,3}(\d{1,3})\D{0,3}$")
+# 位置版丢弃分隔带编号用的严格判据:整串只能是数字 + 前后少量括号/标点/空白。
+# 比 _MARKER 窄:正文里的 "第3章" 不会命中而被误丢,而 "1."、"(1)"、"1、" 命中。
+_marker_only = re.compile(r"^[\s(（\[]*\d{1,3}[\s.、,，)）\]]*$")
+
+
 # 本次进程内成功计费的百度 OCR 请求数(每次调用消耗 1 次月额度)
 REQUESTS = 0
 
@@ -90,7 +98,7 @@ class BaiduOcrEngine:
     - accurate         高精度含位置  500 次/月
     - general_basic    标准版        1000 次/月
     - general          标准含位置版  1000 次/月
-    共 3500 次/月;已用尽接口记录在 ~/.jpsub/baidu_ocr_state.json,月初自动重置。
+    共 3500 次/月;已用尽接口记录在 data/baidu_ocr_state.json,月初自动重置。
     """
 
     name = "baidu"
@@ -114,7 +122,7 @@ class BaiduOcrEngine:
     # 内部检测会对长图整体缩小:3438px 起行数虽稳但框精度下降/行合并增多(字符数 -15%),
     # 3056px 以内质量稳定,取 3100(8 帧/批)
     _MAX_H = 3100
-    _MAX_W = 2560      # 拼接图宽度上限(留出小图 2 倍放大的空间)
+    _MAX_W = 2560      # 拼接图宽度上限(按最小宽度图算缩放比,避免横向超限)
     # 拼接批量接口:位置版按行 y 坐标切分,无位置版按分隔带编号行切分
     _BATCH_ENDPOINTS = (
         ("accurate", True),          # 高精度含位置版 500/月
@@ -127,7 +135,7 @@ class BaiduOcrEngine:
 
     @classmethod
     def _state_file(cls) -> Path:
-        return Path.home() / ".jpsub" / "baidu_ocr_state.json"
+        return settings.data_dir() / "baidu_ocr_state.json"
 
     @classmethod
     def _load_state(cls) -> None:
@@ -333,11 +341,14 @@ class BaiduOcrEngine:
         i = 0
         while i < len(image_paths):
             imgs = [text_boost(Image.open(p)) for p in image_paths[i:]]
-            # 统一缩放,避免拼接图超限;小图放大 2 倍改善小字识别(可关)
+            # 统一缩放,避免拼接图超限;小图放大 2 倍改善小字识别(可关)。
+            # 宽高两个上限都要卡:只按宽度算时竖屏帧(1080x1920)放大成 2160x3840,
+            # 单帧就超过 _MAX_H 与接口 4096 长边硬限,拼接退化成一帧一批且必报错
             w, h = imgs[0].size
-            scale = min(2.0 if w < 1600 else 1.0, self._MAX_W / w)
+            max_scale = 2.0 if w < 1600 else 1.0
             if not settings.OCR_UPSCALE:
-                scale = min(1.0, self._MAX_W / w)
+                max_scale = 1.0
+            scale = min(max_scale, self._MAX_W / w, self._MAX_H / h)
             if scale != 1.0:
                 w, h = round(w * scale), round(h * scale)
                 imgs = [im.resize((w, h)) for im in imgs]
@@ -433,7 +444,6 @@ class BaiduOcrEngine:
         buf = io.BytesIO()
         canvas.save(buf, format="WEBP", quality=90)  # webp 体积比 jpeg 小得多,且百度实测支持
         b64 = base64.b64encode(buf.getvalue()).decode()
-        marker = re.compile(r"^\D{0,3}(\d{1,3})\D{0,3}$")
         last_err: Exception | None = None
         for endpoint, has_pos in self._BATCH_ENDPOINTS:
             if endpoint in self._exhausted:
@@ -473,15 +483,21 @@ class BaiduOcrEngine:
                             continue  # 首帧上方的分隔带
                         if local >= frame_h:
                             # 检测框 top 偏小几 px,下一帧的帧首行会落进本帧尾部:
-                            # 纯数字是分隔带里的编号(丢弃),文本行归属下一帧
-                            if words.isdigit():
+                            # 分隔带里的编号丢弃,文本行归属下一帧。编号判定不能只认
+                            # isdigit:实际识别常带尾点/括号("1."、"(1)"),漏判会把
+                            # 编号当正文塞进下一帧,该帧文本多出噪声行 → 分段翻译错位。
+                            if _marker_only.match(words.replace(" ", "")):
                                 assigns.append((words, top, idx, local, None, "skip_digit"))
                                 continue
                             idx += 1
                             if idx >= n:
                                 assigns.append((words, top, idx, local, None, "skip_over"))
                                 continue
-                        idx = min(n - 1, max(0, idx))
+                        if not 0 <= idx < n:
+                            # top 落在整张拼接图之外(接口/模型给了越界坐标):
+                            # 不能 clamp 进首/末帧,否则该帧正文多出无关噪声行
+                            assigns.append((words, top, idx, local, None, "skip_out"))
+                            continue
                         assigns.append((words, top, idx, local, idx, "ok"))
                         texts[idx] = (texts[idx] + "\n" + words).strip()
                     _dbg(
@@ -504,7 +520,7 @@ class BaiduOcrEngine:
                     assigns = []
                     for w_row in rows:
                         words = w_row["words"].strip()
-                        m = marker.match(words.replace(" ", ""))
+                        m = _MARKER.match(words.replace(" ", ""))
                         if m and 0 < int(m.group(1)) < n:
                             cur = int(m.group(1))
                             hits += 1
@@ -572,10 +588,16 @@ class ApiOcrEngine:
             "messages": [
                 {
                     "role": "system",
-                    "content": (
-                        f"你是 OCR 引擎。识别图片中的{settings.source_lang_name()}文本,原样输出文本,"
-                        "多行文本按图片中的行用换行分隔。"
-                        "没有文字时输出空字符串。不要解释、不要翻译、不要标注。"
+                    "content": "\n".join(
+                        (
+                            "# 角色",
+                            f"你是{settings.source_lang_name()}OCR 引擎:只识别图片里的文字,不做翻译。",
+                            "",
+                            "# 输出契约",
+                            "- 按图片中的行逐行输出识别到的原文,行间用换行分隔。",
+                            "- 只输出识别结果:不解释、不翻译、不标注、不加编号。",
+                            "- 图片里没有文字时输出空字符串。",
+                        )
                     ),
                 },
                 {

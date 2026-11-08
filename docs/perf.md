@@ -26,7 +26,7 @@
 | 对照表预替换 | `ai._glossary_sub` + `prompts/bb.txt` | 词条不进 system,发送前把原文词条替换成 `⟦译文⟧`;实测成功率 50% vs 裸发 12.5% |
 | 拒译降级 | 长文 `refuse_fix=False` | 缺行不补问(补问轮整段重发历史),标 `[[原句]]` 留给续翻 |
 | 批失败二分 | `ai.translate_texts_parallel._flush` | 整批被拒后对半拆重试,拒译请求不计费,越拆越便宜 |
-| 毒句预筛单发 | `_run_group` | 命中 glossary 词条的句子先单发,不连累整批 |
+| 含术语句照常成批 | `_run_group` | 早先命中 glossary 词条的句子一律单发(172 句含术语=172 请求);改为整组按 `group_batch` 成批,批被拒/格式不符再由 `_flush` 二分降级到单句 |
 | 失败句落盘 | 工作目录 `translate-fails.txt` | 一句一行,提取关键词加进 glossary.txt |
 | OCR 计数 | `ocr.REQUESTS` | OCR 结束打印 `OCR 消耗 N 次请求(百度月额度 3500 次/月)`,只计成功计费请求 |
 | token 汇报 | `ai._USAGE` | 翻译结束打印 `token 消耗: 命中X 未命中Y 输出Z ≈¥N` |

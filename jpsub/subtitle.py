@@ -69,6 +69,40 @@ class Parsed:
 # ---------- 编码 ----------
 
 
+def _utf16_nobom_order(buf: bytes) -> str | None:
+    """无 BOM 的 UTF-16 字节序判定:看零字节落在偶数位还是奇数位。
+
+    UTF-16 里绝大多数码点的高字节是 0x00(BMP 拉丁/标点/日文假名/汉字的前半区
+    都是),所以:
+    - LE 的每个码点是 (低字节, 高字节) → 0x00 出现在**奇数**下标
+    - BE 的每个码点是 (高字节, 低字节) → 0x00 出现在**偶数**下标
+    取两者命中占比大的一个,占比不足 0.6 判为非 UTF-16(单字节编码里 0x00 极少)。
+
+    取两者命中占比大的一个,占比不足 0.6 判为非 UTF-16(单字节编码里 0x00 极少)。
+
+    判不出来、也不该判的情况:整段都是假名/汉字(如「あいうえお」)时没有任何
+    零字节,而两种字节序解出来都是"一堆合法汉字",没有任何客观依据能区分
+    (实测两种解法的常见字符占比都是 1.000)。这类输入按非 UTF-16 处理,交给
+    下面的候选编码打分 —— 真实字幕文件总有 SRT 时间码等 ASCII 片段(LE 实测
+    零字节占比 0.87),能正常识别。
+
+    不能用 _score_text 打分判断字节序:错误字节序解出来的串几乎不产生 U+FFFD,
+    两类解码都"合法",会把 LE/BE 判反(纯 ASCII 用例得分相同、假名用例同为满分)。
+    """
+    head = buf[:8192]
+    n = len(head) - len(head) % 2
+    if n < 8:
+        return None
+    pairs = n // 2
+    odd_zero = sum(1 for i in range(1, n, 2) if head[i] == 0) / pairs
+    even_zero = sum(1 for i in range(0, n, 2) if head[i] == 0) / pairs
+    if odd_zero >= 0.6:
+        return "utf-16le"
+    if even_zero >= 0.6:
+        return "utf-16be"
+    return None
+
+
 def decode_bytes(buf: bytes, enc: str = "auto") -> tuple[str, str]:
     """把字节解码为文本,返回 (text, 编码标签)。
 
@@ -87,6 +121,11 @@ def decode_bytes(buf: bytes, enc: str = "auto") -> tuple[str, str]:
         return buf[2:].decode("utf-16le", "replace"), "UTF-16LE"
     if buf[:2] == b"\xfe\xff":
         return buf[2:].decode("utf-16be", "replace"), "UTF-16BE"
+    # 无 BOM 的 UTF-16:不先判出来会被下面的候选列表当 UTF-8 解码成功
+    # (满是 \x00/U+FFFD),解析出 0 条字幕。
+    nobom = _utf16_nobom_order(buf)
+    if nobom is not None:
+        return buf.decode(nobom, "replace"), ENC_LABELS[nobom]
     # gb18030/big5 对任意字节几乎都能解码,单看 U+FFFD 会把 Shift-JIS 判成中文乱码,
     # 故用字符统计打分:假名/谚文加分(解对的特征),半角片假名减分(日文被错解的征兆),
     # U+FFFD 重罚;同分按候选顺序取先者。

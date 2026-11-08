@@ -34,7 +34,7 @@
 
 | 已移除 | 原因 |
 | --- | --- |
-| `login_by_password` / `sign` / `get_key` | 密码登录;唯一依赖 `rsa`,jpsub 走 biliup-rs 扫码 |
+| `login_by_password` / `sign` / `get_key` | 密码登录;唯一依赖 `rsa`,jpsub 只复用浏览器 cookie |
 | `get_qrcode` / `login_by_qrcode` / `send_sms` / `login_by_sms` | 其它登录方式 |
 | `cos` / `kodo` | 其它上传线路;上游 1.2.9 实际只走 upos(cos/kodo 分支已注释) |
 | 合集(season)管理 6 个方法 | 投稿后不做合集操作 |
@@ -72,7 +72,7 @@ python -m unittest tests.verify_bili_vendor tests.verify_upload_local
 
 - `tests/verify_bili_vendor.py`:AST 逐节点比对 `jpsub/bili.py` 与上游 —— 保留项零漂移、裁剪项确已移除、改写项确有差异。上游文件优先取仓库内基线 `tests/fixtures/bili_webup_1.2.9.py`,其次本机安装的 biliup;都没有则跳过。
 - `tests/verify_bili_parity.py`:HTTP 层对拍 —— 桩掉 `requests.Session`/`aiohttp.ClientSession`,用同一组预设响应驱动上游与本地实现,逐项比对登录/预上传/分片/合并/封面/提交的 method、URL、参数、表单,并覆盖分片边界(空文件/整除/末尾残片)。
-- `tests/verify_upload_local.py`:阻断 `biliup` 模块后导入 `jpsub.upload`,确保运行时不再触碰该包(其余为登录用的外部二进制 `biliup-rs`,与本包无关)。
+- `tests/verify_upload_local.py`:阻断 `biliup` 模块后导入 `jpsub.upload`,确保运行时不再触碰该包(登录由内置 `jpsub/bili_login.py` 复用浏览器 cookie,无外部二进制)。
 - `tests/smoke_upload_cli.py`:`jpsub upload <目录>` 端到端 smoke(无 cookie 场景)。
 
 改动 `jpsub/bili.py` 后以上各项必须全绿。

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from . import utils
 from .cache import TranslationCache
 from .segment import Segment
 
@@ -17,15 +18,24 @@ from .segment import Segment
 UNTRANSLATED_MARK = "[[未译]]"
 
 # 长文拆句:引号感知扫描,替代旧正则。规则:
-# - 句末符号(。!?!)只在引号外拆,且后随句末符号/闭引号时不拆
-# - 闭引号(」』)后,只有后续不是续接助词(「という印象」这类引号作句中成分)时才拆
+# - 句末符号(。 与半角 !?)只在引号外拆,且后随句末符号/闭引号时不拆
+# - 闭引号(」』)后,只有后续不是续接助词(「という印象」这类引号作句中成分)时才拆;
+#   紧跟的句末符号不断开(「そうだ」。——右引号是句末标点的前半,断开会留下单独
+#   一个"。" 被当成一句送翻,译文标点错位)
 # - 连续"!!!!"、引号内的"!"等不再产生碎句(旧正则会把「来たそ!!!!」拆出 4 个"!"废句)
-_SENT_END = "。!?!"
+# - 引号内的句末符号到最近闭引号还隔着 >= _QUOTE_MISS_GAP 字,视为 OCR 漏闭引号
+#   (「…?」と 被认成「…?と」后闭引号落到很远),就地拆;正常短引号句仍整句不拆
+# - 只由句末标点构成的碎句(。!?!)不单独成句,原位并入前一句
+SENT_END = "。!?"  # 句末符号集合(含半角 ! 与 ?;"。"与全角"!"同属句末)
+_SENT_END = SENT_END  # 内部别名,外部请用 SENT_END
 _SENT_OPEN = "「『"
 _SENT_CLOSE = "」』"
+_SENT_TAIL = "、。，,．.…‥・!?！？」』"  # 句末标点之后仍属于本句的收尾标号(含孤立右引号)
 _SENT_CONT = set(
     "とだでをはがにのもっなかやゆりし"
 )  # 」后续接词首字:という/みたい/など/って/と思った…
+# 引号内句末符号到最近闭引号的距离达到该值,视为 OCR 漏闭引号(见 split_sents)
+_QUOTE_MISS_GAP = 40
 
 
 def split_sents(t: str) -> list[str]:
@@ -49,8 +59,12 @@ def split_sents(t: str) -> list[str]:
             if depth <= 0:
                 do = bool(nxt) and nxt not in _SENT_END + _SENT_CLOSE
             else:
-                # 引号内的句末符号:若后续先出现新开引号(新说话人)再出现闭引号,
-                # 说明当前引号已被 OCR 漏闭,就地拆分(引号内短叹句如"楽しみだな」"不拆)
+                # 引号内的句末符号,两条判据都说明引号已被 OCR 漏闭,就地拆分
+                # (引号内短叹句如"楽しみだな」"不拆):
+                # a) 后续先出现新开引号(新说话人)再出现闭引号;
+                # b) 该标点到最近闭引号还隔着 >= _QUOTE_MISS_GAP 字。正常的引号内
+                #    句末标点紧跟闭引号,距离只有几个字;OCR 把「…?」と 认成「…?と」
+                #    后闭引号落到很远(实测 205 字一段闭引号在倒数第 6 字),整段一句送翻
                 rest = t[i + 1 :]
                 io = min(
                     (j for j in (rest.find(c) for c in _SENT_OPEN) if j >= 0),
@@ -60,19 +74,29 @@ def split_sents(t: str) -> list[str]:
                     (j for j in (rest.find(c) for c in _SENT_CLOSE) if j >= 0),
                     default=-1,
                 )
-                do = io >= 0 and (ic < 0 or io < ic)
+                far_from_close = len(rest) if ic < 0 else ic
+                do = (io >= 0 and (ic < 0 or io < ic)) or far_from_close >= _QUOTE_MISS_GAP
             if do:
                 parts.append("".join(buf))
                 buf = []
                 depth = 0  # 引号已断,后续深度重置
         elif ch in _SENT_CLOSE and depth <= 0:
             nxt = t[i + 1] if i + 1 < len(t) else ""
-            if nxt not in _SENT_CONT:
+            # 紧跟句末标点时不断开:留给标点自身的判定(含「。」「」。」这类双标点)
+            if nxt not in _SENT_CONT and nxt not in _SENT_END:
                 parts.append("".join(buf))
                 buf = []
     if buf:
         parts.append("".join(buf))
-    return [p for p in parts if p.strip()]
+    # 收尾标号并入前一句:「あ」。 拆出的"。"、「あ」！次。 拆出的"！"都不是独立句子
+    merged: list[str] = []
+    for p in parts:
+        core = p.strip()
+        if merged and core and all(c in _SENT_TAIL for c in core):
+            merged[-1] += p
+        else:
+            merged.append(p)
+    return [p for p in merged if p.strip()]
 
 
 def is_untranslated(text: str) -> bool:
@@ -98,12 +122,24 @@ def is_junk_tr(text: str) -> bool:
 
 
 def is_bad_tr(text: str) -> bool:
-    """无效译文 = 未译占位(或空)、混入拒绝语、或含 [[原句]] 占位(--hard
-    失败句拼回后的形式);一律视为待翻/待修。"""
-    return bool(
-        is_untranslated(text) or is_junk_tr(text) or _re.search(r"\[\[.+\]\]", text)
-    )
+    """无效译文 = 未译占位(或空)、含 NUL、混入拒绝语、或整段就是 [[原文]] 占位。
 
+    占位判据必须锚定整段:长文模式的失败句拼回来是 `[[原句]]`/`[[原句]][[原句]]`,
+    整段只由 [[...]] 块构成;而正常译文里偶尔也会出现双方括号(模型漏改的注释、
+    用户手工写的注),用 `re.search` 匹配句中任意 `[[..]]` 会把这类好译文判废,
+    长文模式逐句全废后退回整条 [[原文]],译文丢失并反复重翻。"""
+    if not text or not text.strip():
+        return True
+    if "\x00" in text:
+        return True  # NUL 混进译文写进 ASS 会让渲染器截断/乱码
+    if is_untranslated(text) or is_junk_tr(text):
+        return True
+    # 整段只由占位块([[..]])与空白构成才算占位
+    return _PLACEHOLDER_ONLY.fullmatch(text.strip()) is not None
+
+
+# 整段仅由 [[...]] 占位块(可多块相连)构成:失败句拼回后的形式
+_PLACEHOLDER_ONLY = _re.compile(r"(?:\[\[.+?\]\])+")
 
 _QUOT_PUNCT = _re.compile(r"[\s，。、！？：；…—·,.!?;:~()（）\[\]{}「」『』\"']")
 
@@ -178,7 +214,7 @@ def write_segments(
     }
     if long is not None:
         data["long"] = long
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    utils.atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=1))
 
 
 def read_segments(path: Path) -> list[Segment]:

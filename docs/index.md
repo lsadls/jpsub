@@ -13,3 +13,4 @@
 - update.md 更新方式
 - workdir.md 工作目录布局与判定
 - upload.md B 站投稿
+- webapp.md 网页工具的前端与服务端协议（静态资源/显式端点/SSE）

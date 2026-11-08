@@ -68,11 +68,11 @@ class BiliBili:
         self.persistence_path = 'engine/bili.cookie'
 
     def login(self, persistence_path, user_cookie):
-        """读取 cookies 文件登录(由 biliup-rs 扫码生成)。
+        """读取 cookies 文件登录(由 jpsub/bili_login.py 复用浏览器 cookie 生成)。
 
         上游此处失败会回退到账号密码登录;本裁剪版只有 cookies 单一路径——
-        jpsub 始终先 `biliup-rs login` 扫码,不保存账号密码。登录失败直接抛出,
-        由调用方(upload.upload)提示重新扫码。
+        jpsub 始终先 `jpsub upload --login` 拿 cookies,不保存账号密码。登录失败直接抛出,
+        由调用方(upload.upload)提示重新登录(重跑 `jpsub upload --login`)。
         """
         self.persistence_path = user_cookie
         if os.path.isfile(self.persistence_path):
@@ -126,10 +126,12 @@ class BiliBili:
             cost = time.perf_counter() - start
             print(line['query'], cost)
             if test.status_code != 200:
-                return
+                continue  # 该线路不可用,换下一条;不能直接 return(调用方会对 None 下标)
             if not min_cost or min_cost > cost:
                 auto_os = line
                 min_cost = cost
+        if auto_os is None:
+            raise RuntimeError("所有上传线路探测失败,检查网络或代理")
         auto_os['cost'] = min_cost
         return auto_os
 
@@ -173,6 +175,10 @@ class BiliBili:
                                  "probe_url": "//bb27c891csbd.aikobo.cn/OK"}
             else:
                 self._auto_os = self.probe()
+            if not self._auto_os:
+                # probe 已改为失败即抛错;这里兜住其它来源把 _auto_os 置空的情况,
+                # 避免直接对 None 下标报出与真实原因无关的 TypeError
+                raise RuntimeError("上传线路未确定,无法上传")
             logger.info(f"线路选择 => {self._auto_os['os']}: {self._auto_os['query']}. "
                         f"time: {self._auto_os.get('cost')}")
         if self._auto_os['os'] == 'upos':

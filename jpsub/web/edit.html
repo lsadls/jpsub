@@ -1,0 +1,60 @@
+<!doctype html><html lang=zh><meta charset=utf-8>
+<title>译文调整</title><link rel=stylesheet href="/web/edit.css">
+<h3>译文调整 - @@TITLE@@</h3>
+<button id=quit title=关闭编辑器>退出</button>
+<div id=main>
+<div id=left>
+<div id=vbox><video id=vid src="/video" controls style="width:100%" @@NOVID@@></video><div id=ov></div></div>
+<div id=tlbar><div id=tlwrap><div id=tl title="时间轴:点击色块跳到该句,拖动横向扫动定位"><div id=ph></div></div></div></div>
+<div class=sec><b class=st>时间轴与文本编辑</b>
+<div class=trow><button id=add>＋在当前时间新增字幕</button>
+<span class=grp><button id=shiftl title=所有字幕整体前移输入的秒数(时间不能为负)>整体前移</button>
+<input id=shifts value=1 style=width:60px title=秒数,支持小数>秒
+<button id=shiftr title=所有字幕整体后移输入的秒数>整体后移</button></span>
+<span class=grp><input id=finds placeholder=查找 style=width:110px>
+<input id=reps placeholder=替换为 style=width:110px>
+<label style=cursor:pointer title=同时替换原文列><input type=checkbox id=fincl>含原文</label>
+<button id=fr title=把所有译文(及勾选时的原文)中的查找内容替换为替换内容>全部替换</button></span></div></div>
+<div class=sec><b class=st>翻译</b>
+<div class=trow><span class=grp>
+<button id=continue-tr title="翻译标为[[未译]]的句子,已译的跳过">续翻</button>
+<button id=force-tr title="重新翻译全部句子(含已译)">重翻</button>
+<label style=cursor:pointer><input type=checkbox id=longtr>长文</label>
+</span></div></div>
+<div class=sec><b class=st>字幕样式(生成字幕与烧录共用)</b>
+<div class=trow>
+<label style=cursor:pointer title="字幕文字颜色">文字<input type=color id=scolor></label>
+<label style=cursor:pointer title="字幕描边颜色">描边<input type=color id=soutline></label>
+<label style=cursor:pointer title="0 = 无描边,最大 4">描边宽<input id=swidth class=tin type=number min=0 max=4 step=1></label>
+<label style=cursor:pointer title="字幕位置:底部居中或顶部居中">位置<select id=spos><option value=bottom>底部</option><option value=top>顶部</option></select></label>
+<button id=sreset title="恢复默认样式:白字、默认描边色、底部">默认</button>
+<span class=grp><label title="生成字幕的格式">格式:<input type=radio name=fmt value=bcc checked>bcc</label><label><input type=radio name=fmt value=ass>ass</label> <button id=render>生成字幕</button></span>
+</div>
+<span class=hint>改动即存到工作目录 .jpsub/style.json;生成字幕、烧录、主页烧录与命令行 render 共用</span></div>
+<div class=sec><b class=st>保存与还原</b>
+<button id=save>保存</button>
+<input id=bkname placeholder=备份名(可空) style="width:130px" title="留空用当前时间作为备份名">
+<div class=grp style="flex-direction:column;align-items:stretch;width:300px">
+<span><button id=restore>还原改动</button> <span class=hint>选中历史备份后点击还原</span></span>
+<input id=bksearch placeholder=搜索备份 style="width:100%;margin:2px 0">
+<select id=bksel size=8 style="width:100%" title="历史备份:每次保存前自动生成;还原时选中其一即还原到该备份,不选则还原到 OCR 原始"></select>
+</div></div>
+<div class=sec><b class=st>字幕文件与烧录</b>
+<div class=trow><button id=b2a>转换</button>
+<input type=file id=convpick accept=".bcc,.ass" style=display:none>
+<button onclick=$('convpick').click() title="选择字幕文件(.bcc/.ass),供转换和烧录使用">选字幕…</button>
+<input id=convf type=hidden value="">
+@@BURN@@</div></div>
+<div id=msg></div>
+<span class=hint>译文留空 = 删除该字幕;保存时未列出/已删的行不写回</span>
+</div>
+<div id=right>
+<div id=vhead><span>时间</span><span>原文</span><span>译文</span></div>
+<div id=vbody><div id=vrows></div></div>
+</div>
+</div>
+<p>点时间旁的 ▶ 跳到该句开头;时间栏「←起」「止→」把起止设为当前预览时间,键盘 ←/→ 或 A/D ±1秒(Shift ±0.1秒,Alt ±5秒),W/S 或 PageUp/PageDown ±10秒;Q 或空格播放/暂停,C 新增字幕,Z/X 设当前字幕的开始/结束;「✕」删除该行字幕;「↺」把该句标为未译并清掉缓存旧译文。
+「续翻」只翻译未译句子,「重翻」全部重翻,勾「长文」则按「。」拆成单句逐句翻(单句翻坏不连累整条),且每句展开为独立字幕条目(时间轴按句长比例估算,可编辑,保存后永久拆分,单句译文写入缓存);预览画面上实时叠加显示当前时间段字幕;「字幕样式」组设置文字颜色、描边颜色、描边宽度(0 = 无描边)与位置(底部/顶部),改动即存到工作目录 .jpsub/style.json,「生成字幕」「烧录进视频」以及主页烧录、命令行 render 都用这份样式;翻完可点「生成字幕」;「转换」把所选 .bcc/.ass 互转,「烧录」把字幕烧进视频;「还原改动」从备份列表选中一份恢复。</p>
+<script src="/web/common.js"></script>
+<script src="/web/autosave.js"></script>
+<script src="/web/edit.js"></script>

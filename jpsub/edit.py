@@ -17,507 +17,9 @@ import json
 import threading
 from pathlib import Path
 
-from . import ass, handoff, pipeline, settings, utils, webapp, workdir
+from . import ass, handoff, pipeline, settings, utils, webapp, workdir, webassets
 from .frames import video_duration
-from .mask import frame_jpeg
 
-_PAGE = """<!doctype html><html lang=zh><meta charset=utf-8>
-<title>译文调整</title><style>
-body{font:14px sans-serif;margin:12px;background:#1e1e1e;color:#ddd}
-#main{display:flex;gap:16px;align-items:flex-start}
-#left{flex:0 0 auto;width:min(46vw,80vh)}
-canvas{display:block;background:#000;width:min(46vw,80vh);height:auto}
-video{display:block;background:#000;width:min(46vw,80vh)}
-#vbox{position:relative;width:min(46vw,80vh)}
-#ov{position:absolute;left:4%;right:4%;bottom:4%;text-align:center;color:#fff;font-size:clamp(14px,2.2vw,24px);font-weight:600;line-height:1.35;text-shadow:0 0 3px #000,2px 2px 2px #000,-1px -1px 1px #000;pointer-events:none;white-space:pre-wrap}
-#tlwrap{width:min(46vw,80vh);overflow-x:auto;overflow-y:hidden;margin-top:6px}
-#tl{position:relative;height:28px;background:#222;border:1px solid #444;cursor:ew-resize;touch-action:none;user-select:none;width:100%}
-#tlbar{display:flex;gap:6px;align-items:center}
-#tlbar input[type=range]{width:90px}
-#tl .blk{position:absolute;top:2px;bottom:2px;background:#567;border-radius:3px;min-width:2px;overflow:hidden;color:transparent}
-#tl .blk:hover{background:#78a}
-#tl .blk.act{background:#8a8}
-#tl .blk.unt{background:#a62}
-#ph{position:absolute;top:0;bottom:0;width:2px;background:#fc6;pointer-events:none}
-#right{flex:1;min-width:0;max-height:calc(100vh - 90px);overflow-y:auto}
-button,input,textarea,select{background:#333;color:#ddd;border:1px solid #555;border-radius:4px;padding:3px 8px;font:inherit}
-select option{background:#333;color:#ddd}
-button{cursor:pointer}button:hover{background:#444}
-input[type=text]{width:100%;box-sizing:border-box}
-table{border-collapse:collapse;width:100%;table-layout:fixed}
-th{position:sticky;top:0;background:#1e1e1e;z-index:1}
-td,th{border:1px solid #444;padding:3px 6px;text-align:left;vertical-align:top}
-tr.act{color:#8f8}
-.jump{cursor:pointer;color:#8cf;padding:0 4px}
-.del{color:#f88;cursor:pointer}
-textarea.src,textarea.tr{overflow:hidden;resize:none;white-space:pre-wrap;word-break:break-all;overflow-wrap:anywhere}
-.grp{display:inline-flex;gap:4px;align-items:center;border:1px solid #555;border-radius:6px;padding:4px 6px}
-.sec{margin-top:10px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px}
-.st{color:#9ab;font-size:12px;font-weight:600;white-space:nowrap}
-.hint{color:#888;font-size:12px}
-.src{color:#999}
-td:nth-child(1),th:nth-child(1){width:200px}
-tr.unt .tr{color:#f80}
-#vhead{position:sticky;top:0;display:grid;grid-template-columns:200px 1fr 1fr;gap:6px;background:#1e1e1e;z-index:1;border-bottom:1px solid #444;padding:3px 6px}
-#vbody{position:relative;overflow-anchor:none}
-.vrow{position:absolute;left:0;right:0;display:grid;grid-template-columns:200px 1fr 1fr;gap:6px;padding:3px 6px;border-bottom:1px solid #333;align-items:start}
-.vrow.act{color:#8f8;background:rgba(80,140,80,.12)}
-.vrow.unt .tr{color:#f80}
-#msg{position:fixed;top:4px;left:50%;transform:translateX(-50%);background:rgba(30,30,30,.94);border:1px solid #555;border-radius:6px;padding:4px 14px;z-index:999;color:#fc6;max-width:70vw}
-#quit{position:fixed;top:4px;right:10px;z-index:999}
-#right{flex:1;min-width:0;max-height:calc(100vh - 90px);overflow-y:auto}
-.trow{display:flex;gap:3px;align-items:center;flex-wrap:wrap}
-input.tin{width:60px}
-</style>
-<h3>译文调整 - @@TITLE@@</h3>
-<button id=quit title=关闭编辑器>退出</button>
-<div id=main>
-<div id=left>
-<div id=vbox><video id=vid src="/video" controls style="width:100%" @@NOVID@@></video><div id=ov></div></div>
-<div id=tlbar><div id=tlwrap><div id=tl title="时间轴:点击色块跳到该句,拖动横向扫动定位"><div id=ph></div></div></div></div>
-<div class=sec><b class=st>时间轴与文本编辑</b>
-<div class=trow><button id=add>＋在当前时间新增字幕</button>
-<span class=grp><button id=shiftl title=所有字幕整体前移输入的秒数(时间不能为负)>整体前移</button>
-<input id=shifts value=1 style=width:60px title=秒数,支持小数>秒
-<button id=shiftr title=所有字幕整体后移输入的秒数>整体后移</button></span>
-<span class=grp><input id=finds placeholder=查找 style=width:110px>
-<input id=reps placeholder=替换为 style=width:110px>
-<label style=cursor:pointer title=同时替换原文列><input type=checkbox id=fincl>含原文</label>
-<button id=fr title=把所有译文(及勾选时的原文)中的查找内容替换为替换内容>全部替换</button></span></div></div>
-<div class=sec><b class=st>翻译</b>
-<div class=trow><span class=grp>
-<button id=continue-tr title="翻译标为[[未译]]的句子,已译的跳过">续翻</button>
-<button id=force-tr title="重新翻译全部句子(含已译)">重翻</button>
-<label style=cursor:pointer><input type=checkbox id=longtr>长文</label>
-</span></div></div>
-<div class=sec><b class=st>字幕样式(生成字幕与烧录共用)</b>
-<div class=trow>
-<label style=cursor:pointer title="字幕文字颜色">文字<input type=color id=scolor></label>
-<label style=cursor:pointer title="字幕描边颜色">描边<input type=color id=soutline></label>
-<label style=cursor:pointer title="0 = 无描边,最大 4">描边宽<input id=swidth class=tin type=number min=0 max=4 step=1></label>
-<label style=cursor:pointer title="字幕位置:底部居中或顶部居中">位置<select id=spos><option value=bottom>底部</option><option value=top>顶部</option></select></label>
-<button id=sreset title="恢复默认样式:白字、默认描边色、底部">默认</button>
-<span class=grp><label title="生成字幕的格式">格式:<input type=radio name=fmt value=bcc checked>bcc</label><label><input type=radio name=fmt value=ass>ass</label> <button id=render>生成字幕</button></span>
-</div>
-<span class=hint>改动即存到工作目录 .jpsub/style.json;生成字幕、烧录、主页烧录与命令行 render 共用</span></div>
-<div class=sec><b class=st>保存与还原</b>
-<button id=save>保存</button>
-<input id=bkname placeholder=备份名(可空) style="width:130px" title="留空用当前时间作为备份名">
-<div class=grp style="flex-direction:column;align-items:stretch;width:300px">
-<span><button id=restore>还原改动</button> <span class=hint>选中历史备份后点击还原</span></span>
-<input id=bksearch placeholder=搜索备份 style="width:100%;margin:2px 0">
-<select id=bksel size=8 style="width:100%" title="历史备份:每次保存前自动生成;还原时选中其一即还原到该备份,不选则还原到 OCR 原始"></select>
-</div></div>
-<div class=sec><b class=st>字幕文件与烧录</b>
-<div class=trow><button id=b2a>转换</button>
-<input type=file id=convpick accept=".bcc,.ass" style=display:none>
-<button onclick=$('convpick').click() title="选择字幕文件(.bcc/.ass),供转换和烧录使用">选字幕…</button>
-<input id=convf type=hidden value="">
-@@BURN@@</div></div>
-<div id=msg></div>
-<span class=hint>译文留空 = 删除该字幕;保存时未列出/已删的行不写回</span>
-</div>
-<div id=right>
-<div id=vhead><span>时间</span><span>原文</span><span>译文</span></div>
-<div id=vbody><div id=vrows></div></div>
-</div>
-</div>
-<p>点时间旁的 ▶ 跳到该句开头;时间栏「←起」「止→」把起止设为当前预览时间,键盘 ←/→ 或 A/D ±1秒(Shift ±0.1秒,Alt ±5秒),W/S 或 PageUp/PageDown ±10秒;Q 或空格播放/暂停,C 新增字幕,Z/X 设当前字幕的开始/结束;「✕」删除该行字幕;「↺」把该句标为未译并清掉缓存旧译文。
-「续翻」只翻译未译句子,「重翻」全部重翻,勾「长文」则按「。」拆成单句逐句翻(单句翻坏不连累整条),且每句展开为独立字幕条目(时间轴按句长比例估算,可编辑,保存后永久拆分,单句译文写入缓存);预览画面上实时叠加显示当前时间段字幕;「字幕样式」组设置文字颜色、描边颜色、描边宽度(0 = 无描边)与位置(底部/顶部),改动即存到工作目录 .jpsub/style.json,「生成字幕」「烧录进视频」以及主页烧录、命令行 render 都用这份样式;翻完可点「生成字幕」;「转换」把所选 .bcc/.ass 互转,「烧录」把字幕烧进视频;「还原改动」从备份列表选中一份恢复。</p>
-<script>
-const DUR=@@DUR@@,HASVID=@@HASVID@@;
-if(HASVID)document.getElementById('vid').playbackRate=@@RATE@@;
-const msg=document.getElementById('msg');
-let rows=@@ROWS@@, t=0, lastIdx=-2;
-const $=id=>document.getElementById(id);
-const vid=$('vid'), tl=$('tl'), ph=$('ph');
-const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
-let longm=false;
-// 长文展开:多句条目按句长比例估算时间轴,拆成独立字幕行;收起时合并回来
-function expandLong(){
-  const out=[];
-  rows.forEach((r,pi)=>{
-    if(r.sents&&r.sents.length>1){
-      const tot=r.sents.reduce((a,s)=>a+s.s.length,0)||1,dur=r.end-r.start;
-      let acc=r.start;
-      r.sents.forEach(s=>{
-        const d=dur*(s.s.length/tot);
-        out.push({start:+acc.toFixed(2),end:+(acc+d).toFixed(2),src:s.s,
-          text:s.t&&s.t.trim()&&s.t.trim()!=='[[未译]]'?s.t:'[[未译]]',long:true,_pid:pi});
-        acc+=d;
-      });
-    }else out.push(r);
-  });
-  return out;
-}
-function collapseLong(pre){
-  const out=[];
-  rows.forEach(r=>{
-    if(!r.long){out.push(r);return}
-    const p=out[out.length-1];
-    if(p&&p.long&&p._pid===r._pid){p.src+=r.src;p.text+=(r.text.trim()==='[[未译]]'?'':r.text);p.end=r.end}
-    else out.push({start:r.start,end:r.end,src:r.src,
-      text:r.text.trim()==='[[未译]]'?'[[未译]]':r.text,long:true,sents:[],bad:r.bad,_pid:r._pid});
-  });
-  if(pre)out.forEach(r=>{if(r.long&&r._pid!=null&&pre[r._pid])r.sents=pre[r._pid].sents||[]});
-  return out;
-}
-let preLong=null;  // 展开前的行快照,收起时还原 sents,保证反复勾选不坏
-// 上次翻译是长文模式时自动勾选展开;无 sents 时 expandLong 原样返回
-if(@@LONG@@){$('longtr').checked=true;longm=true;preLong=rows;rows=expandLong(rows)}
-$('longtr').onchange=()=>{
-  longm=$('longtr').checked;
-  if(longm){preLong=rows;rows=expandLong(rows)}
-  else{rows=collapseLong(preLong);preHard=null}
-  lastIdx=-2;syncList();updateOv()};
-function updateOv(){
-  if(!HASVID)return;
-  const i=cur();let s='';
-  if(i>=0){const tx=rows[i].text.trim();if(tx&&tx!=='[[未译]]')s=rows[i].text}
-  $('ov').textContent=s;
-}
-const fmt=s=>`${Math.floor(s/60)}:${(s%60).toFixed(1).padStart(4,'0')}`;
-const parseT=s=>{s=String(s).trim();if(/^\\d+(\\.\\d+)?$/.test(s))return+s;
-  const p=s.split(':');if(p.length>3||p.some(v=>v===''))return NaN;
-  return p.reduce((a,v)=>a*60+(+v||0),0)};
-function loadFrame(){
-  if(!HASVID)return;
-  vid.currentTime=Math.min(t,Math.max(0,DUR-0.05));
-}
-vid.addEventListener('timeupdate',()=>{
-  t=vid.currentTime;
-  ph.style.left=(t/DUR*100)+'%';
-  const ai=cur();
-  if(ai!==lastIdx){lastIdx=ai;updateAct();refreshTl();scrollList();}
-  followTl();
-  updateOv();
-});
-function cur(){
-  // 连续字幕边界重合(上一条 end == 下一条 start)时取 start 更晚的那条,
-  // 否则跳到某条开头会高亮到上一条
-  let idx=-1;
-  rows.forEach((r,i)=>{if(r.start<=t&&t<=r.end)idx=i});
-  return idx;
-}
-// ===== 虚拟滚动列表:只渲染可视区附近的行,几千条字幕也只维护几十个 DOM 节点 =====
-// 行绝对定位(按 top 摆放),容器总高固定,滚动中替换行不改变布局高度,避免滚动锚定乱跳
-const vrowsEl=$('vrows'),vbody=$('vbody'),rightBox=$('right');
-const EST=64;               // 未测量行的估高
-let rowH=[],off=null;       // 每行实测高度 / 前缀和偏移
-let lastSt=0,lastEn=0,rafPend=0;
-function resetHeights(){rowH=new Array(rows.length).fill(0);off=null}
-function buildOff(){off=[0];for(let i=0;i<rows.length;i++)off[i+1]=off[i]+(rowH[i]||EST)}
-function findIdx(y){let lo=0,hi=rows.length;while(lo<hi){const m=(lo+hi)>>1;if(off[m]<=y)lo=m+1;else hi=m}return Math.max(0,lo-1)}
-function setVSize(){vbody.style.height=(off[rows.length]||0)+'px'}
-const rowHtml=(r,i)=>{
-  const unt=r.text.trim()==='[[未译]]'||r.bad;
-  return `<div class="vrow${i===lastIdx?' act':''}${unt?' unt':''}" data-i=${i} style="top:${off[i]}px">`+
-    `<div class=trow>`+
-    `<button class=jump title=跳到该句开头>▶</button>`+
-    `<input class=tin value='${fmt(r.start)}' data-k=start>`+
-    `<button class=st data-k=start title=设为当前时间>←起</button>`+
-    `<span>~</span>`+
-    `<input class=tin value='${fmt(r.end)}' data-k=end>`+
-    `<button class=st data-k=end title=设为当前时间>止→</button>`+
-    `<button class=del title=删除该字幕>✕</button>`+
-    `<button class=unt title=标为未译,配合主页「续翻」重翻该句>↺</button>`+
-    `</div>`+
-    `<textarea class=src>${esc(r.src)}</textarea>`+
-    `<textarea class=tr>${esc(r.text)}</textarea></div>`};
-function renderWindow(){
-  rafPend=0;
-  if(!off)buildOff();
-  setVSize();
-  if(!rows.length){vrowsEl.innerHTML='';return}
-  const sc=rightBox.scrollTop,vh=rightBox.clientHeight||600,BUF=8;
-  let st=Math.max(0,findIdx(Math.max(0,sc-200))-BUF);
-  let en=st;const lim=sc+vh+BUF*EST;
-  while(en<rows.length&&off[en]<lim)en++;
-  en=Math.min(rows.length,en+BUF);
-  lastSt=st;lastEn=en;
-  vrowsEl.innerHTML=rows.slice(st,en).map((r,k)=>rowHtml(r,st+k)).join('');
-  // 渲染后批量测量行高,写回缓存(仅可视区 ~30 行,无重排风暴)
-  let changed=false;
-  [...vrowsEl.children].forEach((el,k)=>{
-    const i=st+k;
-    el.querySelectorAll('textarea').forEach(ta=>{ta.style.height='auto';ta.style.height=ta.scrollHeight+'px'});
-    const h=el.getBoundingClientRect().height;
-    if(Math.abs((rowH[i]||0)-h)>1){rowH[i]=Math.round(h);changed=true}
-  });
-  if(changed){
-    buildOff();setVSize();
-    // 高度缓存更新后,把已渲染行的 top 对齐到新偏移
-    [...vrowsEl.children].forEach((el,k)=>{el.style.top=off[st+k]+'px'});
-    // 总高变化时防止 scrollTop 越界被钳到极端
-    const maxSc=Math.max(0,off[rows.length]-rightBox.clientHeight);
-    if(rightBox.scrollTop>maxSc)rightBox.scrollTop=maxSc;
-  }
-}
-function refreshTl(){
-  if(!HASVID)return;
-  const ai=lastIdx;
-  tl.querySelectorAll('.blk').forEach(b=>b.remove());
-  rows.forEach((r,i)=>{
-    const b=document.createElement('div');b.className='blk';b.dataset.i=i;
-    if(i===ai)b.className+=' act';
-    if(r.text.trim()==='[[未译]]'||r.bad)b.className+=' unt';
-    b.style.left=(r.start/DUR*100)+'%';
-    b.style.width=Math.max(0.15,(r.end-r.start)/DUR*100)+'%';
-    b.title=fmt(r.start)+'~'+fmt(r.end)+' '+(r.text||r.src||'');
-    tl.appendChild(b);
-  });
-  ph.style.left=(t/DUR*100)+'%';
-}
-function syncList(){ // 结构性刷新(增删/展开收起/整体操作):锚定首行重建
-  const first=off?findIdx(rightBox.scrollTop):0;
-  refreshTl();resetHeights();buildOff();
-  rightBox.scrollTop=off[first]||0;
-  renderWindow();
-}
-function renderedRow(i){return [...vrowsEl.children].find(e=>+e.dataset.i===i)}
-function updateRow(i){ // 单行就地刷新(改时间/标未译),不动整个列表
-  const r=rows[i],el=renderedRow(i);
-  if(el){
-    const tins=el.querySelectorAll('input.tin');
-    tins[0].value=fmt(r.start);tins[1].value=fmt(r.end);
-    el.classList.toggle('unt',r.text.trim()==='[[未译]]'||r.bad);
-    el.querySelectorAll('textarea').forEach(ta=>{ta.style.height='auto';ta.style.height=ta.scrollHeight+'px'});
-    const h=el.getBoundingClientRect().height;
-    if(Math.abs((rowH[i]||0)-h)>1){rowH[i]=Math.round(h);buildOff();setVSize()}
-  }
-  refreshTl();
-}
-function updateAct(){
-  const old=vrowsEl.querySelector('.vrow.act');if(old)old.classList.remove('act');
-  const el=renderedRow(lastIdx);if(el)el.classList.add('act');
-}
-function scrollToRow(i){
-  if(!off)buildOff();
-  rightBox.scrollTop=(off[i]||0)-40;
-  renderWindow();
-}
-rightBox.addEventListener('scroll',()=>{if(!rafPend)rafPend=requestAnimationFrame(renderWindow)});
-// 事件委托:所有行内按钮/输入只挂一份监听,索引从行元素读取,删除后天然正确
-vrowsEl.addEventListener('click',e=>{
-  const b=e.target.closest('button');if(!b)return;
-  const i=+b.closest('.vrow').dataset.i;
-  if(b.classList.contains('jump'))setT(rows[i].start);
-  else if(b.classList.contains('st')){rows[i][b.dataset.k]=+t.toFixed(2);updateRow(i);markDirty()}
-  else if(b.classList.contains('del')){rows.splice(i,1);rowH.splice(i,1);syncList();markDirty()}
-  else if(b.classList.contains('unt'))(async()=>{
-    const j=await post2('/unt',{i:i,rows:rows});
-    if(j.ok){rows[i].text='[[未译]]';updateRow(i);markDirty();msg.textContent='已标为未译,去主页点「续翻」重翻该句'}
-    else msg.textContent='失败:'+j.err;
-  })();
-});
-vrowsEl.addEventListener('change',e=>{
-  const el=e.target,i=+el.closest('.vrow').dataset.i;
-  if(el.classList.contains('tin')){
-    const v=parseT(el.value);if(!isNaN(v)){rows[i][el.dataset.k]=v;updateRow(i)}
-    markDirty()}
-  else if(el.classList.contains('src')){rows[i].src=el.value;updateRow(i);markDirty()}
-  else if(el.classList.contains('tr')){rows[i].text=el.value;updateRow(i);markDirty()}
-});
-vrowsEl.addEventListener('input',e=>{
-  if(!e.target.classList.contains('src')&&!e.target.classList.contains('tr'))return;
-  const el=e.target;el.style.height='auto';el.style.height=el.scrollHeight+'px';
-});
-$('add').onclick=()=>{
-  const row={start:+t.toFixed(2),end:+(t+2).toFixed(2),src:'',text:''};
-  let idx=rows.findIndex(r=>r.start>t);
-  if(idx<0)idx=rows.length;
-  rows.splice(idx,0,row);
-  syncList();scrollToRow(idx);markDirty();msg.textContent='已新增,记得填写时间与译文'};
-// 整体平移:所有字幕起止同加/同减指定秒数,前移到负数的钳为 0
-function shiftAll(d){
-  const v=parseFloat($('shifts').value);
-  if(isNaN(v)||v<=0)return msg.textContent='请输入大于 0 的秒数';
-  const dd=d*v;
-  rows.forEach(r=>{r.start=Math.max(0,+(r.start+dd).toFixed(2));r.end=Math.max(0,+(r.end+dd).toFixed(2))});
-  syncList();markDirty();msg.textContent=`已整体${d>0?'后':'前'}移 ${v} 秒,记得保存`;
-}
-$('shiftl').onclick=()=>shiftAll(-1);
-$('shiftr').onclick=()=>shiftAll(1);
-// 全局查找替换:纯文本替换,默认只替换译文列,勾「含原文」时同时替换原文列;替换后标脏走保存链路
-$('fr').onclick=()=>{
-  const q=$('finds').value;
-  if(!q)return msg.textContent='请输入要查找的内容';
-  const rep=$('reps').value, inc=$('fincl').checked;
-  let n=0;
-  rows.forEach(r=>{
-    if(r.text.includes(q)){r.text=r.text.split(q).join(rep);n++}
-    if(inc&&r.src.includes(q)){r.src=r.src.split(q).join(rep);n++}
-  });
-  syncList();markDirty();
-  msg.textContent=n?`已替换 ${n} 处,记得保存`:'没有找到匹配内容';
-};
-$('b2a').onclick=async()=>{
-  if(!$('convf').value.trim())return msg.textContent='请先点「选字幕…」选择 .bcc/.ass 文件';
-  msg.textContent='转换中...';
-  const j=await post2('/conv',{file:$('convf').value.trim()});
-  msg.textContent=j.ok?'完成:'+j.out:'失败:'+j.err;
-};
-function post2(path,body){
-  return fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify(body)}).then(r=>r.json());
-}
-async function save(auto){
-  const r=await fetch('/save',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({name:auto?'':$('bkname').value.trim(),rows,auto})});
-  const j=await r.json();
-  if(!auto){msg.textContent=j.ok?`已保存 ${j.n} 条`:'保存失败:'+j.err;
-    if(j.ok){$('bkname').value='';loadBks();}}
-  return j.ok;
-}
-$('save').onclick=()=>save(false);
-@@AUTOSAVE@@
-mkAutosave(a=>save(a));
-async function pollTr(){
-  while(true){
-    const j=await(await fetch('/trstatus')).json();
-    msg.textContent=j.log[j.log.length-1]||'';
-    if(!j.busy){
-      if(j.log.some(l=>l.startsWith('✅')))location.reload();
-      return;
-    }
-    await new Promise(r=>setTimeout(r,1000));
-  }
-}
-async function startTr(force){
-  if(!await save())return;
-  const j=await post2('/translate',{long:$('longtr').checked,force:force});
-  if(!j.ok)return msg.textContent='失败:'+j.err;
-  msg.textContent='翻译启动中...';
-  pollTr();
-}
-$('continue-tr').onclick=()=>startTr(false);
-$('force-tr').onclick=()=>startTr(true);
-// ===== 字幕样式:控件改动即存到工作目录,与生成字幕/烧录/主页/命令行共用 =====
-const STYLE_DEF=@@STYLE_DEFAULT@@;
-function stylePayload(){return{color:$('scolor').value,outline_color:$('soutline').value,
-  outline_width:+$('swidth').value,position:$('spos').value}}
-function applyStylePreview(){  // 预览叠加文字跟着所选颜色与位置走
-  const ov=$('ov'),top=$('spos').value==='top';
-  ov.style.color=$('scolor').value;
-  ov.style.top=top?'4%':'auto';ov.style.bottom=top?'auto':'4%';
-}
-function fillStyle(s){
-  $('scolor').value=s.color;$('soutline').value=s.outline_color;
-  $('swidth').value=s.outline_width;$('spos').value=s.position;applyStylePreview();
-}
-async function saveStyle(){
-  const j=await post2('/style',{style:stylePayload()});
-  if(!j.ok)msg.textContent='样式保存失败:'+j.err;else fillStyle(j.style);
-  return j.ok;
-}
-fillStyle(@@STYLE@@);
-$('scolor').oninput=applyStylePreview;
-['scolor','soutline','swidth','spos'].forEach(id=>$(id).onchange=saveStyle);
-$('sreset').onclick=()=>{fillStyle(STYLE_DEF);saveStyle();msg.textContent='已恢复默认字幕样式'};
-$('render').onclick=async()=>{
-  if(!await save())return;
-  msg.textContent='生成字幕中...';
-  const fmt=document.querySelector('input[name=fmt]:checked').value;
-  const j=await post2('/render',{fmt,style:stylePayload()});
-  msg.textContent=j.ok?'完成:'+j.out:'失败:'+j.err;
-};
-$('restore').onclick=async()=>{
-  const bk=$('bksel').value;
-  if(!confirm(bk?'确定还原到备份 '+bk+'?未保存的改动会丢失':'确定还原到 OCR 原始结果?所有编辑(译文/增删)都会撤销'))return;
-  const j=await post2('/restore',{name:bk||''});
-  if(j.ok)location.reload();
-  else msg.textContent='失败:'+j.err;
-};
-async function loadBks(){
-  const j=await(await fetch('/backups')).json();
-  allBks=j.names||[];renderBks();
-}
-let allBks=[];
-function renderBks(){
-  const q=$('bksearch').value.trim().toLowerCase();
-  const s=$('bksel');s.innerHTML='';
-  allBks.filter(n=>n.toLowerCase().includes(q)).forEach(n=>{
-      const o=document.createElement('option');o.value=n;o.textContent=n;s.appendChild(o);});
-}
-$('bksearch').oninput=renderBks;
-loadBks();
-$('convpick').onchange=e=>{
-  if(e.target.files.length)$('convf').value=e.target.files[0].name;
-};
-const burn=document.getElementById('burn');
-if(burn)burn.onclick=async()=>{
-  if(!await save())return;
-  burn.disabled=true;msg.textContent='烧录中(ffmpeg,需要一会儿)...';
-  const j=await post2('/burn',{file:$('convf')?$('convf').value.trim():'',style:stylePayload()});
-  burn.disabled=false;msg.textContent=j.ok?'完成:'+j.out:'失败:'+j.err;
-};
-function scrollList(){
-  let idx=cur();
-  if(idx<0)idx=rows.findIndex(r=>r.start>=t);
-  if(idx<0)return;
-  if(!off)buildOff();
-  rightBox.scrollTop=(off[idx]||0)-40; // 滚动事件触发 renderWindow
-  updateAct();
-}
-function setT(v){t=Math.min(DUR,Math.max(0,v));if(HASVID&&!vid.paused)vid.pause();lastIdx=cur();loadFrame();refreshTl();scrollList();followTl();}
-// 时间轴:固定 30 倍宽,可横向滚动,定位/播放时自动滚动让播放头保持可见
-const tlwrap=$('tlwrap');
-const tlZoom=30;
-tl.style.width=(tlZoom*100)+'%';
-function followTl(){  // 播放头保持在可视区中间
-  if(!tlwrap)return;
-  const x=(t/DUR)*tl.clientWidth;
-  tlwrap.scrollLeft=Math.max(0,x-tlwrap.clientWidth/2);
-}
-// 时间轴拖动:横向拖动扫动定位;点色块跳到该句开头
-let tldrag=false;
-function tlScrub(e){const r=tl.getBoundingClientRect();setT((e.clientX-r.left)/r.width*DUR)}
-tl.addEventListener('pointerdown',e=>{
-  const b=e.target.closest('.blk');
-  if(b){setT(rows[+b.dataset.i].start);return}
-  tldrag=true;tl.setPointerCapture(e.pointerId);tlScrub(e);
-});
-tl.addEventListener('pointermove',e=>{if(tldrag)tlScrub(e)});
-tl.addEventListener('pointerup',()=>tldrag=false);
-document.onkeydown=e=>{
-  if(e.ctrlKey||e.metaKey)return; // 放行浏览器原生快捷键(Ctrl+C 复制等)
-  const tag=e.target.tagName;
-  if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')return;
-  if(e.key===' '){vid.paused?vid.play():vid.pause();e.preventDefault();return}
-  if(e.key==='q'||e.key==='Q'){vid.paused?vid.play():vid.pause();e.preventDefault();return}
-  if(e.key==='c'||e.key==='C'){$('add').onclick();e.preventDefault();return}
-  if(e.key==='z'||e.key==='Z'||e.key==='x'||e.key==='X'){
-    let i=cur();
-    if(i<0)i=rows.findIndex(r=>r.start>=t);
-    if(i<0)i=rows.length-1;
-    if(i<0)return;
-    rows[i][e.key.toLowerCase()==='z'?'start':'end']=+t.toFixed(2);
-    updateRow(i);markDirty();msg.textContent=`已设为第 ${i+1} 条字幕的${e.key.toLowerCase()==='z'?'开始':'结束'}时间`;
-    e.preventDefault();return}
-  // WASD 与方向键等价:a/d ±1s,w/s ±10s(Shift/Alt 前缀同样生效)
-  const step=e.shiftKey?0.1:(e.altKey?5:1);
-  const big=e.shiftKey?1:(e.altKey?30:10);
-  const left=e.key==='ArrowLeft'||e.key==='a'||e.key==='A';
-  const right=e.key==='ArrowRight'||e.key==='d'||e.key==='D';
-  if(left){setT(t-step);e.preventDefault()}
-  else if(right){setT(t+step);e.preventDefault()}
-  else if(e.key==='w'||e.key==='W'){setT(t-big);e.preventDefault()}
-  else if(e.key==='s'||e.key==='S'){setT(t+big);e.preventDefault()}
-};
-syncList();loadFrame();updateOv();
-if(!HASVID){$('tlbar').style.display='none';}
-let dead=false;  // 服务端退出后全屏遮罩提示
-setInterval(async()=>{
-  if(dead)return;
-  try{await fetch('/ping')}
-  catch(e){dead=true;
-    const d=document.createElement('div');
-    d.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.78);color:#eee;display:flex;align-items:center;justify-content:center;font-size:22px;z-index:9999';
-    d.textContent='程序已退出,请关闭此页面';
-    document.body.appendChild(d);}
-},1000);
-$('quit').onclick=()=>{if(confirm('退出译文编辑器?'))fetch('/quit',{method:'POST'})};
-</script>"""
 
 
 def _read_rows(work: Path) -> list[dict]:
@@ -565,11 +67,19 @@ def _save_rows(
     wd = workdir.WorkDir.at(work)
     cache = None
     segs: list[Segment] = []
-    for r in rows:
+    bad = 0  # 时间无法解析的行数:全部丢光时整份会被写空,必须报错而不是静默成功
+    for idx, r in enumerate(rows, 1):
         try:
             start, end = float(r["start"]), float(r["end"])
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, KeyError):
+            bad += 1
             continue
+        if start < 0 or end < 0:
+            raise ValueError(f"第 {idx} 行:时间不能是负数")
+        if end < start:  # 倒序会让 ASS/ffmpeg 出怪现象:报错而不是悄悄改数据
+            raise ValueError(f"第 {idx} 行:结束时间早于开始时间")
+        if end == start:  # 零时长字幕在 ASS 里不显示,垫 0.05 秒
+            end = start + 0.05
         src = str(r.get("src", "")).strip()
         t = str(r.get("text", "")).strip()  # 保留换行,渲染 ASS 时转 \N
         if t == handoff.UNTRANSLATED_MARK:
@@ -577,12 +87,25 @@ def _save_rows(
             continue
         if not t:
             continue  # 空行不写 = 删除
-        segs.append(Segment(start, end, src or t, tr=t))
-        if r.get("long") and src:  # 长文拆分句:译文进缓存,长文续翻直接复用
+        # 原文留空就写空(不再用 `src or t` 兜底):那样会把「只填译文」的新增行写成
+        # 原文=译文,原文被污染后翻译/校对都当它有日文原文。
+        segs.append(Segment(start, end, src, tr=t))
+        # 长文拆分句:译文进缓存,长文续翻直接复用。页面展开态会自动保存,
+        # 没句译文的行 text 就是 [[未译]] 占位——占位不是译文,绝不能进缓存。
+        if (
+            r.get("long")
+            and src
+            and not handoff.is_untranslated(t)
+            and not handoff.is_bad_tr(t)
+        ):
             from .cache import TranslationCache
 
             cache = cache or TranslationCache(wd.cache)
             cache.put(src, t)
+    if bad and not segs:
+        # 一行都没解析出来:多半是请求体被截断/老版本页面。此时落盘等于清空
+        # segments.json,直接报错让前端提示,不要拿空列表覆盖用户数据。
+        raise ValueError(f"{bad} 行时间无法解析,未保存")
     segs.sort(key=lambda s: s.start)
     if cache is not None:
         cache.save()
@@ -612,9 +135,11 @@ def _tr_worker(editor, req: pipeline.TranslateRequest) -> None:
             log.append(line)
             if len(log) > 500:
                 del log[:-500]
+        editor.publish_tr()
 
     editor.tr_busy = True
     editor.tr_log = []
+    editor.publish_tr()
     try:
         with (
             contextlib.redirect_stdout(progress.LineCapture(_on_line)),
@@ -628,6 +153,7 @@ def _tr_worker(editor, req: pipeline.TranslateRequest) -> None:
         editor.tr_log.append(f"❌ {e}")
     finally:
         editor.tr_busy = False
+        editor.publish_tr()  # 最后一帧:页面据此重载/提示
 
 
 def _find_video(work: Path) -> Path | None:
@@ -694,17 +220,19 @@ def _ass2bcc(src: Path) -> Path:
 
 
 def _resolve_file(editor: _Editor, f: str) -> Path:
-    """按文件选择器的值找文件:绝对路径直用,否则在工作目录/工作目录旁找。"""
-    f = str(f).strip()
-    src = Path(f) if Path(f).is_absolute() else None
-    if src is None:
-        for base in (editor.work.root, editor.work.root.parent):
-            if (base / f).exists():
-                return base / f
-        src = editor.work.root / f
-    if not src.is_file():
-        raise FileNotFoundError(f"找不到文件:{src}")
-    return src
+    """按文件选择器的值找文件:只认文件名,在工作目录/其父目录里找。
+
+    前端只发 ``files[0].name``;先前"绝对路径直用"等于把 /conv 与烧录的读写
+    放宽到任意路径,而 /conv 是原地覆盖输出(.ass↔.bcc),可被用来改写别处的文件。
+    """
+    name = Path(str(f).strip().replace("\\", "/")).name
+    if not name:
+        raise FileNotFoundError("文件名不能为空")
+    for base in (editor.work.root, editor.work.root.parent):
+        src = base / name
+        if src.is_file():
+            return src
+    raise FileNotFoundError(f"工作目录里找不到 {name}")
 
 
 # ---- GET ----
@@ -713,8 +241,40 @@ def _h_ping(req: webapp.Request) -> None:
     req.send_json({})
 
 
-def _h_trstatus(req: webapp.Request) -> None:
-    req.send_json({"busy": req.app.tr_busy, "log": req.app.tr_log[-8:]})
+def _h_boot(req: webapp.Request) -> None:
+    """GET:页面初始数据(时长/行/样式/长文标记/播放速度)。
+
+    从前这些值内联在页面模板的 ``<script>`` 里,必须靠 ``js_json`` 转义字幕原文;
+    现在改为一次 JSON 请求:数据不再进入 HTML/JS 文本,天然不会被 ``</script>``
+    提前闭合。数据文件坏掉时返回 ``ok:false`` + 中文原因,页面直接显示。
+    """
+    p = req.app
+    try:
+        rows = [
+            {k: r[k] for k in ("start", "end", "src", "text", "sents")} for r in p.rows()
+        ]
+    except Exception as e:  # noqa: BLE001  segments.json 半截/手改坏
+        req.send_json(
+            {
+                "ok": False,
+                "err": webapp.data_error(
+                    "segments.json", e, hint="可从工作目录的 .jpsub/backup/ 恢复"
+                ),
+            }
+        )
+        return
+    req.send_json({
+        "ok": True,
+        "page": "edit",
+        "dur": p.duration if p.video else 1,
+        "hasVid": bool(p.video),
+        "rate": max(0.1, float(getattr(settings, "EDIT_PLAYBACK_RATE", 1.0) or 1.0)),
+        "rows": rows,
+        "style": ass.read_style(p.work.root),
+        "styleDefault": ass.default_style(),
+        "long": bool(handoff.read_meta(p.work.segments).get("long")),
+        "title": p.work.name,
+    })
 
 
 def _h_backups(req: webapp.Request) -> None:
@@ -723,7 +283,11 @@ def _h_backups(req: webapp.Request) -> None:
 
 
 def _h_index(req: webapp.Request) -> None:
-    req.page(_render_page(req.app))
+    try:
+        req.app.rows()  # 坏的 segments.json 要在渲染时就暴露,而不是让页面拿到空列表
+        req.page(_render_page(req.app))
+    except Exception as e:  # noqa: BLE001  segments.json 半截/手改坏
+        req.page(webapp.broken_page(req.app.work.segments, e, kind="segments"))
 
 
 def _h_video(req: webapp.Request) -> None:
@@ -733,35 +297,40 @@ def _h_video(req: webapp.Request) -> None:
     req.video(req.app.video)
 
 
-def _h_frame(req: webapp.Request) -> None:
-    t = float(req.q("t", "0"))
-    try:
-        data = frame_jpeg(req.app.video, t)
-    except Exception:
-        req.error(500)
-        return
-    req.bytes(data, "image/jpeg")
-
-
 # ---- POST ----
 
 def _h_quit(req: webapp.Request) -> None:
+    """POST /quit {from:"button"|"pagehide"}:页面要求退出。
+
+    ``from=pagehide`` 表示"页面可能只是刷新/页内重载":那种情况要等到没有新页面
+    连回 SSE 才真的退出,否则刷新一下进程就没了(页面上就是「程序已退出」)。
+    """
+    src = webapp.quit_source(req)
+    if src is None:
+        return
     req.send_json({"ok": True})
-    req.app.idle.on_quit()
+    req.app.idle.on_quit(page_gone=src == "pagehide")
 
 
 def _h_save(req: webapp.Request) -> None:
     try:
         data = req.json()
         rows = data["rows"]
-        cnt = _save_rows(
-            req.app.work.root, rows, name=str(data.get("name", "") or ""),
-            backup=not data.get("auto"),
-        )
-        req.app.render_msg = ""
+        # 翻译线程在写同一份 segments.json:此时的保存一定互相覆盖,直接拒绝并说明
+        if req.app.tr_busy:
+            req.send_json({
+                "ok": False,
+                "err": "翻译进行中,完成后再保存(期间的编辑不会被保存)",
+            })
+            return
+        with req.app.save_lock:
+            cnt = _save_rows(
+                req.app.work.root, rows, name=str(data.get("name", "") or ""),
+                backup=not data.get("auto"),
+            )
         req.send_json({"ok": True, "n": cnt})
     except Exception as e:  # noqa: BLE001
-        req.send_json({"ok": False, "err": str(e)})
+        req.send_json({"ok": False, "err": webapp.short_err(e)})
 
 
 def _h_unt(req: webapp.Request) -> None:
@@ -778,24 +347,26 @@ def _h_unt(req: webapp.Request) -> None:
         cache.save()
         req.send_json({"ok": True})
     except Exception as e:  # noqa: BLE001
-        req.send_json({"ok": False, "err": str(e)})
+        req.send_json({"ok": False, "err": webapp.short_err(e)})
 
 
 def _h_translate(req: webapp.Request) -> None:
-    # 后台线程跑翻译(续翻/重翻),进度经 /trstatus 轮询
-    if req.app.tr_busy:
-        req.send_json({"ok": False, "err": "已有翻译任务在进行"})
-    else:
-        b = req.json() if req.body else {}
-        tr_req = pipeline.TranslateRequest(
-            work=req.app.work.root,
-            long=bool(b.get("long")),
-            force=bool(b.get("force")),
-        )
-        threading.Thread(
-            target=_tr_worker, args=(req.app, tr_req), daemon=True
-        ).start()
-        req.send_json({"ok": True})
+    # 后台线程跑翻译(续翻/重翻),进度经 SSE 的 tr 通道推送(见 publish_tr)
+    b = req.json() if req.body else {}
+    tr_req = pipeline.TranslateRequest(
+        work=req.app.work.root,
+        long=bool(b.get("long")),
+        force=bool(b.get("force")),
+    )
+    # tr_busy 由 _tr_worker 置位,线程真正跑起来前的窗口期能挤进第二个请求,
+    # 双击「续翻」就会有两个 translate 并发写 cache.json/segments.json
+    with req.app.tr_lock:
+        if req.app.tr_busy:
+            req.send_json({"ok": False, "err": "已有翻译任务在进行"})
+            return
+        req.app.tr_busy = True
+    threading.Thread(target=_tr_worker, args=(req.app, tr_req), daemon=True).start()
+    req.send_json({"ok": True})
 
 
 def _h_conv(req: webapp.Request) -> None:
@@ -810,7 +381,7 @@ def _h_conv(req: webapp.Request) -> None:
             raise ValueError("扩展名必须是 .bcc 或 .ass")
         req.send_json({"ok": True, "out": str(out)})
     except Exception as e:  # noqa: BLE001
-        req.send_json({"ok": False, "err": str(e)})
+        req.send_json({"ok": False, "err": webapp.short_err(e)})
 
 
 def _h_render(req: webapp.Request) -> None:
@@ -820,7 +391,7 @@ def _h_render(req: webapp.Request) -> None:
         out = req.app.run_render(bcc=b.get("fmt", "bcc") == "bcc")
         req.send_json({"ok": True, "out": str(out)})
     except Exception as e:  # noqa: BLE001
-        req.send_json({"ok": False, "err": str(e)})
+        req.send_json({"ok": False, "err": webapp.short_err(e)})
 
 
 def _h_style(req: webapp.Request) -> None:
@@ -828,7 +399,7 @@ def _h_style(req: webapp.Request) -> None:
         style = req.app.save_style(req.json().get("style"))
         req.send_json({"ok": True, "style": style})
     except Exception as e:  # noqa: BLE001
-        req.send_json({"ok": False, "err": str(e)})
+        req.send_json({"ok": False, "err": webapp.short_err(e)})
 
 
 def _h_restore(req: webapp.Request) -> None:
@@ -859,9 +430,9 @@ def _h_restore(req: webapp.Request) -> None:
             n = req.app.work.restore_from_orig()
         req.send_json({"ok": True, "n": n})
     except FileNotFoundError as e:
-        req.send_json({"ok": False, "err": str(e)})
+        req.send_json({"ok": False, "err": webapp.short_err(e)})
     except Exception as e:  # noqa: BLE001
-        req.send_json({"ok": False, "err": str(e)})
+        req.send_json({"ok": False, "err": webapp.short_err(e)})
 
 
 def _h_burn(req: webapp.Request) -> None:
@@ -873,18 +444,17 @@ def _h_burn(req: webapp.Request) -> None:
         out = req.app.run_burn(ass_file)
         req.send_json({"ok": True, "out": str(out)})
     except Exception as e:  # noqa: BLE001
-        req.send_json({"ok": False, "err": str(e)})
+        req.send_json({"ok": False, "err": webapp.short_err(e)})
 
 
 def _routes(editor: _Editor) -> list[webapp.Route]:
     """译文调整器的端点表:顺序与改造前的 if/elif 链一致,兜底 404 由骨架负责。"""
     return [
         webapp.Route("GET", "/ping", _h_ping),
-        webapp.Route("GET", "/trstatus", _h_trstatus),
+        webapp.Route("GET", "/api/boot", _h_boot),
         webapp.Route("GET", "/backups", _h_backups),
         webapp.Route("GET", "/", _h_index),
         webapp.Route("GET", "/video", _h_video),
-        webapp.Route("GET", "/frame?", _h_frame, prefix=True),
         webapp.Route("POST", "/quit", _h_quit),
         webapp.Route("POST", "/save", _h_save),
         webapp.Route("POST", "/unt", _h_unt),
@@ -902,11 +472,19 @@ class _Editor:
         self.work = workdir.WorkDir.at(work)
         self.video = _find_video(work)
         self.duration = video_duration(self.video) if self.video else 0.0
-        self.render_msg = ""
+        # 保存/翻译互斥:ThreadingHTTPServer 下 /save 每次一条线程,自动保存与手点
+        # 保存、翻译线程写 segments.json 都会撞车(整份覆盖,后写者赢)
+        self.save_lock = threading.Lock()
+        self.tr_lock = threading.Lock()
         self.tr_busy = False  # 翻译任务进行中标记
         self.tr_log: list[str] = []  # 翻译任务输出(进度)
 
         self.app = webapp.App(self, _routes(self), ports=range(8775, 8785), idle=True)
+        self.publish_tr()  # 初始一帧:页面连上就能显示当前翻译状态
+
+    def publish_tr(self) -> None:
+        """把翻译状态推给页面(替代 /trstatus 轮询)。"""
+        self.app.hub.publish("tr", {"busy": self.tr_busy, "log": self.tr_log[-8:]})
 
     @property
     def srv(self):
@@ -955,21 +533,11 @@ class _Editor:
 
 
 def _render_page(p: _Editor) -> str:
-    return webapp.render_page(_PAGE, {
-        "@@TITLE@@": p.work.name,
-        "@@DUR@@": f"{p.duration:.3f}" if p.video else "1",
+    return webapp.render_page(webassets.page("edit.html"), {
+        # 只剩服务端必须注入的文本/属性;rows、样式、时长等走 GET /api/boot
+        "@@TITLE@@": webapp.html_escape(p.work.name),
         "@@NOVID@@": "" if p.video else "hidden",
-        "@@HASVID@@": "true" if p.video else "false",
         "@@BURN@@": ('<button id=burn>烧录进视频</button>' if p.video else ""),
-        "@@STYLE@@": json.dumps(ass.read_style(p.work.root), ensure_ascii=False),
-        "@@STYLE_DEFAULT@@": json.dumps(ass.default_style(), ensure_ascii=False),
-        "@@ROWS@@": json.dumps(
-            [{k: r[k] for k in ("start", "end", "src", "text", "sents")} for r in p.rows()],
-            ensure_ascii=False,
-        ),
-        "@@LONG@@": "true" if handoff.read_meta(p.work.segments).get("long") else "false",
-        "@@AUTOSAVE@@": utils.AUTOSAVE_JS,
-        "@@RATE@@": str(max(0.1, float(getattr(settings, "EDIT_PLAYBACK_RATE", 1.0) or 1.0))),
     })
 
 

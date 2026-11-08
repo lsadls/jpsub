@@ -155,6 +155,9 @@ def _prepare(line: str, q=None):
                     "spans": spans,
                     "frames": frames,
                     "hashes": hashes,
+                    # 抽帧几何:OCR 缓存的元数据据此校验,换裁剪区/帧率后整批作废
+                    "crop": req.crop,
+                    "start": req.start,
                 },
                 ensure_ascii=False,
             ),

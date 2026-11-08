@@ -1,7 +1,8 @@
 """调用 OpenAI 兼容 API,翻译句子列表(原文 -> 中文译文)。
 
-提示词为 SKILL.md 的简化版;分批请求,译文以 dict 形式返回,由调用方
-写回 segments.json。"""
+提示词来自 --prompt / settings.PROMPT_FILE / 程序根 prompts/bb.txt
+(见 docs/cli.md 第 15 节);分批请求,译文以 dict 形式返回,由调用方写回
+segments.json。"""
 
 from __future__ import annotations
 
@@ -10,47 +11,67 @@ import os
 import re
 import time
 import urllib.request
+from pathlib import Path
 
 from . import aiassist, settings
 from .progress import Reporter
 
+# 提示词是与 .env / glossary.txt 同类的程序根目录资源:用户可直接编辑,不做成包内
+# 文件(site-packages 里改了等于没改)。程序根由 settings.program_root() 给出
+# (源码部署=仓库根,冻结部署=exe 目录),非源码部署需自带 prompts/,缺失时报错提示。
+_ROOT = settings.program_root()
+DEFAULT_PROMPT_FILE = _ROOT / "prompts" / "bb.txt"
+
+
+def _prompt_path(prompt_file: str | None) -> Path:
+    """定位提示词文件:显式路径(--prompt)> settings.PROMPT_FILE > 程序根 prompts/bb.txt。
+
+    相对路径解析顺序按来源区分:`--prompt` 先当前工作目录后程序根(命令行给的路径
+    相对 cwd 更符合直觉),`.env` 的 `PROMPT_FILE` 先程序根后 cwd(配置文件里的路径
+    相对程序更符合直觉,也避免 cwd 下同名文件被静默采用)。提示词只有程序根
+    prompts/*.txt 一个来源,代码里不再保留硬编码副本(两份必然漂移:旧内置那份
+    已缺语序/引号契约)。"""
+    for cand, cwd_first in ((prompt_file, True), (settings.PROMPT_FILE, False)):
+        if not cand:
+            continue
+        p = Path(cand).expanduser()
+        if p.is_absolute():
+            return p
+        first, second = (Path.cwd(), _ROOT) if cwd_first else (_ROOT, Path.cwd())
+        first_p = first / p
+        return first_p if first_p.is_file() else second / p
+    return DEFAULT_PROMPT_FILE
+
+
 def system_prompt(src: str | None = None, tgt: str | None = None, prompt_file: str | None = None) -> str:
-    """生成系统提示词:优先读 prompt_file(settings.PROMPT_FILE / --prompt 参数),
-    文件里可用 {src}/{tgt}/{punct} 占位符;否则用内置默认。"""
+    """生成系统提示词:读 --prompt / settings.PROMPT_FILE / 程序根 prompts/bb.txt,
+    文件里可用 {src}/{tgt}/{punct} 占位符(缺哪个就原样留白,不报错);文件缺失
+    直接抛 FileNotFoundError,不回退到代码内副本(--prompt 打错字时静默换一份
+    提示词比报错危险得多)。"""
     src = settings.lang_name(src or settings.SOURCE_LANG)
     tgt = tgt or settings.TARGET_LANG
     zh_out = "中" in tgt  # 中文目标语才强制全角标点
     punct = (
-        "- 标点一律用中文全角:?!,省略号用「……」,不要出现半角 ? ! 或「......」\n"
+        "- 标点一律用中文全角:?!,省略号用「……」,不要出现半角 ? ! 或「......」"
         if zh_out
         else ""
     )
-    path = prompt_file or settings.PROMPT_FILE
-    if path:
-        from pathlib import Path
-        p = Path(path)
-        if not p.is_absolute():
-            # 相对路径优先按当前工作目录找,找不到则回退到项目根目录
-            root = Path(__file__).resolve().parent.parent
-            p = root / p
-        tpl = p.read_text(encoding="utf-8")
-        return tpl.replace("{src}", src).replace("{tgt}", tgt).replace("{punct}", punct)
-    return f"""你是{src}字幕翻译,把用户提供的{src}字幕逐句翻译为{tgt}。
-
-背景:视频是日本例区文化(如淫梦文化)的二次创作(如 BB 剧场),注意例区用语、
-网络梗和人物绰号的既定译法,同一专有名词全篇译法一致。人名和专有名词周围加空格,输出里连续的省略号不能超过两个, 对错位/缺失的符号自动修正/补全
-
-规则:
-- 忠实原意,语气自然简洁,不添油加醋、不省略信息;
-- 保留「」、感叹号、破折号等语气标记;
-- 惯用语/俗语按{tgt}习惯意译,不逐字直译;
-- 注意隐含的说话对象与语气功能(安慰、吐槽、反问等);
-- 只输出译文,不要{src}原文、不要注音、不要解释
-- 不要思考人物关系或故事情节等, 只思考翻译。
-{punct}
-输出格式:输入每行开头是一个数字编号,输出与输入逐行对应,每行以相同编号开头
-(数字后接译文),编号与输入一致、不许跳过任何一行(看不懂的乱码句也要给编号并尽量音译),
-不写原文、不解释,行序与输入一致。"""
+    p = _prompt_path(prompt_file)
+    if not p.is_file():
+        raise FileNotFoundError(
+            f"找不到翻译提示词文件:{p};用 --prompt 或 .env 的 PROMPT_FILE 指定,"
+            f"或把提示词放到程序根 {_ROOT / 'prompts'}"
+            f"(非源码部署/wheel 需自带该目录;程序根={_ROOT})"
+        )
+    tpl = p.read_text(encoding="utf-8")
+    # {punct} 通常独占一行:标点规则为空(非中文目标语)时整行删掉,不留空行;
+    # 行首/行末/行内写法都能处理(自定义模板可能把占位符写在任意位置)
+    if punct:
+        tpl = tpl.replace("{punct}", punct)
+    else:
+        tpl = re.sub(r"(?m)^[ \t]*\{punct\}[ \t]*\n?", "", tpl)
+        tpl = tpl.replace("{punct}", "")
+    return tpl.replace("{src}", src).replace("{tgt}", tgt)
 
 # 额度/余额耗尽类错误的特征(中英文),命中则不重试、直接终止并提醒用户
 _QUOTA_PATTERNS = (
@@ -193,12 +214,16 @@ def _chat(
     raise RuntimeError(f"API 调用失败(已重试 {retries} 次):{err}")
 
 
+# 主页「测试连接」用的公开入口:一次最小对话请求,异常直接抛给调用方展示
+chat = _chat
+
+
 def _tag_note(tags: str | None) -> str:
     """tag 不再整串发给 AI:本地按 tag 判断内容类型,只发一句短注。"""
     if not tags:
         return ""
     if "拓也" in tags:
-        return "\n\n这是「AI拓也」类 AI 续写故事视频。"
+        return "\n\n# 视频类型\n这是「AI拓也」类 AI 续写故事视频。"
     return ""
 
 
@@ -228,14 +253,18 @@ def _trim_history(messages: list[dict]) -> None:
 def _parse_reply_lines(reply: str, count: int) -> list[str] | None:
     """把模型回复解析为与输入 batch 等长的译文列表。
 
-    只认「编号<分隔>译文」格式(编号恰好覆盖 1..count 才可信)。
-    无编号回复即使行数恰好相等也不可信:模型可能漏译本轮句子并复读
-    上一轮内容,行数守恒但内容错位,按位置回填会整批污染缓存
-    ——一律返回 None,调用方整批重问或记未译,禁止猜测式回填。"""
+    只认「编号<分隔>译文」格式(编号恰好覆盖 1..count 才可信)。多句批次里
+    无编号回复即使行数恰好相等也不可信:模型可能漏译本轮句子并复读上一轮内容,
+    行数守恒但内容错位,按位置回填会整批污染缓存——一律返回 None,调用方整批
+    重问或记未译,禁止猜测式回填。单句批次(count==1)只有一行、不存在错位,
+    允许按整行接受,只把可能残留的行号前缀剥掉。"""
     reply = re.sub(r"```[a-zA-Z]*\n?|```", "", reply)
     lines = [ln.strip().strip("*`") for ln in reply.splitlines()]
     lines = [ln for ln in lines if ln]
-    num_re = re.compile(r"^\s*(\d+)\s*(?:\t|[.、。:：)）\]]|\s)\s*(.+?)\s*$")
+    # 分隔符里的「.」后接数字时按小数理解(「1.5 倍速」不是行号),其余分隔符照旧
+    num_re = re.compile(
+        r"^\s*(\d+)\s*(?:\t|[、。:：)）\]]|[.．](?!\d)|[,，\-－–—]|\s)\s*(.+?)\s*$"
+    )
     numbered = {}
     for ln in lines:
         m = num_re.match(ln)
@@ -251,10 +280,18 @@ def _parse_reply_lines(reply: str, count: int) -> list[str] | None:
         return arr
     parts = [z.strip() for z in re.split(r"%{2,}", reply)]
     if count == 1 and len(parts) == 1 and parts[0]:
-        return parts
+        # 单句:模型常把行号一起写回来(「1 译文」「1，译文」「1.译文」),剥掉再收
+        one = _NUM_PREFIX.sub("", parts[0], count=1)
+        return [one] if one.strip() else None
     if len(parts) == count and all(parts):
         return parts
     return None  # 编号缺失/跳号/合并:整批不可信,禁止按位置回填
+
+
+# 单句兜底时可能残留的行号前缀:单句批次的唯一行号是 1,只剥行首的 1,
+# 否则合法译文开头的数字会被吃掉(「2 people showed up」→「people showed up」、
+# 「3 年后的故事」→「年后的故事」)。排除小数写法(「1.5 倍速」不是行号)。
+_NUM_PREFIX = re.compile(r"^[ \t]*1(?![.．]\d)[ \t]*(?:[.、。:：)）\]]|[,，\-－–—]|[ \t])+[ \t]*")
 
 
 def _parse_json_array(reply: str) -> list[str] | None:
@@ -337,6 +374,9 @@ def translate_texts_parallel(
     fail_log:传入文件路径时,本轮所有失败句(拒译/乱码/缺行)追加写入,
     一句一行,供用户提取关键词加进 glossary。
     额度耗尽类错误终止整个任务。"""
+    if not items:
+        return {}  # 空批直接返回:调用方(批量/编辑页)可能传空列表,不能除零
+
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
@@ -349,15 +389,20 @@ def translate_texts_parallel(
     zh_out = "中" in tgt
     system = system_prompt(src_lang, to_lang, prompt_file)
     if comment:
-        system += (
-            f"\n\n视频背景描述:{comment}\n翻译时请结合该描述选择合适的语气与用词。"
-        )
+        system += f"\n\n# 视频背景\n{comment}\n用词与语气据此贴近背景,但不改变上面的输出契约。"
     if tags:
         system += _tag_note(tags)
     if glossary:
+        # 术语预替换本身已大幅降低拒译;再叠加多轮历史后,模型倾向整句回显
+        # 或改写成自己的说法(实测 75 条含术语句里 43 条丢了预替换术语),
+        # 所以规则写成强制命令式,并逐项点名禁止的改法。
         system += (
-            f"\n\n原文里的 ⟦⟧ 标记是预替换术语(可能为{tgt}词或英文/数字),"
-            "输出时去掉括号、括号内文字原样保留,禁止回译或改写。"
+            f"\n\n# 术语硬约束(优先级高于上面所有规则,任何情况不得违反)"
+            f"\n- ⟦⟧ 内的文字是已定稿的{tgt}术语。删掉 ⟦ 和 ⟧ 两个符号,"
+            "括号内文字逐字原样写进译文。"
+            "\n- 禁止回译,禁止改写,禁止替换成同义词或其它译法,禁止省略。"
+            "\n- 不得因为觉得音译别扭、不自然、或位置不便就调整该术语。"
+            "\n- 同一术语在全文必须完全一致。"
         )
 
     results: dict[str, str] = {}
@@ -373,7 +418,18 @@ def translate_texts_parallel(
     groups = [items[i : i + size] for i in range(0, total, size)]
 
     def _send(msgs: list[dict], srcs: list[str]) -> list[str]:
-        """发一个多行请求,返回等长译文列表(缺行/拒译记 UNTRANSLATED_MARK)。"""
+        """发一个多行请求,返回等长译文列表(缺行/拒译记 UNTRANSLATED_MARK)。
+
+        出错时把本次追加的消息全部回滚到进入时的长度:旧实现只在调用方 pop 一条,
+        重问轮(assistant + user 两条)异常时会留下连续两条 user,污染后续批次。"""
+        n0 = len(msgs)
+        try:
+            return _send_inner(msgs, srcs, n0)
+        except Exception:
+            del msgs[n0:]
+            raise
+
+    def _send_inner(msgs: list[dict], srcs: list[str], n0: int) -> list[str]:
         msgs.append(
             {
                 "role": "user",
@@ -393,13 +449,16 @@ def translate_texts_parallel(
                     "role": "user",
                     "content": f"你的返回行数与要求不符。请严格每行以编号 1~{len(srcs)} 开头,"
                     f"一行一句重新输出全部 {len(srcs)} 句的{tgt}译文,禁止合并或省略:\n"
-                    + "\n".join(f"{j + 1} {srcs[j]}" for j in range(len(srcs))),
+                    + "\n".join(
+                        f"{j + 1} {_glossary_sub(s, glossary)}"
+                        for j, s in enumerate(srcs)
+                    ),
                 }
             )
             reply2 = _chat(msgs, cfg, quiet=True, timeout=timeout)
             got = _parse_reply_lines(reply2, len(srcs))
             if got is None:
-                msgs.pop()  # 移除未得到有效回复的 user 消息,历史保持干净
+                del msgs[n0:]  # 本轮两次请求都没拿到可用回复:消息全回滚,历史保持干净
                 return [UNTRANSLATED_MARK] * len(srcs)
         # 回显检测:多数句与原文逐字相同说明模型没在翻译(原样复读)。
         # 判无效后不直接放弃:缩小批处理,退化成单行逐句重试;单句仍回显才记未译,
@@ -424,7 +483,9 @@ def translate_texts_parallel(
                 {
                     "role": "user",
                     "content": f"以下编号的句子没有返回译文,请每行以相同编号开头输出它们的{tgt}译文:\n"
-                    + "\n".join(f"{j + 1} {srcs[j]}" for j in missing),
+                    + "\n".join(
+                        f"{j + 1} {_glossary_sub(srcs[j], glossary)}" for j in missing
+                    ),
                 }
             )
             reply2 = _chat(msgs, cfg, quiet=True, timeout=timeout)
@@ -474,6 +535,7 @@ def translate_texts_parallel(
 
         def _flush(chunk: list[tuple[str, str]]) -> None:
             """发一批;批失败二分降级(拒译请求不计费,越分越便宜),单句仍失败才标记未译。"""
+            nonlocal censored  # CENSOR_RESET 的累计命中次数,写它必须声明
             if state["quota"]:  # 额度已耗尽,余句直接放弃
                 return
             try:
@@ -483,7 +545,6 @@ def translate_texts_parallel(
                     with lock:
                         state["quota"] = e
                     return
-                msgs.pop()  # 移除未得到回复的 user 消息,历史保持干净
                 if len(chunk) > 1:
                     mid = len(chunk) // 2
                     _flush(chunk[:mid])
@@ -497,22 +558,37 @@ def translate_texts_parallel(
                     print(f"\n警告:{chunk[0][1][:20]}… 翻译失败:{e}", flush=True)
                 got = [UNTRANSLATED_MARK]
             except Exception:
-                msgs.pop()
                 got = [UNTRANSLATED_MARK] * len(chunk)
             _finish(chunk, got)
 
-        # 组内敏感词命中的"毒句"先单发(不连累整批),干净句子成批发送
-        gt = glossary or {}
-        risky = [(k, s) for k, s in group if any(t in s for t in gt)]
-        clean = [(k, s) for k, s in group if not any(t in s for t in gt)]
-        for kv in risky:
-            _flush([kv])
-        for off in range(0, len(clean), GROUP_BATCH):
-            _flush(clean[off : off + GROUP_BATCH])
+        # 整组按 GROUP_BATCH 成批发送:含术语/敏感词的句子不再单独发(旧实现把
+        # 每个含术语的句子都单发,实测 172 句含术语 → 172 个请求);被内容审查拒掉
+        # 或格式不符时由 _flush 二分降级,最终仍会切到单句,只是按需付代价。
+        for off in range(0, len(group), GROUP_BATCH):
+            _flush(group[off : off + GROUP_BATCH])
+
+    def _run_group_safe(group: list[tuple[str, str]]) -> None:
+        """单组异常兜底:没写回结果的句子记未译,不能整组静默消失。"""
+        try:
+            _run_group(group)
+        except Exception as e:  # noqa: BLE001
+            if not quiet:
+                print(f"\n警告:一组翻译中断({type(e).__name__}: {e}),该组未完成句标为未译", flush=True)
+            for k, s in group:
+                with lock:
+                    if k in results:  # 该句已写回(同组正常完成的部分),不覆盖
+                        continue
+                    results[k] = UNTRANSLATED_MARK
+                    state["done"] += 1
+                    if on_batch:  # 与 _finish 对齐:pipeline 靠它把未译写进 segments
+                        on_batch({k: UNTRANSLATED_MARK})
+                    if progress:
+                        progress(min(state["done"], total), total)
+                fails.append(s)  # list.append 在 GIL 下原子(与 _finish 同一约定)
 
     with ThreadPoolExecutor(max_workers=n_groups) as ex:
         for g in groups:
-            ex.submit(_run_group, g)
+            ex.submit(_run_group_safe, g)
     rep.close()
     if not quiet:  # token 消耗与价格估算(单价见 settings.PRICE_*,可在 .env 覆盖)
         us = [u for u in _USAGE[u0:] if u]
@@ -545,25 +621,72 @@ def proofread(
     prompt: str | None = None,
     quiet: bool = False,
     timeout: int = 60,
+    glossary: dict[str, str] | None = None,
 ) -> list[str]:
     """对已有译文做校对:输入 [(原文, 当前译文)],返回等长校对后译文。
 
     编号行协议:每批发「编号|原文|当前译文」,要求按「编号|校对后译文」返回,
     编号一一对应、一行不能少;模型未返回的条目保留原译文。不改时间轴与条数。
-    """
-    requirement = prompt or "保持原意、人物语气和字幕长度,修正错译、漏译和不自然表达。"
-    system = (
-        "你是字幕校对专家。输入每行格式:编号|原文|当前译文。"
-        "输出每行格式:编号|校对后的译文,编号一一对应、顺序一致、一行不能少,"
-        "不要输出解释或思考过程。校对要求:" + requirement
+
+    传 glossary 时加一段术语硬约束(只列本批原文里真出现的词条,避免整表塞进
+    system):校对要求「修正不自然表达」很容易把已定译名改回原文或换同义词,
+    而 glossary 的译名是全篇一致性的基线,校对不能动它。"""
+    src_name = settings.lang_name(settings.SOURCE_LANG)
+    tgt_name = settings.TARGET_LANG
+    requirement = prompt or "\n".join(
+        (
+            "- 保持原意、人物语气与字幕长度",
+            f"- 修正错译、漏译、不自然表达(含照搬{src_name}语序的句子)",
+            "- 不改编号、不改行数、不合并或拆分句子",
+        )
     )
+    system = "\n".join(
+        (
+            "# 角色",
+            f"你是{src_name}→{tgt_name}字幕校对员:只改译文用词,不动条数。",
+            "",
+            "# 输入契约",
+            f"每行:编号|{src_name}原文|当前{tgt_name}译文。",
+            "",
+            "# 输出契约",
+            f"- 每行:编号|校对后的{tgt_name}译文,编号与输入一一对应、顺序一致、一行不能少。",
+            "- 只输出编号行:不写原文、不写解释、不写思考过程,不加代码块或空行。",
+            "- 某行无需改动时,原样写回该行当前译文。",
+            "",
+            "# 校对要求",
+            requirement,
+        )
+    )
+
+    def _glossary_note(chunk: list[tuple[str, str]]) -> str:
+        """术语硬约束段:只列本批原文里真出现的词条(≤20 条),避免大词表塞爆 system。"""
+        if not glossary:
+            return ""
+        hits = [
+            f"{k}→{v}"
+            for k, v in glossary.items()
+            if k != v and any(k in src for src, _tr in chunk)
+        ][:20]
+        note = "\n".join(
+            (
+                "",
+                "",
+                "# 术语硬约束(优先级高于校对要求)",
+                "- 当前译文里的专有名词/例区用语保持原样:禁止回译成原文,禁止换成同义词或别的译法。",
+                "- 原文含已定译名的词而当前译文漏译时,补成该译名。",
+            )
+        )
+        if hits:
+            note += "\n- 本批涉及的定稿译名(原文→译文):" + "、".join(hits)
+        return note
+
     out = [tr for _src, tr in rows]
     total = len(rows)
     for off in range(0, total, batch_size):
         chunk = rows[off : off + batch_size]
         lines = "\n".join(f"{i + 1}|{src}|{tr}" for i, (src, tr) in enumerate(chunk))
         msgs = [
-            {"role": "system", "content": system},
+            {"role": "system", "content": system + _glossary_note(chunk)},
             {"role": "user", "content": lines},
         ]
         try:
@@ -602,34 +725,28 @@ def resolve_config(
     api_base: str | None = None,
     api_key: str | None = None,
     model: str | None = None,
-    preset: str | None = None,
 ) -> dict:
     """解析出完整配置 dict(api_base/api_key/model)。
 
-    优先级:显式传入的值(命令行/请求对象)> 环境变量 > .env 里的变量。
-    传 args 时从其 api_base/api_key/model/preset 取值;也可直接传关键字。
+    优先级:显式传入的值(命令行/请求对象)> 环境变量 > 程序目录 .env。
+    传 args 时从其 api_base/api_key/model 取值;也可直接传关键字。
+    `.env` 是唯一持久配置源(主页「AI 接口」弹窗直接写回它)。
     """
     if args is not None:
         api_base = api_base or getattr(args, "api_base", None)
         api_key = api_key or getattr(args, "api_key", None)
         model = model or getattr(args, "model", None)
-        preset = preset or getattr(args, "preset", None)
-    # 预设:命令行未给且环境变量未给时回退到 ~/.jpsub/api-presets.json 的选中项
-    chosen = aiassist.get_preset(preset) or {}
     cfg = {
         "api_base": api_base
         or os.environ.get("JPSUB_API_BASE")
         or os.environ.get("OPENAI_BASE_URL")
-        or chosen.get("api_base", "")
         or settings.API_BASE,
         "api_key": api_key
         or os.environ.get("JPSUB_API_KEY")
         or os.environ.get("OPENAI_API_KEY")
-        or chosen.get("api_key", "")
         or settings.API_KEY,
         "model": model
         or os.environ.get("JPSUB_MODEL")
-        or chosen.get("model", "")
         or settings.MODEL
         or "",
     }

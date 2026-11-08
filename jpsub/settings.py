@@ -39,6 +39,13 @@ def program_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def data_dir() -> Path:
+    """运行时数据目录(程序根下 data/):用量统计、OCR 额度状态、cookies 等,不入库。"""
+    d = program_root() / "data"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 # ---------- 内置默认值 ----------
 
 API_BASE = ""
@@ -92,7 +99,7 @@ TARGET_LANG = "简体中文"  # 目的语言(翻译输出用,写自然语言名�
 OCR_LANGUAGE = (
     ""  # 百度 OCR 识别语言;留空自动用 SOURCE_LANG,仅当需与源语言不同时才填(如 CHN_ENG)
 )
-PROMPT_FILE = ""  # 翻译提示词文件路径,留空用内置默认;支持 {src}/{tgt}/{punct} 占位;--prompt 参数优先
+PROMPT_FILE = ""  # 翻译提示词文件路径,留空用程序根目录 prompts/bb.txt;支持 {src}/{tgt}/{punct} 占位;--prompt 参数优先
 GLOSSARY_FILE = (
     "glossary.txt"  # 默认名词对照表路径(工作目录 glossary.txt 与 --glossary 优先级更高)
 )
@@ -109,6 +116,8 @@ INFO_TEMPLATE = """{url}
 FONT = "微软雅黑"
 FONT_SIZE = 20
 MAX_CHARS = 20  # 字幕每行显示宽度上限(全角1/半角0.5),超宽自动折行
+MIN_SENT_DUR = 0.8  # 长文拆句时单句最短显示秒数(低于此值观众来不及读)
+MIN_DISPLAY_DUR = 0.5  # 导出时重叠字幕截断后的最短显示秒数(不足则丢弃该条)
 OUTLINE_COLOR = (255, 165, 0)
 OUTLINE_WIDTH = 1
 SHADOW = 0
@@ -116,9 +125,13 @@ SHADOW = 0
 EDIT_PLAYBACK_RATE = 1.0  # edit 页视频默认播放速度,如 0.5/1.25/2.0
 
 # ---------- 投稿(B 站) ----------
-BILIUP_COOKIE = "~/.jpsub/cookies.json"  # biliup-rs login 导出的 cookies.json 路径
+# 登录态只存这一个量:浏览器复制 / yt-dlp 导出后只保留 bilibili 域的 cookie,
+# 拼成 `SESSDATA=...; bili_jct=...; ...`。`jpsub upload --login` 与主页「登录B站」
+# 都写这里;投稿时由 upload.sync_cookie_file() 派生成 bili.py 需要的 cookies.json。
+BILI_COOKIE = ""
+BILIUP_COOKIE = "data/cookies.json"  # 派生 cookies.json 的路径(相对程序根目录,由 BILI_COOKIE 生成)
 UPLOAD_TID = 22  # 投稿分区 tid(鬼畜主区119的二级分区:22鬼畜调教 26音MAD 126人力VOCALOID 216鬼畜剧场)
-UPLOAD_PREFIX = ""  # 投稿标题前缀(如 "[搬运]"),网页「保存前缀」会更新此值(运行时)
+UPLOAD_PREFIX = ""  # 投稿标题前缀(如 "[搬运]"),主页「保存前缀」写回 .env 并立即生效
 UPLOAD_TAGS = ""  # 兜底标签(info.txt 无标签行时用),逗号分隔
 UPLOAD_DELAY = 0  # 定时发布:从现在起延迟的秒数;0=立即发布
 
@@ -214,7 +227,7 @@ def _env_value(val: str):
 
     try:
         return ast.literal_eval(val)
-    except ValueError, SyntaxError:
+    except (ValueError, SyntaxError):
         pass
     m = re.match(
         r'^("""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\')',
@@ -223,7 +236,7 @@ def _env_value(val: str):
     if m:
         try:
             return ast.literal_eval(m.group(1))
-        except ValueError, SyntaxError:
+        except (ValueError, SyntaxError):
             pass
     return val.split("#", 1)[0].strip()
 
@@ -238,4 +251,211 @@ def _load_user_settings() -> None:
             globals()[k] = v
 
 
+# ---------- 多组 AI 配置(主页「AI 接口」弹窗) ----------
+# `.env` 里平铺三套键,AI_PROFILE 记住当前用哪套;三套都在 .env 里,没有别的配置文件。
+# 第一套沿用 API_BASE / API_KEY / MODEL,第 2、3 套加 _2 / _3 后缀。
+
+AI_PROFILE_COUNT = 3
+
+
+def env_path() -> Path:
+    """程序目录 .env(与 _load_user_settings 读的是同一个文件)。"""
+    return program_root() / ".env"
+
+
+def profile_keys(slot: int) -> tuple[str, str, str]:
+    """第 slot 套(1..3)的三键名。"""
+    suffix = "" if slot <= 1 else f"_{slot}"
+    return f"API_BASE{suffix}", f"API_KEY{suffix}", f"MODEL{suffix}"
+
+
+def env_profile(slot: int) -> dict:
+    """第 slot 套在 .env 里配的值(缺失为空串)。"""
+    base, key, model = profile_keys(slot)
+    return {
+        "api_base": str(getattr(globals().get(base), "strip", lambda: "")() or ""),
+        "api_key": str(globals().get(key) or ""),
+        "model": str(getattr(globals().get(model), "strip", lambda: "")() or ""),
+    }
+
+
+def env_profiles() -> list[dict]:
+    """三套配置(按 1..3 顺序),供主页弹窗渲染。"""
+    out = []
+    for slot in range(1, AI_PROFILE_COUNT + 1):
+        out.append({"slot": slot, **env_profile(slot)})
+    return out
+
+
+def _profile_end_key() -> str:
+    return profile_keys(AI_PROFILE_COUNT)[2]
+
+
+def _env_value_span(body: str) -> tuple[int, int]:
+    """一行 `KEY = 值` 里值所占的 [start, end):引号值取引号内,裸值到行尾注释前。"""
+    start = len(body) - len(body.lstrip())
+    if start < len(body) and body[start] in "\"'":
+        q = body[start]
+        i = start + 1
+        while i < len(body):
+            if body[i] == "\\":
+                i += 2
+                continue
+            if body[i] == q:
+                return start + 1, i
+            i += 1
+        return start + 1, len(body)  # 引号未闭合:替换到行尾
+    hash_at = body.find("#", start)
+    end = len(body) if hash_at < 0 else hash_at
+    while end > start and body[end - 1] in " \t":
+        end -= 1
+    return start, end
+
+
+def _env_one_line(val) -> str:
+    """把配置值压成单行:换行/回车/制表压成空格。
+
+    值里带换行会让 .env 一行变两行 —— 等于凭空注入一个键(把 API_BASE 指到
+    别的地址、改 BILI_COOKIE 等),所以写入前必须压平。
+    """
+    return " ".join(str(val).split())
+
+
+def _env_escape(val: str) -> str:
+    """值写进 .env(双引号内)前的转义:反斜杠与双引号。"""
+    return val.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def save_env_values(
+    values: dict[str, str],
+    *,
+    order: list[str] | None = None,
+    hints: dict[str, str] | None = None,
+) -> Path:
+    """把若干键值写回程序目录 .env,其余行逐字保留。
+
+    已有键原地换值(保留缩进、引号风格与行尾注释);缺失键补在 `order` 里最后一个
+    已存在的键之后(都不在就追加末尾),并按 `hints` 附行尾注释。返回 .env 路径。
+    """
+    import re
+
+    # 值必须是单行:换行会让一行变两行,等于往 .env 里注入新键(如把 API_BASE
+    # 指到别的地址)。所有来源(页面输入、命令行、环境变量)先压平再转义。
+    values = {k: _env_one_line(v) for k, v in values.items()}
+
+    p = env_path()
+    lines = p.read_text(encoding="utf-8").splitlines() if p.is_file() else []
+    seen: set[str] = set()
+    for i, line in enumerate(lines):
+        eq = line.find("=")
+        if eq < 0 or line.lstrip().startswith("#"):
+            continue
+        name = line[:eq].strip()
+        if name not in values:
+            continue
+        # 重复键全都改写:回读侧是「后写者赢」,只改第一处会让保存静默无效
+        body = line[eq + 1 :]
+        s, e = _env_value_span(body)
+        quoted = s > 0 and body[s - 1] in "\"'"
+        val = values[name]
+        # 只转义「当前引号类型」一次的写法:先 _env_escape 再按引号再转一遍会把
+        # 双引号转义两次(\\" ),回读时值被截断
+        if quoted:
+            q = body[s - 1]
+            new_val = val.replace("\\", "\\\\").replace(q, "\\" + q)
+        elif re.search(r"[\s#\"'\\]", val) or re.fullmatch(r"[-+.\d]+", val):
+            # 含空白/#/引号/反斜杠,或长得像数字(裸值回读会被 literal_eval 成 int):
+            # 一律加引号并转义,保证写进去什么就读回什么
+            new_val = '"' + _env_escape(val) + '"'
+        else:
+            # 裸值读侧不反转义,写侧也就不能转义(否则每存一次反斜杠翻一倍)
+            new_val = val
+        lines[i] = line[: eq + 1] + body[:s] + new_val + body[e:]
+        seen.add(name)
+
+    keys = [k for k in (order or list(values)) if k not in seen]
+    if keys:
+        pos = len(lines)
+        for i, line in enumerate(lines):  # 补在最后一个已有的同组键之后
+            eq = line.find("=")
+            if eq > 0 and line[:eq].strip() in values:
+                pos = i + 1
+        hints = hints or {}
+        # 新写的键走与原地换值同一套转义(先前的 f-string 直接把带引号/反斜杠
+        # 的值塞进双引号,能把一行拆成两行)
+        lines[pos:pos] = [
+            f'{k} = "{_env_escape(values[k])}"' + hints.get(k, "") for k in keys
+        ]
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return p
+
+
+def set_bili_cookie(text: str) -> Path:
+    """把 B 站 cookie 写进 .env 的 BILI_COOKIE(压成一行),并立即在进程内生效。"""
+    one_line = " ".join(str(text).split())
+    p = save_env_values(
+        {"BILI_COOKIE": one_line},
+        order=["BILI_COOKIE"],
+        hints={"BILI_COOKIE": "  # B 站登录 cookie(只放 bilibili 域的 SESSDATA/bili_jct 等)"},
+    )
+    globals()["BILI_COOKIE"] = one_line
+    return p
+
+
+def save_env_profiles(profiles: list[dict], current: int) -> Path:
+    """三套 AI 配置与当前选中项写回程序目录 .env,其余行逐字保留。
+
+    profiles 是 1..3 套 {api_base, api_key, model};已有的键原地换值(保留缩进、
+    引号风格与行尾注释),缺失的键补在最后一个 AI 键之后。写后同步进程内配置,
+    主页改完立即生效,不必重启。
+    """
+    values: dict[str, str] = {}
+    for p1 in profiles:
+        slot = int(p1.get("slot") or 0)
+        if not 1 <= slot <= AI_PROFILE_COUNT:
+            continue
+        for k, v in zip(("api_base", "api_key", "model"), profile_keys(slot)):
+            values[v] = str(p1.get(k) or "")
+    values["AI_PROFILE"] = str(current)
+
+    order = [k for slot in range(1, AI_PROFILE_COUNT + 1) for k in profile_keys(slot)]
+    p = save_env_values(
+        values,
+        order=order + ["AI_PROFILE"],
+        hints={"AI_PROFILE": "  # 当前使用的配置序号 1/2/3"},
+    )
+
+    # 进程内立即生效:选中套展开为 API_BASE/API_KEY/MODEL
+    for k, v in values.items():
+        globals()[k] = v if k != "AI_PROFILE" else current
+    apply_profile()
+    return p
+
+
+def apply_profile() -> int:
+    """按 AI_PROFILE 把选中套展开成 API_BASE/API_KEY/MODEL(其余键保留原值)。
+
+    选中套里为空(base/key/model 任一为空)时不覆盖,留空让 resolve_config 报错,
+    避免选了一个没填的槽位却静默退回上一套配置。
+    """
+    slot = current_profile()
+    prof = env_profile(slot)
+    if prof["api_base"] and prof["api_key"] and prof["model"]:
+        globals()["API_BASE"] = prof["api_base"]
+        globals()["API_KEY"] = prof["api_key"]
+        globals()["MODEL"] = prof["model"]
+    return slot
+
+
+def current_profile() -> int:
+    """AI_PROFILE 的合法值 1..3(非法/缺失按 1)。"""
+    try:
+        slot = int(globals().get("AI_PROFILE") or 1)
+    except (TypeError, ValueError):
+        return 1
+    return slot if 1 <= slot <= AI_PROFILE_COUNT else 1
+
+
 _load_user_settings()
+apply_profile()

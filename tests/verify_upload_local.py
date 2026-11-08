@@ -35,5 +35,34 @@ class UploadLocalTest(unittest.TestCase):
             self.assertFalse(hasattr(bili.BiliBili, name), f"裁剪项 {name} 仍存在")
 
 
+class UploadPrefixTest(unittest.TestCase):
+    """标题前缀必须落到 .env(页面标着「保存后长期有效」),只改运行时变量会重启即丢。"""
+
+    def test_save_prefix_persists(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        from jpsub import settings
+
+        tmp = Path(tempfile.mkdtemp(prefix="uprefix-"))
+        env = tmp / ".env"
+        env.write_text('UPLOAD_PREFIX = ""  # 投稿标题前缀\nOTHER = "keep"\n', encoding="utf-8")
+        old = settings.UPLOAD_PREFIX
+        try:
+            with mock.patch.object(settings, "env_path", return_value=env):
+                upload.save_prefix("[搬运]")
+            text = env.read_text(encoding="utf-8")
+            self.assertIn('UPLOAD_PREFIX = "[搬运]"', text, "未写进 .env")
+            self.assertIn("# 投稿标题前缀", text, "原有行尾注释被抹掉")
+            self.assertIn('OTHER = "keep"', text, "其他键被改动")
+            self.assertEqual(upload.load_prefix(), "[搬运]", "进程内未立即生效")
+        finally:
+            settings.UPLOAD_PREFIX = old
+            import shutil
+
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

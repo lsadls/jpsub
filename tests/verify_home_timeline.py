@@ -2,9 +2,9 @@
 
 用法: ``.venv/bin/python tests/verify_home_timeline.py``;全部通过时退出码 0。
 历史说明:本脚本原先还验证「最后一个主页页面关闭即退出」的页面注册 + 空闲退出特性
-(/page-open 注册、宽限期重新注册)。该特性已废弃:``jpsub/home.py`` 只保留
-/page-close 并明确忽略,程序仅在网页「退出程序」按钮或 Ctrl+C 时结束;故这里改为
-验证当前设计(关闭页面不退出),不再断言 /page-open。
+(/page-open 注册、宽限期重新注册)。该特性已废弃,旧的 /page-close 也已删除:关页信号
+统一为 ``POST /quit {"from":"pagehide"}`` 且主页明确忽略,程序仅在网页「退出程序」按钮或
+Ctrl+C 时结束;故这里改为验证当前设计(关闭页面不退出),不再断言 /page-open。
 「退出程序」按钮会终止进程,单独由 Verifier 验证,不含在本脚本内。
 """
 
@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -118,7 +119,11 @@ def check_timeline() -> str:
 
 
 def check_page_close_ignored() -> str:
-    """关闭页面、多次关闭信号、launch 型子进程退出,都不联动主页退出。"""
+    """关页信号、多次关页信号、launch 型子进程退出,都不联动主页退出。
+
+    关页信号现在是 ``POST /quit {"from":"pagehide"}``(主页一律忽略);旧的
+    ``/page-close`` 已删除,这里顺带断言它真的不在了。
+    """
     tmp = tempfile.mkdtemp(prefix="jpsub-home-check-")
     h = home_mod._Home(Path(tmp))
     addr = f"http://127.0.0.1:{h.srv.server_address[1]}"
@@ -128,10 +133,18 @@ def check_page_close_ignored() -> str:
         with urllib.request.urlopen(addr + path, timeout=5) as r:
             return r.status, r.read()
 
-    def post(path: str, body: bytes = b"") -> None:
-        req = urllib.request.Request(addr + path, data=body, method="POST")
-        with urllib.request.urlopen(req, timeout=5) as r:
-            r.read()
+    def post(path: str, payload: dict | None = None) -> int:
+        data = json.dumps(payload or {}).encode()
+        req = urllib.request.Request(
+            addr + path, data=data, method="POST", headers={"Content-Type": "application/json"}
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                r.read()
+                return r.status
+        except urllib.error.HTTPError as e:
+            e.read()
+            return e.code
 
     def alive() -> bool:
         try:
@@ -143,17 +156,20 @@ def check_page_close_ignored() -> str:
         assert alive(), "服务未启动"
         assert get("/ping?page=p1&t=1")[0] == 200, "心跳请求异常"
 
-        # 关闭一个页面:/page-close 被忽略,程序继续服务
-        post("/page-close?page=p1")
+        # 关闭一个页面:主页忽略 from=pagehide,程序继续服务
+        assert post("/quit", {"from": "pagehide"}) == 200, "关页信号被拒"
         time.sleep(2.6)
         assert alive(), "关闭页面后主页退出了"
         assert get("/ping?page=p2&t=2")[0] == 200, "关闭页面后心跳异常"
 
-        # 连续多次关闭信号(多开/刷新场景)同样不退出
-        for page in ("p2", "p3", "p4"):
-            post(f"/page-close?page={page}")
+        # 连续多次关页信号(多开/刷新场景)同样不退出
+        for _ in range(3):
+            assert post("/quit", {"from": "pagehide"}) == 200, "关页信号被拒"
         time.sleep(2.6)
         assert alive(), "多次页面关闭信号后主页退出了"
+
+        # 旧的 /page-close 已删除(统一为 /quit + JSON 来源)
+        assert post("/page-close") == 404, "旧端点 /page-close 仍然存在"
 
         # launch 型子进程(编辑页/打码页)退出不联动主页
         idx = h.spawn("测试编辑页", [sys.executable, "-c", "pass"], kind="launch")

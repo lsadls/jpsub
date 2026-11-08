@@ -6,9 +6,19 @@
 
 ```python
 COOKIES_FROM_BROWSER = ""  # 登录/地区限制时填浏览器名,如 "chrome"(见 cli.md 第 9 节)
-API_BASE = ""  # 例如 "https://maas.qianwenaiapi.com/compatible-mode/v1"
-API_KEY = ""   # 例如 "sk-xxx"
-MODEL = ""     # 例如 "qwen3.7-flash"
+# 翻译端点/密钥/模型:3 组平铺在本文件,AI_PROFILE 选当前组(1/2/3)
+# 主页「AI 接口」弹窗可填/切换,写回的就是下面这些键;命令行 --api-base/--api-key/--model
+# 与环境变量 JPSUB_API_* 只临时覆盖那一次运行
+API_BASE = ""   # 第 1 组,例如 "https://maas.qianwenaiapi.com/compatible-mode/v1"
+API_KEY = ""    # 例如 "sk-xxx"
+MODEL = ""      # 例如 "qwen3.7-flash"
+API_BASE_2 = "" # 第 2 组
+API_KEY_2 = ""
+MODEL_2 = ""
+API_BASE_3 = "" # 第 3 组
+API_KEY_3 = ""
+MODEL_3 = ""
+AI_PROFILE = "1"  # 当前使用的组
 # 翻译速度很大程度上受各家模型影响,deepseek每秒token在200-300,且会听话的按提示词不多想,其他家的模型明显慢一些,有些还会自作聪明的试图理清人物关系和剧情导致更慢
 # qwen容易对输入应激(特别是AI拓也), 使用mimo, 基本不会应激
 
@@ -63,7 +73,7 @@ BATCH_CHAR_TARGET = 1500     # 每批翻译的字符总量上限,长句自动减
 # 省 token / 降拒译
 REASONING_EFFORT = "none"    # 关闭推理模型思考,建议 "none" 或 "low";留空=不发送该参数(部分端点不认会报错)
 HISTORY_KEEP = 3             # 翻译对话只保留最近几轮历史(0=全保留)
-PROMPT_FILE = ""             # 翻译提示词文件,留空用内置默认;支持 {src}/{tgt}/{punct} 占位
+PROMPT_FILE = ""             # 翻译提示词文件,留空用程序根目录 prompts/bb.txt;支持 {src}/{tgt}/{punct} 占位;文件缺失直接报错,不回退内置副本(另有 voiceroid.txt 供 --prompt 选用)
 GLOSSARY_FILE = "glossary.txt"  # 默认名词对照表路径(工作目录 glossary.txt 与 --glossary 优先级更高,加载顺序见 cli.md 第 13 节)
 
 # token 单价(人民币/百万 token),用于翻译结束与主页「翻译用量」的费用估算;按端点实际价格修改
@@ -74,6 +84,8 @@ PRICE_OUT = 2.0    # 输出
 FONT = "微软雅黑"  # 字体
 FONT_SIZE = 20  # 字号
 MAX_CHARS = 20  # 每行最大字数(超出折行)
+MIN_SENT_DUR = 0.8  # 长文拆句时单句最短显示秒数(短句按此值兜底,总时长不变)
+MIN_DISPLAY_DUR = 0.5  # 导出时重叠字幕截断后的最短显示秒数(不足则丢弃该条)
 OUTLINE_COLOR = (255, 165, 0)  # 描边颜色(RGB,当前为橙色)
 OUTLINE_WIDTH = 1  # 描边宽度
 SHADOW = 0  # 阴影宽度
@@ -82,9 +94,10 @@ SHADOW = 0  # 阴影宽度
 EDIT_PLAYBACK_RATE = 1.0  # 视频默认播放速度,如 0.5/1.25/2.0
 
 # ---------- B 站投稿（upload，详见 upload.md） ----------
-BILIUP_COOKIE = "~/.jpsub/cookies.json"  # biliup-rs 登录 cookies 路径(`jpsub upload <目录> --login` 扫码)
+BILI_COOKIE = ""  # B 站登录 cookie(唯一真源,只放 bilibili 域;`jpsub upload --login` 或主页「登录B站」写入)
+BILIUP_COOKIE = "data/cookies.json"  # 派生 cookies.json 路径(相对程序根目录,由 BILI_COOKIE 生成)
 UPLOAD_TID = 22     # 投稿分区 tid,默认鬼畜调教(22);26 音MAD / 126 人力VOCALOID / 216 鬼畜剧场
-UPLOAD_PREFIX = ""  # 投稿标题前缀,如 "[搬运]";主页「保存前缀」会更新运行时值
+UPLOAD_PREFIX = ""  # 投稿标题前缀,如 "[搬运]";主页「保存前缀」写回这里并立即生效
 UPLOAD_TAGS = ""    # 兜底标签(info.txt 无标签行时用),逗号分隔
 UPLOAD_DELAY = 0    # 定时发布:从现在起延迟秒数(3600=1小时后);0=立即
 ```

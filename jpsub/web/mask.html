@@ -1,0 +1,52 @@
+<!doctype html><html lang=zh><meta charset=utf-8>
+<title>打码选取</title><link rel=stylesheet href="/web/mask.css">
+<h3>打码选取 - @@TITLE@@</h3>
+<div id=main>
+<div id=left>
+<div id=wrap><canvas id=cv></canvas><div id=overlay></div></div>
+<video id=vid src=/video preload=auto style=display:none></video>
+<div class=sec><b class=st>时间与定位</b>
+<div>
+时间 <input id=t type=text value=0:00.0 style=width:70px> / @@DURF@@
+<input type=range id=slider min=0 max=@@DUR@@ step=0.1 value=0 style=width:220px>
+</div></div>
+<div class=sec><b class=st>效果(拖框新增,框内左键移动/右键调大小)</b>
+<div>
+效果 <label><input type=radio name=eff value=blur>模糊</label>
+<label><input type=radio name=eff value=color checked>纯色</label>
+<label><input type=radio name=eff value=image>图片</label>
+<label><input type=radio name=eff value=mute title=只处理该时间段声音,不遮挡画面>静音</label>
+<label><input type=radio name=eff value=cut title=该时间段整段剔除,不占区域(拖框即可,区域无效)>裁掉</label>
+强度 <input id=strength type=number value=20 min=2 max=58 style=width:56px>
+<input id=color type=color value=#000000>
+<button id=pickimg>选图片…</button><span id=selimg style=color:#888></span>
+<input id=imgfile type=file accept="image/*" style=display:none>
+</div></div>
+<div class=sec><b class=st>自动检测</b>
+<div class=grp><button id=autopeople title="肤色+像素分布检测真人肤色区域,结果并入列表供复核">自动去人</button>
+<button id=autosens title="按敏感词表扫描画面原文,自动框敏感词,结果并入列表供复核">敏感词打码</button>
+<span class=hint>结果并入列表,可再编辑或删除</span></div></div>
+<div class=sec><b class=st>保存与应用</b>
+<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+<span class=grp><button id=save>保存</button><input id=bkname placeholder=备份名(可空) style="width:130px" title="留空用当前时间作为备份名"> <button id=apply>应用打码</button></span>
+<span class=grp><button id=cutexport title=保存后导出:当前生效时间段打码成短片段>导出片段</button></span>
+<span class=hint style=align-self:center>列表序号可点击跳转</span>
+</div></div>
+<div class=sec>
+<div class=grp style="flex-direction:column;align-items:stretch;width:300px">
+<span><button id=restore>还原改动</button> <span class=hint>选中历史备份后点击还原</span></span>
+<input id=bksearch placeholder=搜索备份 style="width:100%;margin:2px 0">
+<select id=bksel size=8 style="width:100%" title="历史备份:每次保存前自动生成;还原时选中其一即还原到该备份,不选则还原到打开时状态"></select>
+</div></div>
+<div class=hint style=margin-top:4px>新条目默认 当前帧 ~ 当前帧+5秒;时间可改(支持 mm:ss.s 或秒数)。<br>
+键盘:←/→ 或 A/D ±1秒(Shift ±0.1秒,Alt ±5秒),↑/↓、W/S 或 PageUp/PageDown ±10秒,Home/End 跳到首尾;Q 播放/暂停,C 新增打码(当前帧~+5秒,沿用上次区域),Z/X 设当前条目的开始/结束,V 新增「裁掉」片段(应用/导出时整段剔除)。</div>
+</div>
+<div id=right>
+<table id=list><tr><th>#</th><th>时间</th><th>区域</th><th>效果</th><th></th></tr></table>
+</div>
+</div>
+<div id=msg></div>
+<button id=quit title=关闭选取器(不应用打码)>退出</button>
+<script src="/web/common.js"></script>
+<script src="/web/autosave.js"></script>
+<script src="/web/mask.js"></script>

@@ -1,16 +1,15 @@
-"""三个网页的页面脚本验收:内联 JS 必须能解析,占位符必须都被替换。
+"""三个网页的前端资源验收:页面模板可渲染、脚本能解析、占位符都有值。
 
-页面是整段 ``<script>``,任何一处写错都会让**整页**脚本失效——按钮不响应、
-列表空白,而后端一切正常,排查时极易误判成数据问题(2026-10-10 主页就因此
-空白过一次:JS 的 ``'\\n'`` 被写成 Python 转义,渲染成真实换行,字符串未闭合)。
+前端已从 Python 字符串常量搬到 ``jpsub/web/``(HTML/CSS/JS 都是磁盘文件),所以
+本脚本检查的对象也变成文件:
 
-本脚本覆盖两类失效:
-
-1. **源级**:``_PAGE`` 模板的 ``<script>`` 区域里不允许出现 Python 的 ``\\n`` /
-   ``\\t`` 转义——想写 JS 的 ``\\n`` 必须写 ``\\\\n``。这条不需要 node,抓的是
-   「转义写错」这个根因,而不是它恰好造成的语法错误。
-2. **渲染级**:真起三个页面的服务,取 ``GET /`` 的 HTML,抽出内联脚本交给
-   ``node --check``;同时断言没有未替换的 ``@@X@@`` 占位符。
+1. **源级**:``jpsub/web/*.js`` 里不允许出现控制字符(制表符/\\f/\\v)——它们通常
+   来自「把 Python 转义写进了 JS」这类错误,会让整页脚本失效(2026-10-10 主页就
+   因此空白过一次:JS 的 ``'\\n'`` 写成了真实换行,字符串未闭合)。同时抓「单引号
+   未闭合」这种近似判据,精确判据交给 ``node --check``。
+2. **渲染级**:真起三个页面的服务,取 ``GET /`` 的 HTML 与它引用的
+   ``/web/<page>.js``、``/web/<page>.css``;断言资源 200、``Content-Type`` 正确、
+   HTML 里没有未替换的 ``@@X@@``、JS 通过 ``node --check``。
 
 用法:``.venv/bin/python tests/verify_page_js.py [--only source|rendered]``
 """
@@ -30,6 +29,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 GOLDEN = ROOT / "tests" / "fixtures" / "webapp_golden"
+WEB = ROOT / "jpsub" / "web"
+
+PAGES = ("home", "edit", "mask")
 
 PASSES = 0
 FAILS: list[str] = []
@@ -45,55 +47,89 @@ def check(name: str, cond: bool, detail: str = "") -> None:
         print(f"[FAIL] {name}{': ' + detail if detail else ''}")
 
 
-def pages() -> dict[str, str]:
+def templates() -> dict[str, str]:
     """三个页面模板(占位符未替换)。"""
-    from jpsub import edit as edit_mod
-    from jpsub import home as home_mod
-    from jpsub import mask as mask_mod
+    from jpsub import webassets
 
-    return {"home": home_mod._PAGE, "edit": edit_mod._PAGE, "mask": mask_mod._PAGE}
+    return {name: webassets.page(f"{name}.html") for name in PAGES}
 
 
-def scripts_of(html: str) -> list[str]:
-    return re.findall(r"<script>(.*?)</script>", html, re.DOTALL)
+def scripts() -> dict[str, str]:
+    from jpsub import webassets
+
+    return {name: webassets.read_text(f"{name}.js") for name in PAGES}
 
 
 # ---------------------------------------------------------------- 源级检查
 
 
 def check_source_escapes() -> None:
-    """``<script>`` 区域里不许有 Python 的 \\n / \\t 转义(必须写成 \\\\n / \\\\t)。"""
-    for name, src in pages().items():
-        body = "".join(scripts_of(src))
-        check(f"source {name} 有内联脚本", bool(body))
-        # 模板里的真实换行来自源码换行,正常;这里只找「转义字符」——
-        # Python 已把 \t 变成控制字符,所以直接数控制字符本身。
+    """JS 文件里不许出现控制字符(制表符/\\f/\\v)。"""
+    for name, body in scripts().items():
+        check(f"source {name} 有脚本文件", bool(body.strip()))
         bad_t = body.count("\t")
         bad_f = body.count("\f") + body.count("\v")
-        check(f"source {name} 脚本区域无制表符转义", bad_t == 0, f"发现 {bad_t} 个真实制表符")
-        check(f"source {name} 脚本区域无 \\f/\\v 转义", bad_f == 0, f"发现 {bad_f} 个")
+        check(f"source {name} 脚本无制表符", bad_t == 0, f"发现 {bad_t} 个真实制表符")
+        check(f"source {name} 脚本无 \\f/\\v 转义", bad_f == 0, f"发现 {bad_f} 个")
         # 未闭合的字符串:同一行内引号数量为奇数的行(近似判据,精确判据交给 node)
         odd = [
-            ln for ln in body.split("\n")
+            ln
+            for ln in body.split("\n")
             if ln.count("'") % 2 and "//" not in ln and not ln.rstrip().endswith("\\")
         ]
         check(f"source {name} 无单引号未闭合行", not odd, f"{odd[:2]}")
 
 
-def check_source_placeholders() -> None:
-    """模板里用到的占位符必须都在 ``render_page`` 的替换表里。"""
-    from jpsub import edit as edit_mod
-    from jpsub import home as home_mod
+def check_source_state_writes() -> None:
+    """Python 侧的状态写入必须走 set_apply/set_detect(带序号)。
+
+    源码里直接用 ``self.apply_msg = ...`` 会让序号不前进,页面按序号判断时
+    这些状态(尤其 ffmpeg 进度)就永远显示不出来。
+    """
+    import re as _re
+
     from jpsub import mask as mask_mod
 
-    for name, mod in (("home", home_mod), ("edit", edit_mod), ("mask", mask_mod)):
-        src = mod._PAGE
-        used = set(re.findall(r"@@([A-Z_]+)@@", src))
-        # 渲染函数里出现的 @@X@@ 键
+    src = Path(mask_mod.__file__).read_text(encoding="utf-8")
+    direct = _re.findall(r"self\.apply_msg = ", src)
+    # 允许的只有两处:__init__ 的初值 "" 和 set_apply 内部的 text
+    allowed = _re.findall(r'self\.apply_msg = (?:""|text)', src)
+    check(
+        "source mask 状态写入走 set_apply",
+        len(direct) == len(allowed),
+        f"绕过 set_apply 的赋值 {len(direct) - len(allowed)} 处",
+    )
+    check(
+        "source mask 进度回调带序号",
+        'set_apply(f"应用打码中 {s}")' in src and 'set_apply(f"导出片段中 {s}")' in src,
+        "进度回调绕过了序号",
+    )
+
+
+def check_source_placeholders() -> None:
+    """模板里用到的占位符必须都在 ``render_page`` 的替换表里。"""
+    for name, src in templates().items():
+        used = set(re.findall(r"@@([A-Z0-9_]+)@@", src))
         text = (ROOT / "jpsub" / f"{name}.py").read_text(encoding="utf-8")
-        provided = set(re.findall(r'"@@([A-Z_]+)@@"', text))
+        provided = set(re.findall(r'"@@([A-Z0-9_]+)@@"', text))
         missing = used - provided
         check(f"source {name} 占位符都有替换值", not missing, str(sorted(missing)))
+
+
+def check_mask_state_channels(js: str) -> None:
+    """打码页消息区:两条状态通道各自记序号,应用前必须保存成功。
+
+    这两条钉住两个真实故障:共用 lastSrv 时 select/apply 通道互相吞消息;
+    丢弃 save() 返回值时,校验失败会用磁盘上的旧清单出成品。
+    """
+    check("mask 状态通道各自序号", "lastSrv={apply:-1,detect:-1}" in js, "缺少双通道序号")
+    check("mask apply 轮询用 apply 通道", "showSrv(j,'apply')" in js, "apply 未走 apply 通道")
+    check("mask detect 轮询用 detect 通道", "showSrv(j,'detect')" in js, "detect 未走 detect 通道")
+    check(
+        "mask 应用前先确认保存成功",
+        js.count("if(!await save())return;") >= 2,
+        f"只找到 {js.count('if(!await save())return;')} 处",
+    )
 
 
 # ---------------------------------------------------------------- 渲染级检查
@@ -140,16 +176,58 @@ def srv_of(tool):
     return app.srv if app is not None else tool.srv
 
 
-def fetch_page(tool) -> str:
+def fetch(tool, path: str) -> tuple[int, str, str]:
     srv = srv_of(tool)
     addr = f"http://127.0.0.1:{srv.server_address[1]}"
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
-        with urllib.request.urlopen(addr + "/", timeout=20) as r:
-            return r.read().decode("utf-8")
+        with urllib.request.urlopen(addr + path, timeout=20) as r:
+            return r.status, r.headers.get("Content-Type", ""), r.read().decode("utf-8")
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def check_reload_not_quit() -> None:
+    """页内自我重载不能触发关页退出。
+
+    重载会触发 ``pagehide``。以前 edit/mask 的 pagehide 无条件发 ``/quit``,
+    于是「翻译完成自动重载」「保存后自动重载」都会让服务端以为页面关了,
+    一个 idle 窗口后退出 —— 页面显示「程序已退出」。现在:
+    - 所有页内重载走 ``reloadPage()``(置 selfReloading);
+    - 关页 beacon 带 ``from=pagehide``,由服务端判断是重载还是真关页;
+    - 显式「退出」按钮不带该参数,页面开着也能退。
+    """
+    for name in ("edit", "mask"):
+        js = scripts()[name]
+        check(
+            f"source {name} 页内重载走 reloadPage",
+            "location.reload()" not in js,
+            "出现裸 location.reload()",
+        )
+        check(
+            f"source {name} 关页 beacon 用 JSON 标来源",
+            "beacon('/quit'" in js and "'pagehide'" in js,
+            "关页 beacon 未用 JSON 标记来源",
+        )
+        check(
+            f"source {name} 自我重载时不发 quit",
+            "selfReloading" in js,
+            "pagehide/quit 未检查 selfReloading",
+        )
+    # 退出按钮必须不带 from=pagehide(否则页面开着就退不掉)
+    edit_js = scripts()["edit"]
+    check(
+        "source edit 退出按钮标 from=button",
+        "quitNow('button')" in edit_js,
+        "退出按钮未标 from=button",
+    )
+    common = (WEB / "common.js").read_text(encoding="utf-8")
+    check(
+        "source common.js 提供 reloadPage",
+        "function reloadPage()" in common and "selfReloading = true" in common,
+        "缺少统一的自我重载入口",
+    )
 
 
 def check_rendered() -> None:
@@ -162,21 +240,39 @@ def check_rendered() -> None:
     for name, build in BUILDERS.items():
         tmp = Path(tempfile.mkdtemp(prefix=f"pagejs-{name}-"))
         try:
-            html = fetch_page(build(tmp))
+            status, ctype, html = fetch(build(tmp), "/")
         finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-        check(f"rendered {name} 无未替换占位符", "@@" not in html,
-              str(sorted(set(re.findall(r"@@[A-Z_]+@@", html)))))
-        scripts = scripts_of(html)
-        check(f"rendered {name} 有内联脚本", bool(scripts))
-        for i, js in enumerate(scripts):
-            fp = Path(tempfile.mkdtemp(prefix="pagejs-src-")) / f"{name}{i}.js"
-            fp.write_text(js, encoding="utf-8")
-            r = subprocess.run([node, "--check", str(fp)], capture_output=True, text=True, check=False)
-            detail = r.stderr.strip().splitlines()
-            check(f"rendered {name}#{i} 语法正确", r.returncode == 0,
-                  detail[1].strip() if len(detail) > 1 else r.stderr.strip()[:200])
-            shutil.rmtree(fp.parent, ignore_errors=True)
+            pass
+        check(f"rendered {name} 页面 200", status == 200, str(status))
+        check(f"rendered {name} 是 HTML", "text/html" in ctype, ctype)
+        check(
+            f"rendered {name} 无未替换占位符",
+            "@@" not in html,
+            str(sorted(set(re.findall(r"@@[A-Z0-9_]+@@", html)))),
+        )
+        if name == "mask":
+            check_mask_state_channels(scripts()[name])
+        # 页面引用的静态资源必须能取到,类型必须正确
+        for ref in re.findall(r'(?:src|href)="/web/([^"]+)"', html):
+            r_status, r_ctype, body = fetch(build(tmp), f"/web/{ref}")
+            check(f"rendered {name} 资源 {ref} 200", r_status == 200, str(r_status))
+            want = {"js": "javascript", "css": "text/css"}[ref.rsplit(".", 1)[-1]]
+            check(f"rendered {name} 资源 {ref} 类型正确", want in r_ctype, r_ctype)
+            check(f"rendered {name} 资源 {ref} 非空", bool(body.strip()))
+            if ref.endswith(".js"):
+                fp = Path(tempfile.mkdtemp(prefix="pagejs-src-")) / f"{name}.js"
+                fp.write_text(body, encoding="utf-8")
+                r = subprocess.run(
+                    [node, "--check", str(fp)], capture_output=True, text=True, check=False
+                )
+                detail = r.stderr.strip().splitlines()
+                check(
+                    f"rendered {name} 资源 {ref} 语法正确",
+                    r.returncode == 0,
+                    detail[1].strip() if len(detail) > 1 else r.stderr.strip()[:200],
+                )
+                shutil.rmtree(fp.parent, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def main() -> int:
@@ -185,14 +281,15 @@ def main() -> int:
     args = ap.parse_args()
     if not args.only or args.only == "source":
         check_source_escapes()
+        check_source_state_writes()
         check_source_placeholders()
+    check_reload_not_quit()
     if not args.only or args.only == "rendered":
         check_rendered()
     print(f"\n通过 {PASSES} 项,失败 {len(FAILS)} 项")
-    if FAILS:
-        print("  失败:" + "、".join(FAILS))
-        return 1
-    return 0
+    for f in FAILS:
+        print(f"  失败:{f}")
+    return 1 if FAILS else 0
 
 
 if __name__ == "__main__":
