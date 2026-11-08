@@ -1,0 +1,336 @@
+schema: comet.native.v4
+name: baidu-ocr-accurate-default
+language: zh-CN
+phase: archive
+status: done
+state_version: 15
+brief: brief.md
+document_constraints_version: 1
+shape_confirmation_hash: 29484b58020221ef9a412d2b8e6f05dc8941869458fb8d903b11a4949ef14bf9
+spec_changes:
+  - capability: baidu-ocr
+    operation: create
+    source: specs/baidu-ocr/spec.md
+workspace:
+  isolation: current
+  change_branch: main
+  target_branch: main
+  finish: null
+loop:
+  stage: done
+  goal_cycle: 1
+  iteration: 3
+  attempt: 1
+  retry_epoch: 0
+  failed_iteration_count: 1
+  no_progress_count: 0
+  execution_failure_count: 0
+  previous_unresolved_ids: []
+  next_action: null
+acceptance:
+  - id: A1
+    source: brief.md
+    text: "A1: 逐帧识别（`BaiduOcrEngine._run_b64`）按 `accurate_basic` →
+      `accurate_general` → `general_basic` → `general` 的顺序尝试接口，`webimage`
+      不在列表中。"
+    result: passed
+    reason:
+      text: jpsub/ocr.py:95-100 _ENDPOINTS = (accurate_basic, accurate_general,
+        general_basic, general)，_run_b64(227行) 按此顺序遍历；Runtime 检查
+        endpoint-order-and-webimage 输出首行即该顺序，无 webimage。
+      truncated: false
+  - id: A2
+    source: brief.md
+    text: "A2: 批量拼接识别（`BaiduOcrEngine` 的批量兜底链）按 `accurate_general` →
+      `accurate_basic` → `general` → `general_basic` 的顺序尝试接口，`webimage` 不在列表中。"
+    result: passed
+    reason:
+      text: jpsub/ocr.py:114-119 _BATCH_ENDPOINTS = (accurate_general, accurate_basic,
+        general, general_basic)，_run_stitched(331行) 按此顺序遍历；Runtime 检查第二行输出
+        [accurate_general, accurate_basic, general, general_basic]。
+      truncated: false
+  - id: A3
+    source: brief.md
+    text: "A3: `jpsub/ocr.py` 全文不再出现 `webimage`（含代码、注释与 docstring），接口额度说明与剩余 4
+      个接口一致（合计 3500 次/月）。"
+    result: passed
+    reason:
+      text: "jpsub/ocr.py 全文 webimage 匹配数 0（Runtime 检查输出 'webimage: 0'；全仓库 grep 亦仅在
+        docs/comet/changes/** 出现）。模块 docstring(12行)『4 个免费额度接口轮换』，类
+        docstring(83-88行) 列
+        accurate_basic/accurate_general/general_basic/general 4 个接口、共 3500
+        次/月；Runtime 检查 docstring-interface-count 输出 'has-4: True has-5:
+        False'。上一轮残留的『5 个』已消除。"
+      truncated: false
+  - id: A4
+    source: brief.md
+    text: "A4: 项目文档中关于百度 OCR 接口/额度的描述与实现一致（不再宣传 4500 次/月，不再提及 webimage）。"
+    result: passed
+    reason:
+      text: 全仓库 grep 'webimage|4500'（忽略大小写）在普通文档
+        changelog.md/README.md/AGENTS.md/docs/*.md/jpsub/*.py 中零命中；命中的仅 uv.lock
+        哈希随机串与 docs/comet/changes/** 本 change 产物，均按规则不计入。
+      truncated: false
+  - id: A5
+    source: specs/baidu-ocr/spec.md
+    text: 逐帧高精度优先 - WHEN 逐帧识别发起百度 OCR 请求且所有接口均有剩余额度 - THEN 首个尝试的接口为 `accurate_basic`
+      - AND 兜底顺序依次为 `accurate_general`、`general_basic`、`general` - AND
+      `webimage` 不在任何尝试路径中
+    result: passed
+    reason:
+      text: spec.md 逐帧场景要求首个 accurate_basic、兜底 accurate_general/general_basic/general
+        且无 webimage，与 _ENDPOINTS 实现完全一致。
+      truncated: false
+  - id: A6
+    source: specs/baidu-ocr/spec.md
+    text: 批量高精度优先 - WHEN 批量拼接识别发起百度 OCR 请求且所有接口均有剩余额度 - THEN 首个尝试的接口为
+      `accurate_general` - AND 兜底顺序依次为
+      `accurate_basic`、`general`、`general_basic` - AND `webimage` 不在任何尝试路径中
+    result: passed
+    reason:
+      text: spec.md 批量场景要求首个 accurate_general、兜底 accurate_basic/general/general_basic
+        且无 webimage，与 _BATCH_ENDPOINTS 实现完全一致。
+      truncated: false
+  - id: A7
+    source: specs/baidu-ocr/spec.md
+    text: 代码与说明一致 - WHEN 在 `jpsub/ocr.py` 中搜索 `webimage` - THEN 匹配数为 0 - AND
+      docstring 中的额度说明与上表一致
+    result: passed
+    reason:
+      text: "在 jpsub/ocr.py 搜索 webimage 匹配数 0（Runtime 检查 'webimage: 0'）；docstring
+        额度说明与 spec 表一致（4 接口、合计 3500 次/月，ocr.py:88）。"
+      truncated: false
+  - id: A8
+    source: specs/baidu-ocr/spec.md
+    text: 文档与实现一致 - WHEN 在项目文档中搜索百度 OCR 额度描述 - THEN 无"4500 次/月"与 webimage 表述 - AND
+      额度总数描述为 3500 次/月
+    result: passed
+    reason:
+      text: changelog.md:7,64、docs/perf.md:31、docs/faq.md:3 与 jpsub/cli.py:507,517 均为
+        3500 次/月口径；全仓库无『4500 次/月』及 webimage 普通文档表述。
+      truncated: false
+builder_handoff:
+  candidate_id: 86aae56b-4f97-414a-ab9e-7347dab4074e
+  identity_provider: skill-coordinated
+  builder_execution_ref: skill-coordinated:builder:817deb0a-f6be-417e-aafc-b79cd400a1c2
+  iteration: 3
+  summary:
+    text: 修复上一轮唯一未通过项 A3：jpsub/ocr.py 模块级 docstring 第 12 行残留的『5 个免费额度接口轮换』改为『4
+      个免费额度接口轮换』，与类 docstring 列出的 4 个接口（accurate_basic / accurate_general /
+      general_basic / general，合计 3500 次/月）一致。其余实现与文档沿用已提交版本：逐帧链 _ENDPOINTS =
+      accurate_basic → accurate_general → general_basic → general，批量链
+      _BATCH_ENDPOINTS = accurate_general → accurate_basic → general →
+      general_basic，两处均无
+      webimage；changelog.md、docs/faq.md、docs/perf.md、jpsub/cli.py 均为 3500
+      次/月口径。覆盖验收 A1-A8。
+    truncated: false
+  addressed_acceptance_ids:
+    - A1
+    - A2
+    - A3
+    - A4
+    - A5
+    - A6
+    - A7
+    - A8
+  checks:
+    - name:
+        text: docstring-interface-count
+        truncated: false
+      result: passed
+      note:
+        text: jpsub/ocr.py 中『4 个免费额度接口轮换』存在、『5 个免费额度接口』已不存在，模块 docstring 与类 docstring
+          的接口数量口径一致（A3）
+        truncated: false
+    - name:
+        text: import-check
+        truncated: false
+      result: passed
+      note:
+        text: uv run python -c "import jpsub.ocr, jpsub.cli; print('import-ok')" 输出
+          import-ok
+        truncated: false
+    - name:
+        text: webimage-residue
+        truncated: false
+      result: passed
+      note:
+        text: jpsub/ocr.py 全文 'webimage' 出现次数为 0（A3/A7）
+        truncated: false
+    - name:
+        text: docs-quota-consistency
+        truncated: false
+      result: passed
+      note:
+        text: changelog.md、docs/faq.md、docs/perf.md、jpsub/cli.py 两处提示均描述 3500 次/月，无『4500
+          次/月』与 webimage 表述（A4/A8）
+        truncated: false
+  checks_truncated: false
+  known_limits:
+    - text: IDE 用户规则 .trae/rules/jpsub.md 中仍有『4500次/月』描述，该文件不存在于仓库磁盘，无法在本 change 内修改
+      truncated: false
+  known_limits_truncated: false
+  review: null
+  submitted_at: 2026-09-29T14:12:37.303Z
+blockers: []
+verification:
+  candidate_id: 86aae56b-4f97-414a-ab9e-7347dab4074e
+  identity_provider: skill-coordinated
+  verifier_execution_ref: skill-coordinated:verifier:d65a0792-faea-4b69-95a5-63adfc5998ac
+  iteration: 3
+  attempt: 1
+  assurance: skill-coordinated
+  verdict: pass
+  checks:
+    - id: docstring-interface-count
+      name:
+        text: docstring-interface-count
+        truncated: false
+      argv_display:
+        - text: run
+          truncated: false
+        - text: python
+          truncated: false
+        - text: -c
+          truncated: false
+        - text: import pathlib; t=pathlib.Path('jpsub/ocr.py').read_text();
+            print('has-4:', '4 个免费额度接口轮换' in t, 'has-5:', '5 个免费额度接口' in t)
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 50
+    - id: import-check
+      name:
+        text: import-check
+        truncated: false
+      argv_display:
+        - text: run
+          truncated: false
+        - text: python
+          truncated: false
+        - text: -c
+          truncated: false
+        - text: import jpsub.ocr, jpsub.cli; print('import-ok')
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 303
+    - id: endpoint-order-and-webimage
+      name:
+        text: endpoint-order-and-webimage
+        truncated: false
+      argv_display:
+        - text: run
+          truncated: false
+        - text: python
+          truncated: false
+        - text: -c
+          truncated: false
+        - text: import pathlib, jpsub.ocr as o; print(o.BaiduOcrEngine._ENDPOINTS);
+            print([e for e, _ in o.BaiduOcrEngine._BATCH_ENDPOINTS]);
+            print('webimage:',
+            pathlib.Path('jpsub/ocr.py').read_text().count('webimage'))
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 157
+    - id: docs-quota-grep
+      name:
+        text: docs-quota-grep
+        truncated: false
+      argv_display:
+        - text: run
+          truncated: false
+        - text: python
+          truncated: false
+        - text: -c
+          truncated: false
+        - text: import pathlib, re; paths=[pathlib.Path(p) for p in
+            ('changelog.md','docs/faq.md','docs/perf.md','README.md','AGENTS.md')];
+            print([(str(p), i+1, l.strip()) for p in paths if p.exists() for i,
+            l in enumerate(p.read_text().splitlines()) if
+            re.search('webimage|4500', l, re.I)])
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 52
+  summary:
+    text: 第 3 轮独立只读复核：8/8 项通过。Runtime 4
+      项检查（docstring-interface-count、import-check、endpoint-order-and-webimage、docs-quota-grep）均为
+      passed 且 operationId/candidateId 与当前候选一致，无需补充检查。逐帧/批量兜底链顺序与 webimage
+      移除、ocr.py 模块与类 docstring 的 4 接口/3500 次/月口径、普通文档 3500 与无 webimage
+      表述全部符合验收；上一轮唯一未通过的 A3 残留『5 个接口』已修复。
+    truncated: false
+  risks:
+    - text: IDE 用户规则 .trae/rules/jpsub.md 仍存『4500次/月』描述，但该文件不在仓库磁盘（.trae/rules
+        未纳入仓库），本 change 无法修改，不影响仓库内 A4/A8 判定。
+      truncated: false
+  risks_truncated: false
+  completed_at: 2026-09-29T14:13:27.550Z
+history:
+  - goal_cycle: 1
+    iteration: 1
+    attempt: 1
+    outcome: pass
+    unresolved_ids: []
+    summary:
+      text: 独立复核通过：逐帧/批量兜底链顺序与 webimage 移除、docstring 与文档 3500 次/月
+        文案全部与验收一致，模块可导入（import-ok）
+      truncated: false
+    completed_at: 2026-09-29T12:55:46.746Z
+  - goal_cycle: 1
+    iteration: 1
+    attempt: 1
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: 实现有大量改动，需要更新文档
+      truncated: false
+    completed_at: 2026-09-29T13:24:49.601Z
+  - goal_cycle: 1
+    iteration: 2
+    attempt: 1
+    outcome: fail
+    unresolved_ids:
+      - A3
+    summary:
+      text: 独立复核：A1/A2/A5/A6 接口顺序与 webimage 移除、A4/A8 文档 3500 次/月口径、A7 类 docstring 与
+        webimage 零匹配均通过；唯 A3 失败——jpsub/ocr.py 模块级 docstring 第 12 行仍写『5
+        个免费额度接口轮换』，与剩余 4 个接口不一致，属移除接口后未同步的残留说明。共 7/8 通过，判定 fail。
+      truncated: false
+    completed_at: 2026-09-29T14:12:07.860Z
+  - goal_cycle: 1
+    iteration: 3
+    attempt: 1
+    outcome: pass
+    unresolved_ids: []
+    summary:
+      text: 第 3 轮独立只读复核：8/8 项通过。Runtime 4
+        项检查（docstring-interface-count、import-check、endpoint-order-and-webimage、docs-quota-grep）均为
+        passed 且 operationId/candidateId 与当前候选一致，无需补充检查。逐帧/批量兜底链顺序与 webimage
+        移除、ocr.py 模块与类 docstring 的 4 接口/3500 次/月口径、普通文档 3500 与无 webimage
+        表述全部符合验收；上一轮唯一未通过的 A3 残留『5 个接口』已修复。
+      truncated: false
+    completed_at: 2026-09-29T14:13:27.550Z
+history_overflow:
+  dropped_entries: 0
+  first_dropped_at: null
+  last_dropped_at: null
+  outcome_counts:
+    pass: 0
+    fail: 0
+    blocked: 0
+    execution-error: 0
+    recovery: 0
+verification_result: pass
+verification_report: verification.md
+archived: true
+created_at: 2026-09-29T12:28:28.507Z

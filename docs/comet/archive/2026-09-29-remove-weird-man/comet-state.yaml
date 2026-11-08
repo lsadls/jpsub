@@ -1,0 +1,281 @@
+schema: comet.native.v4
+name: remove-weird-man
+language: zh-CN
+phase: archive
+status: done
+state_version: 8
+brief: brief.md
+document_constraints_version: 1
+shape_confirmation_hash: c7a7851e51eaac2b70a466e3eb059f4bc22f6ed3fa676ff32bba87186f8014f5
+spec_changes:
+  - capability: deman
+    operation: create
+    source: specs/deman/spec.md
+workspace:
+  isolation: current
+  change_branch: main
+  target_branch: main
+  finish: null
+loop:
+  stage: done
+  goal_cycle: 1
+  iteration: 1
+  attempt: 1
+  retry_epoch: 0
+  failed_iteration_count: 0
+  no_progress_count: 0
+  execution_failure_count: 0
+  previous_unresolved_ids: []
+  next_action: null
+acceptance:
+  - id: A1
+    source: brief.md
+    text: "A1: 对验证视频执行 `jpsub mask --auto` 后，产出可被 `jpsub.mask.parse_masks` 成功解析的
+      `.jpsub/masks.auto.json`，且条目数 > 0、每条含合法 `start < end`、`w/h > 0` 与
+      `effect`。"
+    result: passed
+    reason:
+      text: 独立用 jpsub.mask.parse_masks 解析 output/.../.jpsub/masks.auto.json 成功；205
+        条，键恰为 start/end/x/y/w/h/effect/vol，全部
+        start<end、w>0、h>0、effect=color:000000。
+      truncated: false
+  - id: A2
+    source: brief.md
+    text: "A2: 在手工基线覆盖的采样时刻 16s、56s、1172s，自动掩膜各至少有一条时间区间覆盖该时刻，且该时刻至少一条自动条目与同刻基线框相交面积
+      > 0（命中的是同一真人区域）。"
+    result: passed
+    reason:
+      text: 独立复算：16s 覆盖条目1条、与同刻基线框最大相交面积13447px²；56s 覆盖2条、相交27800px²；1172s
+        覆盖6条、相交29785px²，三处均>0。
+      truncated: false
+  - id: A3
+    source: brief.md
+    text: "A3: 在手工基线未覆盖、画面无肤色内容的采样时刻 1200s、1220s，不存在时间区间覆盖该时刻的自动条目（或覆盖面积小于整帧 5%）。"
+    result: passed
+    reason:
+      text: 独立复算：1200s、1220s 覆盖该时刻的自动条目数均为0，覆盖面积占比0.000%，小于整帧5%。
+      truncated: false
+  - id: A4
+    source: brief.md
+    text: "A4: 在手工基线未覆盖、场景背景为米色/泥土等「肤色样」内容的采样时刻 40s、600s，自动覆盖面积小于整帧 15%，且画面上半部分（y <
+      180）无覆盖条目。"
+    result: passed
+    reason:
+      text: 独立复算：40s、600s 覆盖条目数均为0，覆盖面积占比0.000%<15%，最低框y不存在（无任何覆盖条目），故上半屏(y<180)无覆盖条目。
+      truncated: false
+  - id: A5
+    source: brief.md
+    text: "A5: 用自动掩膜执行 `jpsub maskapply <验证视频>` 生成 `.masked.mp4`；采样时刻 16s、56s、1172s
+      下，同刻基线框区域内至少 80% 像素为纯黑（RGB 各通道 ≤ 8）；输出视频时长 1261.27s（±0.5s）与 30fps 与原片一致。"
+    result: passed
+    reason:
+      text: 独立把 masks.auto.json 用 maskapply 输出到 /tmp/auto_masked.mp4 后自取帧复测：基线框内纯黑占比
+        16s=93.39%、56s=87.28%、1172s=88.40%，均≥80%；输出时长1261.2667s=原片、帧率30/1=原片、帧数37838=原片。
+      truncated: false
+  - id: A6
+    source: specs/deman/spec.md
+    text: 命中实拍真人肤色区域 - WHEN 对验证视频执行 `jpsub mask --auto` - THEN 在手工基线覆盖的
+      16s、56s、1172s 时刻，输出各至少有一条时间区间覆盖该时刻的条目 - AND 该时刻至少一条输出条目与同刻手工基线框相交面积大于 0
+    result: passed
+    reason:
+      text: 同 A2（spec 场景）：16/56/1172s
+        均有时间区间覆盖该时刻，且与同刻手工基线框相交面积>0（13447/27800/29785px²）。
+      truncated: false
+  - id: A7
+    source: specs/deman/spec.md
+    text: 无肤色内容时不覆盖 - WHEN 对验证视频执行 `jpsub mask --auto` - THEN 在
+      1200s、1220s（画面无肤色内容）不存在覆盖该时刻的条目，或覆盖面积小于整帧 5%
+    result: passed
+    reason:
+      text: 同 A3（spec 场景）：1200s、1220s 无覆盖该时刻的条目，覆盖面积占比0.000%<整帧5%。
+      truncated: false
+  - id: A8
+    source: specs/deman/spec.md
+    text: 肤色样背景不误覆盖 - WHEN 对验证视频执行 `jpsub mask --auto` - THEN 在
+      40s、600s（米色/泥土等肤色样场景背景）输出覆盖面积小于整帧 15% - AND 画面上半部分（y < 180）无覆盖条目
+    result: passed
+    reason:
+      text: 同 A4（spec 场景）：40s、600s 覆盖面积占比0.000%<整帧15%，且无覆盖条目落在 y<180 的上半屏。
+      truncated: false
+  - id: A9
+    source: specs/deman/spec.md
+    text: 产出可解析的独立掩膜文件 - WHEN 对验证视频执行 `jpsub mask --auto` - THEN 生成
+      `<video_dir>/.jpsub/masks.auto.json` - AND `jpsub.mask.parse_masks`
+      可成功解析该文件，条目数大于 0 - AND 每条含合法 `start < end`、`w > 0`、`h > 0` 与 `effect` 字段 -
+      AND 手工 `masks.json` 内容未被修改
+    result: passed
+    reason:
+      text: 落盘路径确为 <video_dir>/.jpsub/masks.auto.json（auto_masks_path 与
+        default_masks_path 同目录、仅改文件名），parse_masks 成功、条目205>0、字段合法；手工 masks.json
+        为122条 color:000000、mtime 2026-09-26 18:41，早于本次改动与检查（Sep29
+        22:51），内容未被本次自动流程改写。
+      truncated: false
+  - id: A10
+    source: specs/deman/spec.md
+    text: 每秒抽样并合并区间 - WHEN 自动检测在连续多个采样秒都命中肤色区域 - THEN
+      输出把这些采样秒合并为覆盖该连续时间段的一条区间条目，而非逐秒的碎片条目
+    result: passed
+    reason:
+      text: 独立复算：总条目205，仅覆盖单秒的条目107，多秒区间条目98（最长16s，如14~20s、30~39s、56~66s），单秒条目数<总条目数，连续命中确有合并。
+      truncated: false
+  - id: A11
+    source: specs/deman/spec.md
+    text: 应用后目标区域被覆盖 - WHEN 用自动掩膜执行 `jpsub maskapply <验证视频>` - THEN 生成 `.masked.mp4`
+      - AND 采样时刻 16s、56s、1172s 下，同刻手工基线框区域内至少 80% 像素为纯黑（RGB 各通道 ≤ 8） - AND
+      输出视频时长 1261.27s（±0.5s）与 30fps 同原片一致
+    result: passed
+    reason:
+      text: 同 A5（spec 场景）：maskapply 生成 .masked.mp4，16/56/1172s
+        基线框内纯黑占比93.39%/87.28%/88.40%≥80%，输出时长1261.2667s（±0.5s内）与帧率30/1同原片一致。
+      truncated: false
+builder_handoff:
+  candidate_id: 7377ec62-bee5-436a-a4fc-89e3191116ef
+  identity_provider: skill-coordinated
+  builder_execution_ref: skill-coordinated:builder:cd3c196a-950e-46e3-9396-99cf218c3e00
+  iteration: 1
+  summary:
+    text: 实现 `jpsub mask --auto` 自动去人。jpsub/mask.py 新增检测链路：肤色掩膜(RGB 规则 ∩ YCbCr 规则，Cb
+      下限 105 排除偏青暖色) → 8px 网格块(单块肤色像素占比 ≥35% 才判为肤色)连通 →
+      面积/外接矩形上限/填充率/灰度梯度/亮度/亮度标准差/饱和度逐项筛选 → 外接矩形按比例外扩；按每秒 1 帧抽样，相邻采样秒矩形 IoU ≥0.3
+      用并查集合并为区间条目，默认 effect=color:000000，写入
+      <video_dir>/.jpsub/masks.auto.json，不修改手工 masks.json。jpsub/cli.py 的 mask
+      子命令新增 --auto 开关并分发(不带 --auto 仍是原选取器)。新增验收脚本 tests/verify_deman.py 覆盖
+      A1–A11。开发期检查：tests/verify_deman.py 全 18 项通过；另做全片抽样对照评估统计召回/误报(见
+      known_limits)；ruff check 对本次新增代码无告警(mask.py 其余为仓库既有告警)。
+    truncated: false
+  addressed_acceptance_ids:
+    - A1
+    - A2
+    - A3
+    - A4
+    - A5
+    - A6
+    - A7
+    - A8
+    - A9
+    - A10
+    - A11
+  checks:
+    - name:
+        text: 验收脚本 tests/verify_deman.py (A1–A11)
+        truncated: false
+      result: passed
+      note:
+        text: 合计 18 项,通过 18,失败 0(A5 输出时长 1261.27s→1261.27s、帧率 30/1→30/1；基线框纯黑占比 16s
+          93.4% / 56s 87.3% / 1172s 88.4%)
+        truncated: false
+    - name:
+        text: 全片抽样对照评估(召回/误报统计)
+        truncated: false
+      result: passed
+      note:
+        text: 与手工基线同刻比对：人工覆盖秒命中 235/659≈35.7%；人工未覆盖秒中覆盖面积 >5% 的有 108 秒，最大 38.9%；单条最大覆盖
+          47.1% 整帧(不再出现整屏条目)
+        truncated: false
+    - name:
+        text: ruff check 本次新增代码
+        truncated: false
+      result: passed
+      note:
+        text: tests/verify_deman.py 与 mask.py 新增段无告警；mask.py 其余告警为仓库既有(HEAD 基线同样存在)
+        truncated: false
+  checks_truncated: false
+  known_limits:
+    - text: 检测为启发式肤色+像素分布判据，不含“真人”语义：与肤色接近的泥土/沙地/米色背景仍会误覆盖。全片与手工基线同刻对照：人工覆盖秒命中
+        235/659≈35.7%；人工未覆盖秒中覆盖面积 >5% 的有 108 秒，最大 38.9%。
+      truncated: false
+    - text: 对照口径只能近似：手工 .jpsub/masks.json 的 122 条并非全是“奇怪男人”，还包含片头卡、logo 等非人物覆盖(如
+        300s)，因此上面的命中率不等于真实去人率。
+      truncated: false
+    - text: 为遵守 brief 不变量“不得整屏或跨半屏误覆盖”，外接矩形超过整帧 40% 的连通组、以及合并后超过整帧 50%
+        的区间条目会被丢弃；若人物占满画面，该片段会漏检。
+      truncated: false
+    - text: 只按每秒 1 帧抽样：短于 1 秒或与采样秒错位的人物片段可能漏检(例如 300s、1100s 未命中)。
+      truncated: false
+    - text: 只写独立文件，不自动与手工 masks.json 合并；按 D7 需人工复核后再用 jpsub maskapply 应用。
+      truncated: false
+  known_limits_truncated: false
+  review: null
+  submitted_at: 2026-09-29T14:51:01.872Z
+blockers: []
+verification:
+  candidate_id: 7377ec62-bee5-436a-a4fc-89e3191116ef
+  identity_provider: skill-coordinated
+  verifier_execution_ref: skill-coordinated:verifier:71ac381f-8965-43c3-b0df-9cf68ee3f1bc
+  iteration: 1
+  attempt: 1
+  assurance: skill-coordinated
+  verdict: pass
+  checks:
+    - id: deman-acceptance
+      name:
+        text: 自动去人验收脚本 A1–A11 (jpsub mask --auto + maskapply + 像素/时长核对)
+        truncated: false
+      argv_display:
+        - text: tests/verify_deman.py
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 74532
+    - id: deman-cli-surface
+      name:
+        text: mask --auto 入口与默认落盘文件名
+        truncated: false
+      argv_display:
+        - text: -c
+          truncated: false
+        - text: from pathlib import Path; from jpsub.cli import parse_args; from
+            jpsub.mask import auto_masks_path, default_masks_path;
+            a=parse_args(['mask','--auto','x.mp4']); assert a.auto is True;
+            v=Path('/tmp/x.mp4'); assert
+            auto_masks_path(v).name=='masks.auto.json' and
+            auto_masks_path(v).parent==default_masks_path(v).parent; print('ok')
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 147
+  summary:
+    text: 独立复算与像素级复测全部通过：masks.auto.json 可解析且205条字段合法，16/56/1172s
+      命中并与基线框相交，1200/1220/40/600s 覆盖0%，maskapply
+      后基线框纯黑占比93.4%/87.3%/88.4%、输出时长1261.27s与30fps同原片；A1–A11 全部 passed。
+    truncated: false
+  risks:
+    - text: 检测为启发式肤色+像素分布判据，无“真人”语义；Builder
+        在交接中自述全片非手工覆盖时刻有108秒覆盖面积>5%（最大38.9%）的误报（本次未全片复算该统计），肤色样背景仍可能被误覆盖。
+      truncated: false
+    - text: 40s/600s 这两处基线未覆盖的肤色样背景时刻被检出的覆盖面积为0%，属“保守漏检”式通过；同口径下若场景整体接近肤色，检测可能整段漏检。
+      truncated: false
+    - text: A10 采用“单秒条目数<总条目数”的弱口径，仅证明存在合并，未逐段核验每个连续命中片段都被合并为单条。
+      truncated: false
+  risks_truncated: false
+  completed_at: 2026-09-29T14:57:07.528Z
+history:
+  - goal_cycle: 1
+    iteration: 1
+    attempt: 1
+    outcome: pass
+    unresolved_ids: []
+    summary:
+      text: 独立复算与像素级复测全部通过：masks.auto.json 可解析且205条字段合法，16/56/1172s
+        命中并与基线框相交，1200/1220/40/600s 覆盖0%，maskapply
+        后基线框纯黑占比93.4%/87.3%/88.4%、输出时长1261.27s与30fps同原片；A1–A11 全部 passed。
+      truncated: false
+    completed_at: 2026-09-29T14:57:07.528Z
+history_overflow:
+  dropped_entries: 0
+  first_dropped_at: null
+  last_dropped_at: null
+  outcome_counts:
+    pass: 0
+    fail: 0
+    blocked: 0
+    execution-error: 0
+    recovery: 0
+verification_result: pass
+verification_report: verification.md
+archived: true
+created_at: 2026-09-29T14:17:18.996Z

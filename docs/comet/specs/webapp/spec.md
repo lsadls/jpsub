@@ -53,7 +53,7 @@ Acceptance: A1
 
 ### Scenario: HTTP 响应与改动前一致
 
-- WHEN 用同一夹具分别启动三个工具，依次请求各自的关键端点（`GET /`、`GET /ping`、`GET /list`、`POST /page-close`、未知路径）
+- WHEN 用同一夹具分别启动三个工具，依次请求各自的关键端点（`GET /`、`GET /ping`、`GET /list`、`POST /quit`、未知路径）
 - THEN 每个端点的状态码与响应体都与改动前捕获的 golden 逐字节相同
 Acceptance: A3
 
