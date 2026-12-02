@@ -368,34 +368,10 @@ class BaiduOcrEngine:
             i += n
         return out
 
-    # 编号字体候选:跨平台系统字体,全缺失时退回 Pillow 内置字体
-    _MARKER_FONTS = (
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
-        "C:/Windows/Fonts/arialbd.ttf",
-        "C:/Windows/Fonts/simhei.ttf",
-        "C:/Windows/Fonts/msyhbd.ttc",
-        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-        "/System/Library/Fonts/Helvetica.ttc",
-    )
-
     @classmethod
     def _marker_font(cls, size: int):
-        """编号绘制字体:依次尝试系统字体,全部不可用则用内置默认字体。"""
-        from PIL import ImageFont
-
-        for fp in cls._MARKER_FONTS:
-            try:
-                return ImageFont.truetype(fp, size)
-            except OSError:
-                continue
-        for kw in ({"size": size}, {}):
-            try:
-                return ImageFont.load_default(**kw)
-            except TypeError:
-                continue
-        return None
+        """编号绘制字体:实现在 utils.marker_font(OCR 拼接图用)。"""
+        return utils.marker_font(size)
 
     def _stitch(self, imgs, w: int, h: int, names: list[str] | None = None):
         """把若干帧纵向拼成一张图:黑色分隔带内画白色编号(供无位置接口切分)。"""

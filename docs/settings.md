@@ -39,6 +39,27 @@ OCR_API_BASE = ""
 OCR_API_KEY = ""
 OCR_MODEL = ""
 
+# ---------- 视觉整读工作流(--vision,见 vision.md) ----------
+# 关键帧逐帧送视觉模型,一个对话里按顺序读图直接出原文+译文;需当前 API 组的 MODEL 支持图片输入
+# 一帧一张原图:实测视觉 token ≈ 像素/1000,拼图反而更贵且小字更糊
+VISION_MAX_SIDE = 4096        # 单帧长边上限,超过才缩放
+VISION_MAX_BYTES = 8000000    # 单帧字节上限,超过才重编码
+VISION_QUALITY = 90           # 需要重编码时的 JPEG 质量
+VISION_FRAMES_PER_REQUEST = 20  # 每次请求带几帧(实测单请求 80 张仍正常)
+VISION_CONCURRENCY = 1        # 对话数:1=整篇一个对话;>1 按顺序切段并行提速
+VISION_HISTORY_IMAGES = 1     # 对话里保留原图的历史批数,更早的批换成占位文本省 token
+VISION_TIMEOUT = 180          # 单次请求超时秒数
+VISION_PROMPT_FILE = "prompts/vision.txt"  # 追加在翻译提示词后面的读图提示词
+
+# ---------- 识别工作流默认值 ----------
+# 默认走哪条识别链路:"auto"=看裁剪区(CROP_PRESETS 里的近整屏预设,如拓也的 "1")自动决定,
+# 近整屏走视觉整读、只裁字幕条走百度 OCR;"ocr"=一律文字 OCR;"vision"=一律视觉整读。
+# 命令行 --vision / --no-vision 与主页 ① 的「识别」下拉只覆盖这一次运行
+WORKFLOW = "auto"
+# 按裁剪预设指定工作流:键可写 CROP_PRESETS 的键(如 "1"),也可直接写 crop 值;
+# 命中则覆盖上面的 WORKFLOW。例:{"1": "vision", "0.78:0.02:0.01:0.01": "ocr"}
+CROP_WORKFLOW = {}
+
 # ---------- 语言 ----------
 # 源语言用百度 OCR 简写,OCR 与翻译提示词共用一份配置
 # 常用:JAP=日语 ENG=英语 CHN_ENG=中英 KOR=韩语 FRE=法语 GER=德语 RUS=俄语 SPA=西班牙语
@@ -55,9 +76,11 @@ CROP = "0.78:0.02:0.01:0.01"
 # CROP_PRESETS = {"1": "0.03:0.03:0.02:0.02"}
 # 标签自动化:info 标签含键时生效(TAG_CROP 值可为 CROP_PRESETS 的键或 crop 值)
 # TAG_CROP = {"拓也": "1"}   # 该标签的视频自动用对应裁剪
-# TAG_LONG = {"拓也"}        # 该标签的视频自动启用长文拆句翻译(--long)
+# TAG_LONG = {"拓也"}        # 该标签的视频自动启用长文拆句翻译(--long);
+#                            # 只在没显式指定时生效,取消勾选「长文」/--no-long 仍可关闭
 
-# 关键帧筛选:掩膜差异阈值(越小越灵敏,漏段少但误判多);静止多少帧算停顿(越小越容易收尾);连续变化超过多少帧强制识别
+# 关键帧筛选:掩膜差异阈值(文字掩膜 256x64 的平均差,越小越灵敏,漏段少但误判多);静止多少帧算停顿(越小越容易收尾);连续变化超过多少帧强制识别
+# 换段/合并另有两条内部判据(不开放配置):前帧文字像素需占掩膜面积 1% 以上才做换段判定;事后合并的交叠率门槛 0.7
 DIFF_THRESHOLD = 2.0
 SETTLE_FRAMES = 1
 MAX_RUN = 10
@@ -86,6 +109,7 @@ FONT_SIZE = 20  # 字号
 MAX_CHARS = 20  # 每行最大字数(超出折行)
 MIN_SENT_DUR = 0.8  # 长文拆句时单句最短显示秒数(短句按此值兜底,总时长不变)
 MIN_DISPLAY_DUR = 0.5  # 导出时重叠字幕截断后的最短显示秒数(不足则丢弃该条)
+SENSITIVE_PAD = 1.0  # 自动敏感词打码的时间余量(秒):命中段两端各外扩这么多,且不少于一个抽帧间隔(1/FPS);--sensitive-pad 优先
 OUTLINE_COLOR = (255, 165, 0)  # 描边颜色(RGB,当前为橙色)
 OUTLINE_WIDTH = 1  # 描边宽度
 SHADOW = 0  # 阴影宽度

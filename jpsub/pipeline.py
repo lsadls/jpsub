@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import bisect
 import json
 import shutil
 import tempfile
@@ -44,6 +45,15 @@ class ExtractRequest:
     max_run: int = field(default_factory=lambda: settings.MAX_RUN)
     cache: Path | None = None  # 翻译缓存路径(None = 工作目录内)
     engine: object | None = None  # OCR 引擎;None = 按 settings 构造
+    # 视觉整读(--vision):关键帧一帧一张图交给视觉模型,一个对话里按顺序直接产出原文+译文,
+    # 不调用百度 OCR。下列 API 配置留空时按 .env 当前组解析
+    vision: bool = False
+    cfg: dict | None = None
+    api_base: str | None = None
+    api_key: str | None = None
+    model: str | None = None
+    prompt_file: str | None = None
+    glossary: Path | None = None
     quiet: bool = False
     progress: object | None = None  # 可选 OCR 进度回调(done,total),主页任务板用
 
@@ -60,7 +70,9 @@ class TranslateRequest:
     model: str | None = None
     cache: Path | None = None
     force: bool = False
-    long: bool = False
+    # 长文模式三态:None=未指定(TAG_LONG 标签可自动启用),True/False=显式指定
+    # (显式 False 压过标签命中,见 translate 里的 long_flag)
+    long: bool | None = None
     comment: str | None = None
     glossary: Path | None = None  # 额外的名词对照表文件
     src_lang: str | None = None
@@ -430,6 +442,141 @@ def ocr_segments(
         }
     )
     return segs, ocr_paths
+
+
+def vision_segments(
+    req: ExtractRequest, extract_dir: Path, work: Path | None = None
+) -> list[segment.Segment]:
+    """视觉整读工作流:抽帧 → 关键帧 → 逐帧原图按顺序读 → 字幕段。
+
+    与 ocr_segments 的产物形状一致(段 + 原文 + 译文),区别是原文和译文一次拿到,
+    不再经过百度 OCR 与文本翻译。模型漏帧(没给译文)的段 tr 留空,后续翻译阶段
+    会按文本路线补翻,不会留下空洞。
+    """
+    from . import vision as _vision
+
+    quiet = req.quiet
+    paths, spans, masks, cores, frame_dur, offset = select_keyframes(req, extract_dir, quiet)
+    key_idx = [k for _, _, k in spans]
+    key_paths = [paths[k] for k in key_idx]
+    wd = workdir.WorkDir.at(work) if work else None
+    cfg = req.cfg or ai.resolve_config(
+        api_base=req.api_base, api_key=req.api_key, model=req.model
+    )
+    if not cfg.get("model"):
+        raise SystemExit(
+            "错误:视觉整读需要视觉模型,请在 .env 设置 MODEL(或 --model);"
+            "本次想走百度 OCR 就加 --no-vision,或把 .env 的 WORKFLOW 设为 ocr"
+        )
+    # 抽帧几何与模型都进缓存元数据:改了 crop/fps/start/end 或换了模型,旧结果整批作废
+    geom = {"crop": str(req.crop), "fps": req.fps, "start": req.start, "end": req.end}
+    meta = _vision.cache_meta(cfg, geom)
+    cache_path = wd.vision_cache if wd else None
+    cache = _vision.load_cache(cache_path, req.force, meta)
+    todo = [p for p in key_paths if p.name not in cache]
+    if len(todo) < len(key_paths):
+        print(f"视觉整读缓存:复用 {len(key_paths) - len(todo)} 帧,新读 {len(todo)} 帧")
+    # 不预写占位:缓存里「存在且为空」= 读过且确认无字幕,预写会让中断后的帧被当成无字帧跳过
+
+    def _flush(batch: dict[int, tuple[str, str]]) -> None:
+        """每批读完就落盘,中断不用从头再读(键是 todo 的下标)。"""
+        for i, (src, tr) in batch.items():
+            if 0 <= i < len(todo):
+                cache[todo[i].name] = [src, tr]
+        _vision.save_cache(cache_path, cache, meta)
+
+    if todo:
+        comment = None
+        if wd is not None:
+            comment = (
+                wd.comment.read_text(encoding="utf-8").strip()
+                if wd.comment.exists()
+                else None
+            )
+        if not comment and wd is not None:
+            comment = handoff.read_meta(wd.segments).get("comment")
+        glossary = load_glossary(work, req.glossary) if work else {}
+        if glossary and not quiet:
+            print(f"名词对照表:{len(glossary)} 条(整表交给视觉模型)")
+        got = _vision.read_translate(
+            todo,
+            cfg,
+            comment=comment,
+            glossary=glossary or None,
+            prompt_file=req.prompt_file,
+            tags=wd.tags() if wd is not None else None,
+            quiet=quiet,
+            on_batch=_flush,
+        )
+        for i, (src, tr) in got.items():
+            if 0 <= i < len(todo):
+                cache[todo[i].name] = [src, tr]
+        _vision.save_cache(cache_path, cache, meta)
+        miss = [p for p in todo if p.name not in cache]
+        if miss and not quiet:
+            # 块数与图片数对不上且拆到单帧仍对不上:这些帧没有原文,重跑会只补这几帧
+            print(f"  视觉整读:{len(miss)} 帧没读出来(模型块数对不上),重跑只会补这几帧")
+
+    # 逐帧 (时间, 原文, 译文):段边界沿用停顿触发的结果
+    entries: list[tuple[float, str, str]] = []
+    for (s, e, k) in spans:
+        src, tr = cache.get(paths[k].name, ["", ""])
+        for i in range(s, e + 1):
+            entries.append((offset + i * frame_dur, src, tr))
+    timed = [(t, src) for t, src, _ in entries]
+    segs = segment.build_segments(timed, frame_dur=frame_dur, threshold=req.similarity)
+    _attach_tr(segs, entries)
+    # 译文同时写进翻译缓存:渲染/调整器/续翻都认这一份,重跑也免重读
+    if wd is not None:
+        trc = TranslationCache(wd.cache)
+        for seg in segs:
+            if seg.text and seg.tr and not handoff.is_bad_tr(seg.tr):
+                trc.put(seg.text, seg.tr)
+        trc.save()
+    n_tr = sum(1 for x in segs if x.tr)
+    saved = 100 * (1 - len(key_idx) / max(1, len(paths)))
+    print(
+        f"视觉整读:读 {len(key_idx)}/{len(paths)} 帧(省 {saved:.0f}% 抽帧),"
+        f"合并为 {len(segs)} 条字幕,{n_tr} 条自带译文"
+    )
+    utils.dbg(
+        {
+            "stage": "vision",
+            "evt": "segments",
+            "n": len(segs),
+            "segs": [[round(x.start, 3), round(x.end, 3), x.text, x.tr] for x in segs],
+        }
+    )
+    return segs
+
+
+def _attach_tr(
+    segs: list[segment.Segment], entries: list[tuple[float, str, str]]
+) -> None:
+    """把逐帧译文贴回合后的段:取段内原文一致(同 build_segments 保留最长文本)的帧译文。
+
+    build_segments 合并相邻同文帧时保留最长文本,所以「原文与段文本一致」的帧就是该段
+    的来源帧;找不到一致的就留空,交给文本翻译兜底,绝不按位置硬贴。
+    比较前先过 segment.normalize:段文本在建段时被规范化过(全角?→半角等),
+    直接比原文会让「视觉读到的原文」和「建段后的文本」差一个标点就贴不上。
+    """
+    times = [t for t, _, _ in entries]
+    for seg in segs:
+        lo = bisect.bisect_left(times, seg.start - 1e-6)
+        hi = bisect.bisect_right(times, seg.end + 1e-6)
+        exact = ""
+        partials: list[str] = []
+        for t, src, z in entries[lo:hi]:
+            if not z or handoff.is_bad_tr(z):
+                continue
+            n = segment.normalize(src)
+            if n == seg.text:
+                exact = z
+            elif n.startswith(seg.text) or seg.text.startswith(n):
+                # 引号续接/半途截断时段文本可能是几帧的拼接或截断,取重叠的那一帧
+                partials.append(z)
+        # 近似候选必须唯一:窗口里两帧都对得上时贴谁都可能贴错,宁可留给文本翻译兜底
+        seg.tr = exact or (partials[0] if len(partials) == 1 else "") or None
 
 
 def ocr_batch_stage(
@@ -803,6 +950,46 @@ def burn(video: Path, ass_file: Path) -> Path:
 # ---- 阶段入口 ----
 
 
+def _is_full_frame_crop(crop: str) -> bool:
+    """是否 crop 1 全屏裁剪(--crop 1 被 cli 展开成 CROP_PRESETS["1"])。
+
+    只在全屏裁剪下启用低字数帧过滤:底部裁剪的掩膜像素尺度与全屏不同
+    (面积约 1/4.7 但文字密度更高),绝对字数阈值跨 crop 不成立。
+    """
+    full = (settings.CROP_PRESETS or {}).get("1")
+    return bool(full) and crop == full
+
+
+# 低字数阈值占掩膜面积的比例。掩膜固定缩到 frames._DIFF_SIZE(默认 256×64),
+# 尺寸不随抽帧分辨率变化,故绝对阈值 800px 本就等价于固定比例;写成比例是
+# 为 _DIFF_SIZE 将来变化时自适应。实测正文 ≥800px、标题/淡入 <784px。
+_LOW_TEXT_RATIO = 800 / (frames._DIFF_SIZE[0] * frames._DIFF_SIZE[1])
+
+
+def _filter_low_text_spans(
+    spans: list[tuple[int, int, int]], masks: list,
+) -> list[tuple[int, int, int]]:
+    """crop 1 下滤掉标题/空镜/淡入帧:段 key 掩膜像素低于阈值时,
+    段内有够字的帧就把 key 重选到该帧(不丢正文),否则整段不产出。
+    阈值按掩膜面积计算(_LOW_TEXT_RATIO × 掩膜面积);掩膜尺寸固定,
+    等价于固定字数阈值,只比字数多少、不比邻居,避免误杀。"""
+    if not masks:
+        return spans
+    px = [sum(m.histogram()[1:]) for m in masks]
+    threshold = masks[0].width * masks[0].height * _LOW_TEXT_RATIO
+    out: list[tuple[int, int, int]] = []
+    for s, e, k in spans:
+        if px[k] >= threshold:
+            out.append((s, e, k))
+            continue
+        seg = px[s:e + 1]
+        best = max(seg)
+        if best >= threshold:
+            out.append((s, e, s + seg.index(best)))  # 段内有正文,重选 key
+        # 否则整段跳过(纯标题/空镜/淡入,无正文)
+    return out
+
+
 def extract(req: ExtractRequest) -> Path:
     """抽帧 → 筛选 → OCR,产出工作目录内的 segments.json;预览模式只留帧。"""
     work = Path(req.work) if req.work else workdir.WorkDir.of(req.video).root
@@ -841,6 +1028,11 @@ def extract(req: ExtractRequest) -> Path:
                     masks=masks,
                     cores=cores,
                 )
+                if _is_full_frame_crop(req.crop):
+                    before = len(spans)
+                    spans = _filter_low_text_spans(spans, masks)
+                    if len(spans) != before:
+                        print(f"crop 1 低字数帧过滤: {before} -> {len(spans)} 段")
                 saved_frames = [all_frames[sp[2]] for sp in spans]
                 print(f"筛选出 {len(saved_frames)}/{len(all_frames)} 帧")
             else:
@@ -858,8 +1050,11 @@ def extract(req: ExtractRequest) -> Path:
                 segs = handoff.read_segments(seg_file)
                 reused = True
                 return save_work(req, segs, work, fresh=False)
-            engine = req.engine or make_engine()
-            segs, _ = ocr_segments(req, extract_dir, engine, work=work)
+            if req.vision:
+                segs = vision_segments(req, extract_dir, work)
+            else:
+                engine = req.engine or make_engine()
+                segs, _ = ocr_segments(req, extract_dir, engine, work=work)
     except Exception:
         if seg_file.exists() and not reused:
             print(f"本次识别失败,保留已有 {seg_file}(未改动);可用 --force 重跑")
@@ -893,6 +1088,24 @@ def translate(req: TranslateRequest) -> Path:
         raise SystemExit(f"错误:找不到 {seg_file},先运行 extract")
     cache = TranslationCache(req.cache or wd.cache)
     segs = handoff.read_segments(seg_file)
+    # 显式关掉长文(网页取消勾选「长文」/--no-long):翻译的输入本就该是 OCR 分段,
+    # 上次长文展开已把段落拆成单句,这里用 OCR 原始备份把它换回整条再翻
+    if req.long is False and wd.segments_orig.exists():
+        orig_segs = handoff.read_segments(wd.segments_orig)
+        if len(orig_segs) != len(segs) or any(
+            (a.start, a.end, a.text) != (b.start, b.end, b.text)
+            for a, b in zip(orig_segs, segs)
+        ):
+            wd.backup(seg_file)  # 换段落结构前备份
+            segs = orig_segs
+            handoff.write_segments(
+                segs,
+                seg_file,
+                comment=handoff.read_meta(seg_file).get("comment"),
+                long=False,
+            )
+            if not quiet:
+                print(f"关闭长文:段落已回到 OCR 原始分段({len(segs)} 条),按整条翻译")
 
     def _expand_and_write() -> None:
         """长文模式收尾:把拆句翻译的段展开成单句段并落盘(已展开则为空操作)。"""
@@ -925,14 +1138,24 @@ def translate(req: TranslateRequest) -> Path:
         if backfilled and not quiet:
             print(f"从缓存回填 {backfilled} 条缺失译文")
         texts = handoff.pending_texts(segs, cache)
-    long_flag = bool(req.long)  # 写入 segments.json 供 edit 自动开长文
     if not texts:
         if not quiet:
             print("没有待翻译的句子(全部已译,--force 可强制重翻)")
-        if long_flag:
+        # 只有显式 --long 才补写长文标记(全部已译时不动 segments.json);
+        # 标签自动启用不替用户改动文件
+        if req.long:
             handoff.write_meta(seg_file, long=True)  # 长文标记写进元信息,edit 自动展开
             _expand_and_write()  # 旧版 long 产物仍是整条,这里补展开
         return seg_file
+    tags = wd.tags()  # 原视频标签:随 system 一次性发给 AI 供参考题材风格
+    # 长文模式:显式 True/False(UI 勾选「长文」、--long/--no-long)优先;只有未指定
+    # (None)时才按 TAG_LONG 标签自动启用——否则勾掉「长文」也会被标签重新打开
+    long_flag = req.long
+    if long_flag is None:
+        hit = next((k for k in settings.TAG_LONG or () if k in tags), None)
+        long_flag = hit is not None
+        if hit and not quiet:
+            print(f"标签命中 {hit},自动启用长文模式")
     items = [(t, t) for t in texts]  # 键即原文,译文按原文回填各段
     wd.backup(seg_file)  # 翻译结果会写回 segments,先备份
     cfg = req.cfg or ai.resolve_config(
@@ -943,16 +1166,8 @@ def translate(req: TranslateRequest) -> Path:
     comment = req.comment  # 命令行/请求显式指定优先
     if comment is None:
         comment = handoff.read_meta(seg_file).get("comment")
-    tags = wd.tags()  # 原视频标签:随 system 一次性发给 AI 供参考题材风格
     if tags and not quiet:
         print(f"视频标签:{tags}")
-    if not long_flag:
-        for key in settings.TAG_LONG or ():
-            if key in tags:
-                long_flag = True  # 强制长文模式;想关可清空 settings.TAG_LONG
-                if not quiet:
-                    print(f"标签命中 {key},自动启用长文模式")
-                break
     glossary = load_glossary(work, req.glossary)
     if glossary and not quiet:
         print(f"名词对照表:{len(glossary)} 条")

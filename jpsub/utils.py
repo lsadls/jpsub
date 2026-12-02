@@ -28,6 +28,38 @@ def read_glossary(paths) -> dict[str, str]:
                 gloss[k] = v
     return gloss
 
+# ---------- 帧编号字体(OCR 拼接图用) ----------
+
+# 编号字体候选:跨平台系统字体,全缺失时退回 Pillow 内置字体
+_MARKER_FONTS = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+    "C:/Windows/Fonts/arialbd.ttf",
+    "C:/Windows/Fonts/simhei.ttf",
+    "C:/Windows/Fonts/msyhbd.ttc",
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    "/System/Library/Fonts/Helvetica.ttc",
+)
+
+
+def marker_font(size: int):
+    """编号绘制字体:依次尝试系统字体,全部不可用则用内置默认字体。"""
+    from PIL import ImageFont
+
+    for fp in _MARKER_FONTS:
+        try:
+            return ImageFont.truetype(fp, size)
+        except OSError:
+            continue
+    for kw in ({"size": size}, {}):
+        try:
+            return ImageFont.load_default(**kw)
+        except TypeError:
+            continue
+    return None
+
+
 # ---------- 全流程调试日志(--debug):事件按行写 logs/debug.log ----------
 
 DEBUG = False  # 由 cli --debug 打开;关闭时 dbg() 零开销
@@ -53,6 +85,38 @@ def dbg(evt: dict) -> None:
             f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {line}\n")
     except OSError:
         pass
+
+
+# ---------- 日志轮转(启动时):按大小留一份 .1,调试图片按保留期清理 ----------
+LOG_MAX_BYTES = 5 * 1024 * 1024  # 单个日志文件的轮转阈值
+LOG_KEEP_DAYS = 7  # .1 备份与 logs/debug/ 拼接图的保留天数
+
+
+def rotate_logs(root: Path | None = None) -> None:
+    """启动时整理日志目录,避免无限增长。
+
+    - `logs/home.log` / `logs/debug.log` 超过 `LOG_MAX_BYTES` 时改名成同名 `.1`
+      (只留一份,覆盖旧的 `.1`);运行中不轮转,否则一次运行的输出会被劈成两半;
+    - `logs/*.log.1` 与 `logs/debug/` 下的 OCR 拼接图超过 `LOG_KEEP_DAYS` 天就删掉。
+
+    root = 程序根(默认本包的上一级)。失败一律忽略:日志整理绝不能挡住主流程。
+    """
+    base = Path(root) if root else Path(__file__).resolve().parent.parent
+    logs = base / "logs"
+    for name in ("home.log", "debug.log"):
+        p = logs / name
+        try:
+            if p.stat().st_size > LOG_MAX_BYTES:
+                p.replace(p.with_name(name + ".1"))  # 覆盖上一份,只保留最近一次
+        except OSError:
+            pass
+    deadline = time.time() - LOG_KEEP_DAYS * 86400
+    for p in [*logs.glob("*.log.1"), *(logs / "debug").glob("*")]:
+        try:
+            if p.is_file() and p.stat().st_mtime < deadline:
+                p.unlink()
+        except OSError:
+            pass
 
 
 def atomic_write_text(path, text: str) -> None:

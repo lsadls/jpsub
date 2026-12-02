@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -294,6 +295,229 @@ def check_split_box_halfwidth() -> None:
     check("A7 全角假名算 1 字宽", units[3] == 1.0, str(units[3]))
 
 
+def _line_frame(line: str, path, *, pad: int = 6):
+    """画一行字,返回 (文字掩膜, 模拟 OCR 行框, 字位真值函数);无日文字体时返回 None。
+
+    行框上下各留 `pad` 像素并左右留 4px,复现含位置版 OCR 的真实行框:它包住字形外加
+    描边与留白,比字形高,正是「按 0.9×行高估字宽」系统性偏大的场景。"""
+    from PIL import Image, ImageDraw, ImageFont
+
+    from jpsub import sensitive
+
+    font = None
+    for cand in (
+        "/usr/share/fonts/wqy-zenhei/wqy-zenhei.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        str(Path.home() / ".local/share/fonts/notosanscjk-regular.ttc"),
+        "C:/Windows/Fonts/msyh.ttc",
+    ):
+        try:
+            font = ImageFont.truetype(cand, 20)
+            break
+        except OSError:
+            continue
+    if font is None:
+        return None
+    x, y = 30, 150  # 画布按 640x360 真实素材尺寸:算法行框的高度上限按帧高比例算
+    im = Image.new("RGB", (640, 360), (30, 30, 30))
+    d = ImageDraw.Draw(im)
+    d.text((x, y), line, font=font, fill=(255, 255, 255))
+    ink = d.textbbox((x, y), line, font=font)
+    box = (
+        x - 4,
+        ink[1] - pad,
+        round(d.textlength(line, font=font)) + 8,
+        ink[3] - ink[1] + 2 * pad,
+    )
+    im.save(path)
+    with Image.open(path) as im2:
+        mask = sensitive._mask_of(im2.convert("RGB"))
+
+    def char_x(k: int) -> float:
+        """第 k 个字在画面上的真实 x(等宽 CJK 下逐字累加文本宽度)。"""
+        return x + d.textlength(line[:k], font=font)
+
+    return mask, box, char_x
+
+
+def check_split_box_follows_ink() -> None:
+    """行框含留白时,字宽按行内实测墨迹算,不能按 0.9×行高——后者按字符序号累加会右偏。"""
+    import tempfile
+
+    from jpsub import sensitive
+
+    tmp = Path(tempfile.mkdtemp(prefix="senswidth-"))
+    try:
+        got = _line_frame("雄膣山太郎の野望", tmp / "f.jpg")
+        if got is None:
+            ok("A8 缺少日文字体,跳过实测字宽用例")
+            return
+        mask, box, char_x = got
+        check("A8 行框内的文字掩膜可用", mask is not None)
+        truth_l, truth_r = char_x(0), char_x(2)
+        # 只有「0.9×行高 大于真实字宽」时旧口径才会偏右;字体字形已占满行框的机器
+        # 复现不出这个场景,跳过位置断言而不是假失败
+        unit_font = sensitive.FONT_RATIO * box[3]
+        unit_true = (truth_r - truth_l) / 2
+        if unit_font <= unit_true + 1:
+            ok(f"A8 该字体行框无额外留白({unit_font:.1f} ≤ 真字宽 {unit_true:.1f}),跳过切框用例")
+            return
+        code = sensitive._split_box(box, "雄膣山太郎の野望", 0, 2, mask)
+        drift = (code[0] + code[2] / 2) - (truth_l + truth_r) / 2
+        check(
+            f"A8 行框含留白时切框中心与词位偏差 {drift:+.1f}px(≤4)",
+            abs(drift) <= 4,
+            f"box={code} truth={truth_l:.1f}~{truth_r:.1f} (0.9×行高 {unit_font:.1f} > 真字宽 {unit_true:.1f})",
+        )
+        # 行末 `。`/行首 `・` 的墨迹只有几个像素,却各占一个全角字位:漏扣分母会让字宽
+        # 估小、行末词左偏近 1 个字(实测 `雄膣山太郎の野望。` 从 20.0 掉到 17.8)
+        for line, word in (
+            ("雄膣山太郎の野望。", "野望"),
+            ("・拓也特製媚薬", "媚薬"),
+            ("のび太は股間に手をやる。", "やる"),
+        ):
+            frame = _line_frame(line, tmp / "g.jpg")
+            if frame is None:
+                continue
+            m2, box2, cx = frame
+            i = line.index(word)
+            got2 = sensitive._split_box(box2, line, i, len(word), m2)
+            tl, tr = cx(i), cx(i + len(word))
+            d2 = (got2[0] + got2[2] / 2) - (tl + tr) / 2
+            check(
+                f"A8 {line!r} 的 {word} 偏差 {d2:+.1f}px(≤4)",
+                abs(d2) <= 4,
+                f"box={got2} truth={tl:.1f}~{tr:.1f}",
+            )
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def check_no_numpy() -> None:
+    """没有 numpy(可选依赖)时掩膜与算法行框仍可用,否则定位静默退化成按行高等分。"""
+    import tempfile
+
+    from PIL import Image
+
+    from jpsub import sensitive
+
+    tmp = Path(tempfile.mkdtemp(prefix="sensnonp-"))
+    saved = sys.modules.get("numpy", "missing")
+    sys.modules["numpy"] = None  # import numpy -> ImportError
+    try:
+        got = _line_frame("肛門を見る。", tmp / "f.jpg")
+        if got is None:
+            ok("A8 缺少日文字体,跳过无 numpy 用例")
+            return
+        check("A8 无 numpy 时文字掩膜可用", got[0] is not None)
+        with Image.open(tmp / "f.jpg") as im:
+            boxes = sensitive._line_boxes(im.convert("RGB"))
+        check("A8 无 numpy 时算法行框可用", len(boxes) >= 1, str(boxes))
+    finally:
+        if saved == "missing":
+            sys.modules.pop("numpy", None)
+        else:
+            sys.modules["numpy"] = saved
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def check_long_screen_window() -> None:
+    """长句模式:一屏文字被按句长比例拆成多段,打码时间必须取整屏(拆句前段)区间。
+
+    实测素材(ウマで狂ったあと):15.0~53.5s 这一屏在 segments.json 里被拆成 15~32 /
+    32~37.7 / 37.7~47.1 / 47.1~53.5 四段,按段给时间时命中词只盖到 32.0 就断。"""
+    import tempfile
+
+    from jpsub import handoff, sensitive, workdir
+    from jpsub.segment import Segment
+
+    segs = [
+        Segment(15.0, 32.0, "一"),
+        Segment(32.0, 37.7, "二"),
+        Segment(37.7, 53.5, "三"),
+    ]
+    spans = [(0.0, 15.0), (15.0, 53.5), (53.5, 84.0)]
+
+    def win(seg, sp, dur=1300.0, margin=0.5):
+        return tuple(round(v, 2) for v in sensitive._hit_window(seg, sp, dur, margin))
+
+    # 区间两端必须外扩:段边界来自 OCR 抽帧,夹到边界就会「正好从文字出现那一帧开始」
+    check("A9 长句模式取整屏区间并两端外扩", win(segs[1], spans) == (14.5, 54.0), str(win(segs[1], spans)))
+    check(
+        "A9 同屏的相邻句得到同一区间",
+        win(segs[0], spans) == win(segs[1], spans) == win(segs[2], spans),
+        f"{win(segs[0], spans)} / {win(segs[1], spans)} / {win(segs[2], spans)}",
+    )
+    check("A9 非长句模式按段边界两端外扩", win(segs[1], None) == (31.5, 38.2), str(win(segs[1], None)))
+    check(
+        "A9 余量取一个抽帧间隔时外扩更宽",
+        win(segs[1], spans, margin=1.0) == (14.0, 54.5),
+        str(win(segs[1], spans, margin=1.0)),
+    )
+    check("A9 区间夹在片长内", win(Segment(0.2, 1299.9, "x"), None, margin=1.0) == (0.0, 1300.0))
+    lone = Segment(200.0, 210.0, "x")  # 段与整屏表无重叠 → 不套用整屏区间
+    check("A9 段与整屏无重叠时退回段边界", win(lone, spans) == (199.5, 210.5), str(win(lone, spans)))
+
+    tmp = Path(tempfile.mkdtemp(prefix="senslong-"))
+    try:
+        wd = workdir.WorkDir.at(tmp)
+        handoff.write_segments(segs, wd.segments, long=True)
+        handoff.write_segments([Segment(15.0, 53.5, "一二三")], wd.segments_orig, comment=None)
+        check(
+            "A9 没有 OCR 缓存时余量退回 settings.FPS",
+            abs(sensitive._ocr_frame_dur(tmp) - 1.0 / sensitive.settings.FPS) < 1e-9,
+            str(sensitive._ocr_frame_dur(tmp)),
+        )
+        wd.ocr_cache.write_text(
+            json.dumps({"__meta__": {"geom": {"fps": 1.0}}}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        check(
+            "A9 余量取缓存里的抽帧间隔",
+            sensitive._ocr_frame_dur(tmp) == 1.0,
+            str(sensitive._ocr_frame_dur(tmp)),
+        )
+        saved_pad = sensitive.settings.SENSITIVE_PAD
+        try:
+            sensitive.settings.SENSITIVE_PAD = 3.0
+            check(
+                "A9 未指定 pad 时取 .env 的 SENSITIVE_PAD",
+                sensitive._margin(tmp, None) == 3.0,
+                str(sensitive._margin(tmp, None)),
+            )
+        finally:
+            sensitive.settings.SENSITIVE_PAD = saved_pad
+        check(
+            "A9 .env 的 SENSITIVE_PAD 默认 1.0",
+            sensitive.settings.SENSITIVE_PAD == 1.0,
+            str(sensitive.settings.SENSITIVE_PAD),
+        )
+        check("A9 命令行 pad 优先于 .env", sensitive._margin(tmp, 2.5) == 2.5)
+        check(
+            "A9 pad 小于抽帧间隔时按抽帧间隔",
+            sensitive._margin(tmp, 0.2) == 1.0,
+            str(sensitive._margin(tmp, 0.2)),
+        )
+        spans_got = sensitive._screen_spans(tmp, wd.segments, segs)
+        check("A9 长句模式读到整屏区间", spans_got == [(15.0, 53.5)], str(spans_got))
+        handoff.write_segments(segs, wd.segments, long=None)
+        check("A9 非长句模式不启用整屏区间", sensitive._screen_spans(tmp, wd.segments, segs) is None)
+        handoff.write_segments(segs, wd.segments, long=True)
+        handoff.write_segments(segs, wd.segments_orig, comment=None)
+        check(
+            "A9 原始段不比拆句段粗时不启用整屏区间",
+            sensitive._screen_spans(tmp, wd.segments, segs) is None,
+        )
+        other = [Segment(15.0, 53.5, "まったく別の画面の文字")]
+        handoff.write_segments(other, wd.segments_orig, comment=None)
+        check(
+            "A9 备份文本与拆句段对不上时不启用整屏区间",
+            sensitive._screen_spans(tmp, wd.segments, segs) is None,
+        )
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def check_anchor_rejects_stale() -> None:
     """画面换内容后 OCR 仍报旧文字时,锚定必须拒绝(不拿上一屏的坐标打码)。"""
     from jpsub import sensitive
@@ -381,6 +605,9 @@ def main() -> int:
         "locate": [
             check_split_box,
             check_split_box_halfwidth,
+            check_split_box_follows_ink,
+            check_no_numpy,
+            check_long_screen_window,
             check_anchor_rejects_stale,
             check_vote,
             check_short_line_guard,

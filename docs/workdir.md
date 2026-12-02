@@ -9,8 +9,8 @@
 | --- | --- | --- |
 | `root` | `output/<条目>/` | 工作目录本身 |
 | `hidden` | `<root>/.jpsub/` | 内部文件目录 |
-| `segments` | `<root>/.jpsub/segments.json` | 原文 + 译文（权威数据） |
-| `segments_orig` | `<root>/.jpsub/segments.orig.json` | OCR 原始备份（「还原改动」数据源） |
+| `segments` | `<root>/.jpsub/segments.json` | 原文 + 译文（权威数据）；元信息 `comment` / `long` |
+| `segments_orig` | `<root>/.jpsub/segments.orig.json` | OCR 原始备份（「还原改动」数据源；长句模式下自动敏感词打码也用它取整屏时间，见 [mask.md](mask.md)） |
 | `cache` | `<root>/.jpsub/cache.json` | 翻译缓存 |
 | `comment` | `<root>/.jpsub/comment.txt` | 视频描述（`download --comment`） |
 | `masks` | `<root>/.jpsub/masks.json` | 手工打码清单 |

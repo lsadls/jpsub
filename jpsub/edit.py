@@ -353,9 +353,11 @@ def _h_unt(req: webapp.Request) -> None:
 def _h_translate(req: webapp.Request) -> None:
     # 后台线程跑翻译(续翻/重翻),进度经 SSE 的 tr 通道推送(见 publish_tr)
     b = req.json() if req.body else {}
+    # long 是「长文」勾选框的显式状态:取消勾选=false 必须压过 settings.TAG_LONG
+    # 的标签自动启用;请求里没带该键(旧页面)才按 None=未指定处理
     tr_req = pipeline.TranslateRequest(
         work=req.app.work.root,
-        long=bool(b.get("long")),
+        long=bool(b["long"]) if "long" in b else None,
         force=bool(b.get("force")),
     )
     # tr_busy 由 _tr_worker 置位,线程真正跑起来前的窗口期能挤进第二个请求,

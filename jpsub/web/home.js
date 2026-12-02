@@ -167,7 +167,7 @@ async function job(action,opts,btn){
   if(btn){btn.dataset.busy='1';setTimeout(()=>{delete btn.dataset.busy},1500)}
   // 请求体只有具名字段:服务端按 action 决定怎么拼 argv,不再由前端镜像命令行
   const j=await post('/job/'+action,{name:selName,label,
-    url:$('url').value.trim(),path:localPath,
+    url:$('url').value.trim(),path:localPath,workflow:$('wf').value,
     extra:$('extra').value.trim(),debug:$('dbg').checked,...(opts||{})});
   if(!j.ok)alert('失败:'+j.err);else{refresh();refreshJobs()}
 }
@@ -470,4 +470,8 @@ refresh();
 // 任务状态由服务端推送(SSE):首帧就是当前快照,不用先拉一次
 subscribe('jobs',j=>{lastJobs=j;renderJobs(j)},()=>{});
 function refreshJobs(){if(lastJobs)renderJobs(lastJobs)}
+// 「识别」下拉的初始值取 .env 的 WORKFLOW(本次运行仍可改)
+fetch('/api/boot').then(r=>r.json()).then(j=>{
+  if(j&&j.workflow&&$('wf'))$('wf').value=j.workflow;
+}).catch(()=>{});
 setInterval(refresh,3000);  // 条目列表按秒级刷新;任务状态走推送

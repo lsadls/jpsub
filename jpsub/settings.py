@@ -70,13 +70,36 @@ OCR_API_BASE = ""  # openai 引擎用;留空回退 API_BASE
 OCR_API_KEY = ""  # openai 引擎用;留空回退 API_KEY
 OCR_MODEL = ""  # openai 视觉模型名,必填(openai 引擎时)
 
+# ---------- 视觉整读工作流(--vision):关键帧逐帧送视觉模型,单对话按顺序读图出原文+译文 ----------
+# 一帧一张原图(不拼图):每帧保持原始分辨率,读小字最准,token 也最低
+# (实测视觉 token ≈ 像素/1000,拼图的编号带/分隔带只会白花 token)
+VISION_MAX_SIDE = 4096  # 单帧长边上限,超过才缩放(千问建议 8K 内,OpenAI 高清档长边 2000)
+VISION_MAX_BYTES = 8000000  # 单帧字节上限,超过才重编码(千问 base64 单图 ≤10MB)
+VISION_QUALITY = 90  # 需要重编码时的 JPEG 质量
+VISION_FRAMES_PER_REQUEST = 20  # 每次请求带几帧(实测 80 张仍正常;大了单次慢、失败重试贵)
+# 对话数:1=整篇同一个对话(术语/剧情最连贯);>1 把关键帧按顺序切成 N 段并行,各自一个对话,
+# 只提速不改顺序,段与段之间不共享上下文(术语靠术语表与提示词保证)
+VISION_CONCURRENCY = 1
+VISION_HISTORY_IMAGES = 1  # 对话里保留原图的历史批数,更早的批换成占位文本省 token
+VISION_TIMEOUT = 180  # 单次请求超时秒数(读图+长输出,比纯文本翻译慢得多)
+VISION_PROMPT_FILE = "prompts/vision.txt"  # 追加在翻译提示词后面的读图提示词
+
+# 识别工作流默认值:"auto"=看裁剪区自动决定(近整屏裁剪,即拓也类 crop 1,走视觉整读;
+# 只裁字幕条等其他素材走百度 OCR),"ocr"=一律文字 OCR,"vision"=一律视觉整读。
+# 命令行 --vision / --no-vision 与主页「识别」下拉只覆盖这一次运行
+WORKFLOW = "auto"
+# 按裁剪预设指定工作流:键可以是 CROP_PRESETS 的键(如 "1"),也可直接写 crop 值;
+# 命中则覆盖上面的 WORKFLOW,如 {"1": "vision", "0.78:0.02:0.01:0.01": "ocr"}
+CROP_WORKFLOW: dict[str, str] = {}
+
 FPS = 2.0
 CROP = "0.78:0.02:0.01:0.01"
 # --crop 快捷预设:--crop <键> 时实际使用对应值,如 {"1": "0.03:0.03:0.02:0.02"}
 CROP_PRESETS: dict[str, str] = {}
 # 标签快捷裁剪:info 标签含键时采用对应值(可为 CROP_PRESETS 的键或 crop 值)
 TAG_CROP: dict[str, str] = {}
-# 标签自动长文:info 标签含任一关键词时翻译自动启用长文模式(--long);空 set=关闭
+# 标签自动长文:info 标签含任一关键词时翻译自动启用长文模式(--long);空 set=关闭。
+# 只在调用方没显式指定长文时生效:--no-long / 网页取消勾选「长文」照样能关
 TAG_LONG: set[str] = set()
 DIFF_THRESHOLD = 2.0
 SETTLE_FRAMES = 1
@@ -118,6 +141,9 @@ FONT_SIZE = 20
 MAX_CHARS = 20  # 字幕每行显示宽度上限(全角1/半角0.5),超宽自动折行
 MIN_SENT_DUR = 0.8  # 长文拆句时单句最短显示秒数(低于此值观众来不及读)
 MIN_DISPLAY_DUR = 0.5  # 导出时重叠字幕截断后的最短显示秒数(不足则丢弃该条)
+# 自动敏感词打码的时间余量(秒):命中段两端各外扩这么多,且不少于一个 OCR 抽帧间隔。
+# 段边界来自抽帧,比真实画面最多晚/早一帧,所以宁多盖一秒也不漏帧;--sensitive-pad 优先
+SENSITIVE_PAD = 1.0
 OUTLINE_COLOR = (255, 165, 0)
 OUTLINE_WIDTH = 1
 SHADOW = 0
@@ -161,6 +187,48 @@ _BAIDU_LANG_NAMES = {
     "PT": "葡萄牙语",
     "RUS": "俄语",
 }
+
+
+def is_full_crop(crop: str) -> bool:
+    """裁剪区是不是「整屏」:四边距都很小(裁掉不到一成),或只写了一个 >=1 的比例。
+
+    crop 写法见 frames.frame_jpeg:四段是 上:下:左:右 的边距,
+    单段比例 >=1 表示用整帧。拓也类全屏打字机长文就是这种近整屏裁剪。
+    """
+    try:
+        parts = [float(x) for x in str(crop).replace(":", " ").split()]
+    except (TypeError, ValueError):
+        return False
+    if len(parts) == 1:
+        return parts[0] >= 0.999
+    if len(parts) != 4:
+        return False
+    top, bottom, left, right = parts
+    return top + bottom <= 0.1 and left + right <= 0.1
+
+
+def pick_workflow(crop: str, explicit: str | None = None) -> str:
+    """这次运行用哪条识别链路:返回 "vision" 或 "ocr"。
+
+    优先级:显式指定(命令行 --vision/--no-vision、主页下拉) > CROP_WORKFLOW 按预设命中
+    > WORKFLOW > auto(近整屏裁剪,即拓也类 crop 1,走视觉整读;只裁字幕条走百度 OCR)。
+    crop 是已经过 crop.json / 标签预设解析的实际裁剪区,所以「某个预设用某工作流」
+    写 CROP_WORKFLOW 即可,不必关心它最终落在哪个键上。
+    """
+    if explicit in ("vision", "ocr"):
+        return explicit
+    table = CROP_WORKFLOW or {}
+    hit = table.get(str(crop))
+    if hit is None:
+        for key, val in (CROP_PRESETS or {}).items():  # 预设键 → 实际 crop 值
+            if val == crop and key in table:
+                hit = table[key]
+                break
+    if hit in ("vision", "ocr"):
+        return hit
+    if WORKFLOW in ("vision", "ocr"):
+        return WORKFLOW
+    return "vision" if is_full_crop(crop) else "ocr"
 
 
 def lang_name(v: str) -> str:

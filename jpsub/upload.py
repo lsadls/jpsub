@@ -121,7 +121,8 @@ def build_meta(work: Path) -> dict:
     """组装稿件元信息(主页确认表单预填用):{title, desc, tags, tid, delay}。
 
     标题默认 info.txt 原标题(不翻译,由用户在弹窗里填);简介 = 原标题/原作者/
-    投稿时间/原视频 URL + 多行原简介(网盘行下载时已剔除);标签直接用 info 标签行。"""
+    投稿时间/原视频 URL + 多行原简介(网盘行下载时已剔除) + 末尾一行「标签: ...」;
+    标签字段(投稿 tag)直接用 info 标签行。"""
     info = read_info(work)
     desc = info["desc"]
     head = "\n".join(
@@ -138,6 +139,11 @@ def build_meta(work: Path) -> dict:
         desc = f"{head}\n\n{desc}"
     elif head:
         desc = head
+    # 简介末尾附一行标签:info.txt 的「标签:」是元数据(投稿 tag 另有 set_tag 字段),
+    # 但原站简介里通常也列着标签,照着带上;没有标签就不留空行
+    if info["tags"]:
+        tags_line = f"标签: {info['tags']}"
+        desc = f"{desc}\n\n{tags_line}" if desc else tags_line
     return {
         "title": info["title"] or "",
         "orig_title": info["title"],

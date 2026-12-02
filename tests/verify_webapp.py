@@ -517,6 +517,52 @@ def check_home_job_labels() -> None:
                 spawned and spawned[-1].endswith("下载不翻译"),
                 str(spawned),
             )
+            # 识别下拉:vision/ocr 要落成 extract.vision,auto 交给 .env 判定
+            seen: list[bool] = []
+            orig_inline = h._spawn_inline
+
+            def spy(req, op=""):
+                seen.append(bool(req.extract.vision))
+                return orig_inline(req, op=op)
+
+            h._spawn_inline = spy  # 只在这段内窥探,下面的用例要看到真实任务入队
+            from jpsub import settings as _settings
+
+            auto = _settings.pick_workflow(str(_settings.CROP)) == "vision"
+            for wf, want in (("vision", True), ("ocr", False), ("auto", auto)):
+                r = _post_json(addr, "/job/run", {"path": str(video), "workflow": wf})
+                if not r.get("ok"):
+                    fail(f"A6 识别下拉 {wf} 提交失败", str(r))
+                time.sleep(0.4)
+                check(
+                    f"A6 识别下拉 {wf} → 视觉整读={want}",
+                    seen and seen[-1] == want,
+                    str(seen),
+                )
+            h._spawn_inline = orig_inline
+            # 下载按钮也要跟「识别」下拉:下载后的识别由同一条命令继续跑
+            dl_argv: list[list[str]] = []
+            orig_spawn = h.spawn
+
+            def spy_spawn(desc, cmd, label="", kind="long", show=False):
+                dl_argv.append(list(cmd))
+                return orig_spawn(desc, cmd, label=label, kind=kind, show=show)
+
+            h.spawn = spy_spawn
+            _post_json(addr, "/job/download", {"url": "sm1", "workflow": "vision"})
+            time.sleep(0.4)
+            h.spawn = orig_spawn
+            check(
+                "A6 下载任务也带上识别下拉",
+                bool(dl_argv) and "--vision" in dl_argv[-1],
+                str(dl_argv),
+            )
+            bad = _post_json(addr, "/job/run", {"path": str(video), "workflow": "??"})
+            check(
+                "A6 未知识别工作流给中文原因",
+                bad.get("ok") is False and "识别工作流" in bad.get("err", ""),
+                str(bad),
+            )
             # 没有 label(旧前端/命令行调用)时退回子命令默认名,不能变成空名
             _post_json(addr, "/job/run", {"path": str(video)})
             time.sleep(0.4)

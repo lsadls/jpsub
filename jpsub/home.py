@@ -303,6 +303,8 @@ def _h_boot(req: webapp.Request) -> None:
         "page": "home",
         "root": str(req.app.root),
         "cwd": str(Path.cwd()),
+        # 主页「识别」下拉的初始值:.env 里配置的默认工作流
+        "workflow": settings.WORKFLOW if settings.WORKFLOW in ("auto", "ocr", "vision") else "auto",
     })
 
 
@@ -935,6 +937,18 @@ def _need_work(req: webapp.Request, body: dict) -> tuple[Path, str]:
     return work, name
 
 
+def workflow_flag(body) -> list[str]:
+    """① 的「识别」下拉 → 命令行开关:vision/ocr 只表达本次运行,auto 交给 .env 判定。"""
+    wf = field(body, "workflow", 20)
+    if wf == "vision":
+        return ["--vision"]
+    if wf == "ocr":
+        return ["--no-vision"]
+    if wf not in ("", "auto"):
+        raise ValueError(f"未知的识别工作流:{wf}")
+    return []
+
+
 def _job_download(req: webapp.Request, body, exe, extra) -> JobSpec:
     url = field(body, "url", 200)
     if not url:
@@ -955,6 +969,7 @@ def _job_download(req: webapp.Request, body, exe, extra) -> JobSpec:
         url,
         "-o",
         str(req.app.root),
+        *workflow_flag(body),  # 下载后的识别也要跟 ① 的「识别」下拉一致
         *modes[only],
         *debug_flag(body),
         *extra(),
@@ -969,7 +984,7 @@ def _job_video(req: webapp.Request, body, exe, extra, sub: str) -> JobSpec:
         raise ValueError("请先在 ① 选择视频,或在 ② 选中条目")
     op = op_label(body, sub, _OP)
     argv = cli.prepare_run(
-        [sub, str(p), *flag(body, "force"), *flag(body, "notrans"),
+        [sub, str(p), *workflow_flag(body), *flag(body, "force"), *flag(body, "notrans"),
          *flag(body, "burn"), *debug_flag(body), *extra()]
     )
     # inline 任务名由 _spawn_inline 拼成 "<视频/目录名> <op>",这里只传 op 文本
@@ -1282,6 +1297,7 @@ def home_page(root: Path | None = None) -> None:
     """启动浏览器主页。root = 产物根目录(默认 output/)。"""
     root = root or workdir.WorkDir.output_root().root
     root.mkdir(parents=True, exist_ok=True)
+    utils.rotate_logs()  # 启动时整理 logs/:超限的日志留一份 .1,旧调试图按保留期删
     h = _Home(root)
 
     def _on_exit() -> None:

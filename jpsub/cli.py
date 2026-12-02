@@ -116,6 +116,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             action="store_true",
             help="只抽帧不 OCR,用于检查抽帧质量",
         )
+        wf = a.add_mutually_exclusive_group()  # 两条链路互斥,同时写是笔误而非叠加
+        wf.add_argument(
+            "--vision",
+            action="store_true",
+            help="视觉整读工作流:关键帧一帧一张图按顺序送视觉模型,直接产出原文+译文"
+            "(不走百度 OCR;模型需支持图片输入,见 .env 的 VISION_*)。不写则按 .env 的"
+            "WORKFLOW/CROP_WORKFLOW 决定,默认近整屏裁剪(crop 1,拓也类)走视觉整读",
+        )
+        wf.add_argument(
+            "--no-vision",
+            action="store_true",
+            help="本次强制走百度 OCR(覆盖 .env 的工作流设置与自动判定)",
+        )
         a.add_argument(
             "--notrans",
             action="store_true",
@@ -227,9 +240,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     t.add_argument(
         "--long",
         "--hard",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=None,
         dest="long",
-        help="把每条原文按「。」拆成单句逐句翻译后拼回,单句有问题不连累整条",
+        help="把每条原文按「。」拆成单句逐句翻译后拼回,单句有问题不连累整条;"
+        "--no-long 显式关闭(压过 settings.TAG_LONG 标签自动启用)",
     )
     t.add_argument(
         "--cache", type=Path, default=None, help="默认 <工作目录>/cache.json"
@@ -401,7 +416,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     pr.add_argument(
         "--instruct",
         default=None,
-        help="校对要求(默认三条:保持原意/语气/长度、修正错译漏译与照搬语序、不改编号与行数)",
+        help="校对要求(默认三条:保持原意/语气/长度、修正错译漏译与成分先后被调换、不改编号与行数)",
     )
     pr.add_argument(
         "--dry-run",
@@ -462,8 +477,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     m.add_argument(
         "--sensitive-pad",
         type=float,
-        default=0.5,
-        help="命中段的打码区间向两端外扩的秒数(默认 0.5)",
+        default=None,
+        help="命中段的打码区间向两端外扩的秒数(默认取 .env 的 SENSITIVE_PAD=1.0;"
+        "实际不少于一个 OCR 抽帧间隔)",
     )
     m.add_argument(
         "--sensitive-locate",
@@ -600,9 +616,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     d.add_argument(
         "--long",
         "--hard",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=None,
         dest="long",
-        help="把每条原文按「。」拆成单句逐句翻译后拼回,单句有问题不连累整条",
+        help="把每条原文按「。」拆成单句逐句翻译后拼回,单句有问题不连累整条;"
+        "--no-long 显式关闭(压过 settings.TAG_LONG 标签自动启用)",
     )
     add_api(d)
     add_pipeline(d)
@@ -636,14 +654,24 @@ def _video_arg(video: Path) -> Path:
 # 阶段实现全部在 jpsub.pipeline;这里只做参数搬运与默认值补齐。
 
 
+def _workflow(args, crop: str) -> str:
+    """本次运行用哪条识别链路(见 settings.pick_workflow):命令行开关只覆盖这一次。"""
+    explicit = "vision" if getattr(args, "vision", False) else None
+    if explicit is None and getattr(args, "no_vision", False):
+        explicit = "ocr"
+    return settings.pick_workflow(crop, explicit)
+
+
 def _extract_request(args) -> pipeline.ExtractRequest:
     """命令行参数 → 抽帧请求。crop 在此按工作目录 crop.json / 标签预设生效。"""
     work = getattr(args, "work", None) or workdir.WorkDir.of(args.video).root
+    # crop 只解析一次:工作流判定必须与真正抽帧用的裁剪区是同一个值
+    crop = workdir.WorkDir.at(work).resolve_crop(args.crop)
     return pipeline.ExtractRequest(
         video=args.video,
         work=work,
         fps=args.fps,
-        crop=workdir.WorkDir.at(work).resolve_crop(args.crop),
+        crop=crop,
         start=args.start,
         end=args.end,
         preview=getattr(args, "extract_only", False),
@@ -655,6 +683,12 @@ def _extract_request(args) -> pipeline.ExtractRequest:
         max_run=getattr(args, "max_run", settings.MAX_RUN),
         cache=getattr(args, "cache", None),
         quiet=getattr(args, "batch", False),
+        vision=_workflow(args, crop) == "vision",
+        api_base=getattr(args, "api_base", None),
+        api_key=getattr(args, "api_key", None),
+        model=getattr(args, "model", None),
+        prompt_file=str(args.prompt) if getattr(args, "prompt", None) else None,
+        glossary=getattr(args, "glossary", None),
     )
 
 
@@ -667,7 +701,7 @@ def _translate_request(args) -> pipeline.TranslateRequest:
         model=getattr(args, "model", None),
         cache=getattr(args, "cache", None),
         force=getattr(args, "force", False),
-        long=getattr(args, "long", False),
+        long=getattr(args, "long", None),
         comment=getattr(args, "comment", None),
         glossary=getattr(args, "glossary", None),
         src_lang=getattr(args, "src_lang", None),
@@ -1273,6 +1307,7 @@ def _dispatch(args) -> Path | None:
 
 def main(argv: list[str] | None = None) -> None:
     settings.apply_proxy()  # settings.json 里的 proxy 用于 pip/模型下载
+    utils.rotate_logs()  # 启动时整理 logs/(与主页同一套轮转规则)
     run(argv)
 
 

@@ -4,7 +4,16 @@
 本项目按构建号（程序内「更新」计数）发布，未发布变更归入 Unreleased。
 
 ## [Unreleased]
+
+## [15] - 2026-12-02
+
+### Added
+- **识别工作流可配置，拓也(crop 1)默认走视觉整读**：新增 `settings.pick_workflow` 与 `.env` 键 `WORKFLOW`（`auto`/`ocr`/`vision`，默认 `auto`）、`CROP_WORKFLOW`（按裁剪预设键或 crop 值指定，如 `{"1": "vision"}`）。`auto` 判定按 `frames` 的裁剪语义（上:下:左:右 边距）识别近整屏：拓也类 `--crop 1`（`0.03:0.02:0.02:0.02`）走视觉整读，只裁字幕条（`CROP` 默认 `0.78:0.02:0.01:0.01`）走百度 OCR。优先级：显式 > `CROP_WORKFLOW` > `WORKFLOW` > 自动。命令行新增 `--no-vision`（本次强制 OCR，对应 `--vision` 的临时打开）；主页 ① 新增「识别」下拉（自动/文字OCR/视觉整读），随任务体 `workflow` 字段下发，`/api/boot` 回填 `.env` 默认值；`/job/run`、`/job/extract` 落成 `--vision`/`--no-vision`。文档 [docs/vision.md](docs/vision.md)、[docs/cli.md](docs/cli.md) §15b、[docs/home.md](docs/home.md)、[docs/settings.md](docs/settings.md)；验收 `tests/verify_vision.py`（工作流判定）、`tests/verify_webapp.py`（下拉 → 请求）
+- **视觉整读工作流 `--vision`**：算法选完关键帧后不送百度 OCR，而是**一帧一张原图**按顺序送进同一个对话，让视觉模型读完直接产出日文原文 + 中文译文（`jpsub/vision.py`、`prompts/vision.txt`、`pipeline.vision_segments`、`WorkDir.vision_cache`）。不拼图：实测视觉 token ≈ 像素/1000（640×360 帧约 230 token），5 帧拼一张 640×800 要 597 token 而分 5 张只要 500，编号带纯白花且小字更糊；省 token 的是「一次请求带多张图」（实测单请求 80 张正常）。输出不用图内编号，图片顺序即帧序：每张图一个块（「原: / 译:」两行，无字幕帧一行「空」），块数不符同对话重问、仍不符对半拆开重读，绝不按位置硬贴；相邻帧同字幕时模型写的「译: 空/同上」按同上处理不丢字幕。`VISION_CONCURRENCY` > 1 按顺序切段并行提速。读图 `temperature=0`；`VISION_MAX_SIDE/MAX_BYTES/QUALITY/FRAMES_PER_REQUEST/CONCURRENCY/HISTORY_IMAGES/TIMEOUT/PROMPT_FILE` 可配。`.jpsub/vision-cache.json` 按模型与抽帧几何失效，无字帧以哨兵记「已读」。已知限制：单个假名/汉字仍可能漏（实测「AI拓也」读成「AI拓も」），逐字校对仍靠调整器。文档 [docs/vision.md](docs/vision.md)、[docs/cli.md](docs/cli.md) §15b；验收 `tests/verify_vision.py`（已并入 `verify_pipeline.py` 的 A7 套件）
+- **日志启动时轮转，不再无限增长**：`logs/home.log` 与 `logs/debug.log` 原先只 `open("a")` 追加，没有任何上限（本机实测 home.log 9.5 MB、`logs/debug/` 19 MB）。现每次启动（主页 `home_page` 与 `jpsub` 命令行 `main`）调用 `utils.rotate_logs`：日志超过 `LOG_MAX_BYTES=5 MB` 改名成同名 `.1`（只留最近一份，覆盖旧的 `.1`），`logs/*.log.1` 与 `logs/debug/` 下的 OCR 拼接图超过 `LOG_KEEP_DAYS=7` 天删除；运行中不轮转，避免把一次运行的输出劈成两半，任何 IO 异常都吞掉不影响主流程。`tests/verify_logs.py` 覆盖小文件不轮转、超限改名、只留一份 `.1`、debug.log 同规则、过期 `.1`/旧图删除、目录缺失不抛
 ### Changed
+- **`--selected-only` + `--crop 1` 过滤低字数帧**:全屏裁剪会把标题卡、淡入淡出中间态、空镜一并框入,这些帧掩膜像素远低于正文却原样保留,预览里出现发白/重复帧。现 `--crop 1` 下段 key 掩膜像素占比低于掩膜面积 4.9%(掩膜固定 256×64、与抽帧分辨率无关,等价基准 800px)时,段内有够字帧则把 key 重选到该帧(正文不丢),否则整段跳过;实测餐饮视频 32→24 段、正常视频 29→28 段且满屏正文帧重选保留。**只在 crop 1 生效**,底部裁剪像素尺度不同不过滤,也不影响 OCR/正式字幕流程(`jpsub/pipeline.py`、`docs/cli.md` §7)
+- **台词与说话人被换位、成分被提前**:译文逐句对应原句,原文 `「…」と言った` 的台词在前、说话人在后,模型为顺口常改写成 `A:「…」`;旧语序条款只约束状语位置(`遅い時間に帰宅`→`回家已经很晚了`),本身就在鼓励调序。现 `prompts/bb.txt` 换成一条覆盖全句式的「不调序」硬约束:原句先出现的成分译文也先出现,禁止把靠后的成分提前、前面的后置或两相调换(引述、让步、条件、动作、结果、说话人),通顺靠补主语、把/被结构、句内拆短句,拆句不跨行;`「」` 条同步写明前后位置照原文;`prompts/voiceroid.txt` 并入同条。校对提示词原要求「修正照搬{src}语序」会把调换过的句子当成待改项,改为「修正成分先后被调换的句子」(`jpsub/ai.py`、`jpsub/cli.py` 的 `--instruct` help、[docs/cli.md](docs/cli.md) §19)。翻译缓存按原句键存,改提示词不重译旧句,复验需清 `<工作目录>/cache.json` 或换 `--cache`
 - **网页工具前端与服务端协议重构**（用户可见行为不变）
   - 前端从 Python 字符串常量搬到磁盘：`jpsub/web/{home,edit,mask}.html|css|js`，外加三页共用的
     `common.js`（`post`/`getJSON`/`boot`/`subscribe`）与 `autosave.js`；`jpsub/webassets.py` 负责读取与
@@ -56,10 +65,11 @@
     A7）覆盖静态资源与类型、模板不对外、穿越被拒、`/api/boot` 结构、`/job/*` 错误契约、旧端点 404、
     SSE 首帧与推送、连接生命周期、`package-data`；`verify_page_js.py` 改为校验磁盘上的 JS 文件（71 项），
     `verify_webapp.py`/`verify_picker_detect.py`/`verify_gui_hardening.py` 改用 SSE 首帧读状态。
-
-
+- **投稿简介末尾补上标签行**：投稿弹窗预填的简介原先只有「原标题/原作者/投稿时间/原视频 URL + 原简介」，`info.txt` 的「标签:」行只进 tag 字段，简介里看不到标签（原站简介通常列着标签）。现 `upload.build_meta` 在简介末尾追加一行「标签: <info 标签行>」（没标签行则不加空行），tag 字段照旧单独取自标签行；`tests/verify_upload_local.py` 新增 `BuildMetaTest`（末行带标签、tag 字段不被污染、无标签时不加），`docs/upload.md` 同步
 ### Fixed
 
+- **关键帧筛漏整屏字幕（某视频 1:09 起 33 秒未识别）**：文字掩膜被缩到 128×32，全画面裁剪（`TAG_CROP` 预设 `0.03:0.02:0.02:0.02`）下每帧只剩 87–125 个文字像素，不同句子的掩膜交叠率高达 0.53（同屏 0.998），与合并门槛 0.5 只差毫厘；换段判定又要求前帧文字像素 ≥ 800（写死的绝对值），该场景永远不满足。结果 68.0–101.0 秒被判成「一段没变化」，只送 1 个关键帧且落点越到下一句上——整屏字幕（66 帧）从未送 OCR，`segments.json` 的时间轴与画面错位 33 秒。现 `frames._DIFF_SIZE` 128×32 → 256×64、缩放改 LANCZOS 再按 127 二值化（`_shrink_mask`），换段门槛改按掩膜面积比例（`trigger._MIN_TEXT_RATIO=0.01`），事后合并交叠门槛 0.5 → 0.7（`_MERGE_OVERLAP`）；该视频关键帧 184 → 255 帧，68.0–101.0 秒被切成 68.0–90.5 与 90.5–101.0 两段、各送一个关键帧（前者即被漏掉的那屏）。`tests/verify_trigger.py` 覆盖换屏切开、同屏抖动不切、稀疏文字（1% 面积）仍能切开、关键帧取静止末帧；`docs/settings.md` 同步
+- **取消勾选「长文」后翻译仍逐句拆句**：`settings.TAG_LONG` 命中的视频（如标签含「拓也」）在 `pipeline.translate` 里会被无条件改成 `long=True`，网页调整页取消勾选「长文」也无效，翻译完还写回 `segments.json` 的 `long:true`，下次打开页面又被自动勾上。`TranslateRequest.long` 现为三态（`None`=未指定、`True`/`False`=显式），只有 `None` 时才按 `TAG_LONG` 自动启用；网页端把勾选框状态原样当显式值传，命令行 `translate`/`download` 的 `--long/--hard` 改 `BooleanOptionalAction`（新增 `--no-long`/`--no-hard`）。顺带修掉「全部已译 + 标签命中」时误改 `segments.json`（无待翻句子只在显式 `--long` 时补写长文标记）。关掉长文就与长文无关：单句段不再拿去翻译，`translate` 在 `long=False` 时用 `segments.orig.json` 的 OCR 原始分段替换 `segments.json`（替换前备份）后按整条重翻，没有 orig 备份时保持现有段落不动。`tests/verify_pipeline.py` 新增 A17（显式关闭不被标签顶开、未指定时仍按标签启用）、A18（关闭长文按 OCR 原始分段送翻、段落回到原始分段、`long=False`、缺 orig 不动段落），`tests/verify_workdir.py` 断言网页取消勾选按显式 `False` 传下去；`docs/settings.md`、`docs/cli.md` 第 12 节、`docs/edit.md`、`docs/workdir.md` 同步
 - **info 里的敏感词替换把标题和原作者也改了**：`info.txt` 的术语表替换（下载写盘 `render_info` 与主页「复制info」保存）原先覆盖标题/原作者，复制出去对照原投稿时对不上源站（`淫夢を語る` 落盘成 `银梦を語る`）。现只替换「原简介」段与「标签」行，URL/标题/原作者/投稿时间保留原文；文本级替换抽成 `download.glossary_sub_info`（与 `upload.read_info` 同一区间，保留换行与关键字行），主页弹窗提示改为「已保存,并按术语表替换了简介/标签里的敏感词」（jpsub/download.py、jpsub/home.py、docs/home.md、docs/upload.md）。`tests/verify_webapp.py` 的 A5 相应改动：下载 info 标题/原作者保留原文、原简介/标签过术语表、`glossary_sub_info` 只动这两处、`/info-save` 只替换简介与标签（120 项，主页 GET / golden 基线随提示文案更新 43058→43077）
 - **GUI 三个页面（主页/译文调整/打码）安全与体验整修**（`docs/home.md`、`docs/edit.md`、`docs/mask.md` 同步）：
   - 任意网页可驱动本机 GUI：骨架只比对 method+path，浏览器 no-cors 的简单请求能直接 POST 到 `/del`、`/quit`、`/api-config`、`/save`、`/apply`。`webapp.App` 现统一校验 Host（挡 DNS 重绑定）与 POST 的 `Origin`/`Sec-Fetch-Site`（跨站 403；无 Origin 的本机脚本/测试照旧放行）（jpsub/webapp.py）

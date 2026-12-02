@@ -14,6 +14,9 @@
 <input id=vfile type=file accept=".mp4,.mkv,.webm,video/mp4,video/x-matroska,video/webm" style=display:none>
 <button onclick=$('vfile').click()>选视频…</button>
 <span id=locline style="color:#888;flex:1;min-width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">未选择</span>
+<span class=lbl>识别</span>
+<select id=wf title="本次运行用哪条识别链路;「自动」= 字幕区为整屏(crop 1,拓也类)走视觉整读,只裁字幕条等其他素材走百度 OCR。默认值在 .env 的 WORKFLOW / CROP_WORKFLOW;切换后已有识别结果仍会跳过,要重跑用「重新OCR」">
+<option value=auto>自动</option><option value=ocr>文字OCR</option><option value=vision>视觉整读</option></select>
 <div class=btns>
 <button onclick=job('download',{},this)>下载并翻译</button>
 <button onclick=job('download',{only:'download-only'},this)>仅下载</button>
@@ -101,7 +104,7 @@ https://www.nicovideo.jp/watch/sm12345678 --comment 剧场
 <b>下载+烧录</b> — --burn,字幕直接烧进视频(新工作目录按默认字幕样式,可在「编辑」里改样式后重烧)<br>
 <b>翻译</b> — 本地视频完整流水线(等价 <code>jpsub run</code>)<br>
 <b>翻译+烧录</b> — run --burn,已有ASS直接烧<br>
-<b>OCR</b> — --notrans,抽帧+OCR产出 segments.json,不翻译<br>
+<b>OCR</b> — --notrans,抽帧+识别产出 segments.json,不翻译(识别链路见 ① 的「识别」下拉)<br>
 <b>重新OCR翻译</b> — run --force,无视已有结果重跑全流程<br>
 <b>重新OCR</b> — extract --force,只重跑抽帧OCR<br>
 <b style=color:#aaa>① 编辑与翻译(对选中项)</b><br>

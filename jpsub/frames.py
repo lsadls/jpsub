@@ -13,8 +13,11 @@ from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 from . import settings
 
-# 帧差比较用的缩小尺寸,抗 JPEG 噪声又保留字幕变化信号
-_DIFF_SIZE = (128, 32)
+# 帧差比较用的缩小尺寸,抗 JPEG 噪声又保留字幕变化信号。
+# 128x32 在全画面裁剪(如 TAG_CROP 预设 0.03:0.02:0.02:0.02)下会把不同句子
+# 糊成同样的条块——换段判定实测交叠率 0.53(同屏 0.998),与判据 0.5 只差毫厘,
+# 导致换屏被判成"同页续写"、整屏字幕漏识别。256x64 下同一对帧降到 0.28。
+_DIFF_SIZE = (256, 64)
 
 
 def video_size(video: Path) -> tuple[int, int]:
@@ -275,11 +278,10 @@ def text_mask(image: Image.Image) -> Image.Image:
     局部对比度:原图减去高斯模糊后的"背景估计",只留高频的文字笔画。
     半透明底框是低频大面积色块,减法后被抵消,不会再被当成文字;框的灰度
     随背后画面波动也不影响掩膜。局部对比阈值取 25:文字笔画与模糊背景的差
-    远高于条纹纹理的差。先按原始分辨率二值化、
-    再用 NEAREST 缩放,保证掩膜只有 0/255,比较结果稳定。
+    远高于条纹纹理的差。先按原始分辨率二值化,再按面积平均缩到
+    `_DIFF_SIZE`(见 `_shrink_mask`),掩膜只有 0/255,比较结果稳定。
     """
-    binary = _binary_mask(image)
-    return binary.resize(_DIFF_SIZE, Image.Resampling.NEAREST)
+    return _shrink_mask(_binary_mask(image))
 
 
 def core_mask(image: Image.Image) -> Image.Image:
@@ -290,8 +292,19 @@ def core_mask(image: Image.Image) -> Image.Image:
     210,实测能把这些场景的背景完全剔除、只留文字笔画。暗文字(vivid<210)
     在此掩膜中为空,换段判定自动退化为不触发,与旧行为一致。
     """
-    binary = _binary_mask(image, bright_th=210)
-    return binary.resize(_DIFF_SIZE, Image.Resampling.NEAREST)
+    return _shrink_mask(_binary_mask(image, bright_th=210))
+
+
+def _shrink_mask(binary: Image.Image) -> Image.Image:
+    """二值掩膜缩到 `_DIFF_SIZE`,再按 127 阈值还原成 0/255。
+
+    用 LANCZOS 而不是 NEAREST:缩小时 NEAREST 直接丢像素,细笔画(半屏小字)
+    整行消失,不同句子在掩膜上长得一样;面积平均后再二值化能保住笔画位置,
+    换段判定才分得开。`_pixel_hits`/`mask_diff` 都只依赖 0/255,语义不变。
+    """
+    return binary.resize(_DIFF_SIZE, Image.Resampling.LANCZOS).point(
+        lambda p: 255 if p > 127 else 0
+    )
 
 
 def _mask_pair(p: Path) -> tuple[Image.Image, Image.Image]:

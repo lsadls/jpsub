@@ -103,6 +103,10 @@ def _norm_punct(s: str) -> str:
     return s
 
 
+# 公开别名:视觉整读(vision.py)与文本翻译共用同一套译文标点规范化
+norm_punct = _norm_punct
+
+
 # 内容审查拦截的特征(英文/中文),命中则本批整批失败,单句问题会连累同批其他句
 _CENSOR_PATTERNS = (
     "data_inspection_failed",
@@ -218,7 +222,7 @@ def _chat(
 chat = _chat
 
 
-def _tag_note(tags: str | None) -> str:
+def tag_note(tags: str | None) -> str:
     """tag 不再整串发给 AI:本地按 tag 判断内容类型,只发一句短注。"""
     if not tags:
         return ""
@@ -391,7 +395,7 @@ def translate_texts_parallel(
     if comment:
         system += f"\n\n# 视频背景\n{comment}\n用词与语气据此贴近背景,但不改变上面的输出契约。"
     if tags:
-        system += _tag_note(tags)
+        system += tag_note(tags)
     if glossary:
         # 术语预替换本身已大幅降低拒译;再叠加多轮历史后,模型倾向整句回显
         # 或改写成自己的说法(实测 75 条含术语句里 43 条丢了预替换术语),
@@ -636,7 +640,7 @@ def proofread(
     requirement = prompt or "\n".join(
         (
             "- 保持原意、人物语气与字幕长度",
-            f"- 修正错译、漏译、不自然表达(含照搬{src_name}语序的句子)",
+            f"- 修正错译、漏译、不自然表达(含成分先后被调换的句子:原文在前的成分不挪到后面)",
             "- 不改编号、不改行数、不合并或拆分句子",
         )
     )

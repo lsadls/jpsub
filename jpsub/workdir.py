@@ -157,6 +157,11 @@ class WorkDir:
         return self.hidden / "ocr-cache.json"
 
     @property
+    def vision_cache(self) -> Path:
+        """视觉整读缓存:帧名 -> [原文, 译文](--vision 工作流用)。"""
+        return self.hidden / "vision-cache.json"
+
+    @property
     def crop_file(self) -> Path:
         return self.hidden / "crop.json"
 

@@ -64,5 +64,52 @@ class UploadPrefixTest(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class BuildMetaTest(unittest.TestCase):
+    """简介 = 标题/原作者/时间/URL + 原简介 + 末尾一行「标签: ...」;
+    标签字段(投稿 tag)仍单独取自 info 标签行。"""
+
+    def _work(self, tags_line: str) -> "object":
+        import tempfile
+        from pathlib import Path
+
+        work = Path(tempfile.mkdtemp(prefix="upmeta-"))
+        text = (
+            "https://www.nicovideo.jp/watch/sm9\n"
+            "原标题:测试标题\n"
+            "原作者:某人\n"
+            "投稿时间:2026-01-01\n"
+            "原简介:简介第一行\n原简介第二行\n"
+            f"{tags_line}"
+        )
+        (work / "info.txt").write_text(text, encoding="utf-8")
+        return work
+
+    def test_desc_ends_with_tags_line(self):
+        import shutil
+
+        work = self._work("标签:测试,搬运\n")
+        try:
+            meta = upload.build_meta(work)
+            self.assertTrue(
+                meta["desc"].endswith("\n\n标签: 测试,搬运"), meta["desc"]
+            )
+            self.assertIn("原标题:测试标题", meta["desc"])
+            self.assertIn("简介第一行\n原简介第二行", meta["desc"])
+            self.assertEqual(meta["tags"], "测试, 搬运", "投稿 tag 字段被简介污染")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def test_no_tags_line_when_no_tags(self):
+        import shutil
+
+        work = self._work("")
+        try:
+            meta = upload.build_meta(work)
+            self.assertNotIn("标签:", meta["desc"], meta["desc"])
+            self.assertFalse(meta["desc"].endswith("\n"), meta["desc"])
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

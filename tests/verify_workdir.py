@@ -475,7 +475,7 @@ def check_smoke() -> None:
             # 续翻:用桩替掉真实翻译(不联网、不花额度),只钉「请求里的 work 是 Path」
             seen: list = []
             real_translate = edit_mod.pipeline.translate
-            edit_mod.pipeline.translate = lambda req: (seen.append(req.work), 0)[1]
+            edit_mod.pipeline.translate = lambda req: (seen.append(req), 0)[1]
             try:
                 st, body = _post(addr, "/translate", {"long": False, "force": False})
                 for _ in range(50):  # 后台线程
@@ -485,7 +485,11 @@ def check_smoke() -> None:
             finally:
                 edit_mod.pipeline.translate = real_translate
             check("A4 edit POST /translate 受理", st == 200 and body.get("ok") is True, f"{st} {body}")
-            check("A4 续翻请求的 work 是 Path", bool(seen) and isinstance(seen[0], Path), str(seen))
+            check("A4 续翻请求的 work 是 Path", bool(seen) and isinstance(seen[0].work, Path), str(seen))
+            # 取消勾选「长文」必须作为显式 False 传下去,否则 settings.TAG_LONG
+            # 标签会把长文重新打开(见 pipeline.translate 的三态判定)
+            check("A4 取消勾选长文按显式 False 传给 pipeline",
+                  bool(seen) and seen[0].long is False, str(seen))
             st, body = _post(addr, "/conv", {"file": ".jpsub/segments.json"})
             check("A4 edit POST /conv 拒绝非字幕扩展名", st == 200 and body.get("ok") is False, f"{st} {body}")
             bcc = work / "冒烟.bcc"

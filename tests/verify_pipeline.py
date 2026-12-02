@@ -994,6 +994,9 @@ def check_a7_suite() -> None:
         "verify_port_tools.py",
         "verify_gui_hardening.py",
         "verify_webapi.py",
+        "verify_logs.py",
+        "verify_trigger.py",
+        "verify_vision.py",
     ):
         q = subprocess.run(
             [PY, str(ROOT / "tests" / script)], capture_output=True, text=True, cwd=ROOT
@@ -1301,6 +1304,190 @@ def check_a16_inline_run_open_editor() -> None:
         shutil.rmtree(work.parent, ignore_errors=True)
 
 
+def check_a17_long_explicit_off() -> None:
+    """长文模式三态:显式 long=False(取消勾选「长文」/--no-long)必须压过
+    settings.TAG_LONG 的标签自动启用;只有 long=None(未指定)才按标签启用。"""
+    from jpsub import handoff, segment
+
+    tmp = Path(tempfile.mkdtemp(prefix="jpsub_pipeline_taglong_"))
+    work = tmp / "tag_long_sm1"
+    (work / ".jpsub").mkdir(parents=True)
+    (work / "info.txt").write_text("标签:例のアレ, 人力拓也\n", encoding="utf-8")
+    seg_file = work / ".jpsub" / "segments.json"
+    handoff.write_segments(
+        [segment.Segment(start=0.0, end=1.0, text="おはよう。こんにちは。", tr="")],
+        seg_file,
+    )
+    orig_long = pipeline.long_translate
+    orig_par = pipeline.ai.translate_texts_parallel
+    orig_tag = settings.TAG_LONG
+    seen: list[str] = []
+
+    def _fake_long(items, cfg, **kw):
+        seen.append("long")
+        for k, _ in items:
+            if kw.get("on_item"):
+                kw["on_item"](k, "早上好。你好。")
+        return {}
+
+    def _fake_plain(todo, cfg, **kw):
+        seen.append("plain")
+        return {k: "译文" for k, _ in todo}
+
+    settings.TAG_LONG = {"拓也"}  # 标签命中「人力拓也」
+    pipeline.long_translate = _fake_long
+    pipeline.ai.translate_texts_parallel = _fake_plain
+    cfg = {"api_base": "http://127.0.0.1:1", "api_key": "k", "model": "m"}
+    try:
+        pipeline.translate(
+            pipeline.TranslateRequest(
+                work=work, long=False, force=True, quiet=True, cfg=cfg
+            )
+        )
+        check(
+            "A17 显式长文=False 时标签不启用拆句",
+            seen == ["plain"],
+            str(seen),
+        )
+        seen.clear()
+        pipeline.translate(
+            pipeline.TranslateRequest(work=work, force=True, quiet=True, cfg=cfg)
+        )
+        check(
+            "A17 未指定长文时按 TAG_LONG 标签启用拆句",
+            seen == ["long"],
+            str(seen),
+        )
+    finally:
+        settings.TAG_LONG = orig_tag
+        pipeline.long_translate = orig_long
+        pipeline.ai.translate_texts_parallel = orig_par
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def check_a18_long_off_uses_ocr_segments() -> None:
+    """关掉长文(long=False)就与长文无关:上次展开出的单句段不能拿来翻译,
+    必须换回 OCR 原始分段(segments.orig.json)按整条送翻。"""
+    from jpsub import handoff, segment
+
+    tmp = Path(tempfile.mkdtemp(prefix="jpsub_pipeline_longoff_"))
+    work = tmp / "longoff_sm1"
+    (work / ".jpsub").mkdir(parents=True)
+    (work / "info.txt").write_text("标签:無関係\n", encoding="utf-8")
+    seg_file = work / ".jpsub" / "segments.json"
+    orig_file = work / ".jpsub" / "segments.orig.json"
+    src = "おはよう。こんにちは。"
+    # OCR 原始分段:整条一句
+    handoff.write_segments([segment.Segment(0.0, 2.0, src, tr="")], orig_file)
+    # 当前 segments:上次长文展开后的单句段(带译文、标记 long=True)
+    handoff.write_segments(
+        [
+            segment.Segment(0.0, 1.0, "おはよう。", tr="早上好。"),
+            segment.Segment(1.0, 2.0, "こんにちは。", tr="你好。"),
+        ],
+        seg_file,
+        long=True,
+    )
+    sent: list[list[str]] = []
+    real = pipeline.ai.translate_texts_parallel
+    orig_tag = settings.TAG_LONG
+    settings.TAG_LONG = set()
+    cfg = {"api_base": "http://127.0.0.1:1", "api_key": "k", "model": "m"}
+
+    def _fake(todo, cfg, **kw):
+        sent.append([k for k, _ in todo])
+        d = {k: "译文。" for k, _ in todo}
+        if kw.get("on_batch"):
+            kw["on_batch"](d)
+        return d
+
+    pipeline.ai.translate_texts_parallel = _fake
+    try:
+        pipeline.translate(
+            pipeline.TranslateRequest(work=work, long=False, force=True, quiet=True, cfg=cfg)
+        )
+        check("A18 关掉长文后按 OCR 原始分段送翻", sent == [[src]], str(sent))
+        after = handoff.read_segments(seg_file)
+        check(
+            "A18 关掉长文后段落回到 OCR 原始分段",
+            [s.text for s in after] == [src] and after[0].tr == "译文。",
+            str([(s.text, s.tr) for s in after]),
+        )
+        check(
+            "A18 关掉长文后 long 标记为 False",
+            handoff.read_meta(seg_file).get("long") is False,
+            str(handoff.read_meta(seg_file)),
+        )
+        # 没有 OCR 原始备份时不能凭空造段落:展开态的单句段原样拿去翻,不崩不造数据
+        orig_file.unlink()
+        handoff.write_segments(
+            [
+                segment.Segment(0.0, 1.0, "おはよう。", tr=""),
+                segment.Segment(1.0, 2.0, "こんにちは。", tr=""),
+            ],
+            seg_file,
+            long=True,
+        )
+        sent.clear()
+        pipeline.translate(
+            pipeline.TranslateRequest(work=work, long=False, force=True, quiet=True, cfg=cfg)
+        )
+        check(
+            "A18 缺 orig 备份时保持现有段落照常翻",
+            sent == [["おはよう。", "こんにちは。"]],
+            str(sent),
+        )
+    finally:
+        settings.TAG_LONG = orig_tag
+        pipeline.ai.translate_texts_parallel = real
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def check_a19_selected_only_crop1_filter() -> None:
+    """--selected-only + crop 1 低字数帧过滤:纯标题/空帧跳过,
+    段内有够字帧则重选 key 保正文;crop 1 判定只认 CROP_PRESETS["1"],底部不命中。"""
+    from PIL import Image
+
+    def mask(size: tuple[int, int], n: int) -> Image.Image:
+        im = Image.new("L", size, 0)
+        w = size[0]
+        for i in range(n):
+            im.putpixel((i % w, i // w), 255)
+        return im
+
+    # 真实掩膜固定 256×64(面积16384),阈值=800px:用 900 作"够字"、10 作"低字"
+    size = (256, 64)
+    spans = [
+        (0, 2, 2),    # key 够字(900),保留
+        (3, 5, 4),    # key 低字(10),但段内帧5有 900 -> 重选 key=5
+        (6, 8, 7),    # key 低字(15),段内全低 -> 整段跳过
+    ]
+    masks = [mask(size, n) for n in (700, 800, 900, 10, 15, 900, 5, 15, 6)]
+    out = pipeline._filter_low_text_spans(spans, masks)
+    check("a19 够字段保留", out[0] == (0, 2, 2), str(out))
+    check("a19 段内有正文重选key", out[1] == (3, 5, 5), str(out))
+    check("a19 纯低字段跳过", len(out) == 2, str(out))
+
+    # 基准比例×基准面积 = 原绝对阈值 800(证明归一化等价)
+    from jpsub import frames as _frames
+    base_area = _frames._DIFF_SIZE[0] * _frames._DIFF_SIZE[1]
+    check("a19 归一化等价800px", abs(pipeline._LOW_TEXT_RATIO * base_area - 800) < 1e-9)
+
+    # 防御性:阈值随掩膜面积缩放(真实掩膜尺寸固定,此处验证函数不硬编码 800)。
+    # 面积×4(512×128)时阈值×4=3200,同样 900px 从够字变低字
+    small = pipeline._filter_low_text_spans([(0, 0, 0)], [mask((256, 64), 900)])
+    big = pipeline._filter_low_text_spans([(0, 0, 0)], [mask((512, 128), 900)])
+    check("a19 基准掩膜900px够字保留", len(small) == 1, str(small))
+    check("a19 大面积掩膜900px低字跳过", len(big) == 0, str(big))
+    check("a19 空masks不crash", pipeline._filter_low_text_spans([(0, 0, 0)], []) == [(0, 0, 0)])
+
+    # crop 1 判定:只认预设 1 的值,底部 crop / 任意值不命中
+    full = (settings.CROP_PRESETS or {}).get("1")
+    check("a19 crop1命中", pipeline._is_full_frame_crop(full) is True, str(full))
+    check("a19 底部crop不命中", pipeline._is_full_frame_crop("0.78:0.02:0.01:0.01") is False)
+    check("a19 无预设1时安全", pipeline._is_full_frame_crop("whatever") is False)
+
+
 def main() -> int:
     for fn in (
         check_a1_interface,
@@ -1317,6 +1504,9 @@ def main() -> int:
         check_a14_run_force_retranslates,
         check_a15_ocr_progress,
         check_a16_inline_run_open_editor,
+        check_a17_long_explicit_off,
+        check_a18_long_off_uses_ocr_segments,
+        check_a19_selected_only_crop1_filter,
         check_a7_suite,
     ):
         try:
