@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+### Added
+- **投稿可自选视频，主页弹窗加下拉框**：原先投稿对象写死在工作目录里找 `*masked.{mp4,mkv,webm}`，命中即投、否则回退原视频，用户无法干预 —— 烧录版 `<名>.burned.mp4`、打码+烧录 `<名>.masked.burned.mp4`、切片 `<名>.cut.mp4` 因 glob 要求以 `masked.mp4` 结尾而永远选不到；同目录多个打码产物时取 `sorted` 第一个也不能改。现 `jpsub/upload.py` 新增 `list_videos()`（工作目录本层全部视频 + 中文标签 + 大小，排序 打码版 → 原视频 → 烧录/切片版），`_find_upload_video(work, name)` 支持指定名并只接受候选名单里的文件名（拒绝路径与目录外文件）；命令行加 `upload --video <文件名>`；`GET /upload-meta` 返回 `videos`/`video`，`POST /upload` 收 `video` 转 `--video`；主页投稿弹窗新增「投稿视频」下拉（标签｜文件名｜大小）。**默认选中项与旧行为逐项等价**：纯打码版（`<名>.masked.mp4`）> 原视频（沿用 `WorkDir.video()` 的同名优先），烧录/打码+烧录/切片版一律不参与默认、只在显式选中时才投；只剩这类产物时下拉显示空选项强制选。产物后缀判定复用 `workdir.PRODUCT_SUFFIXES`（`a.masked.cut.mp4` 不再被当成打码版）。文档 [docs/upload.md](docs/upload.md)、[docs/cli.md](docs/cli.md) §16；验收 `tests/verify_upload_local.py` 的 `PickVideoTest`
+
+### Fixed
+- **长文拆句：OCR 引号错乱不再切出极短句/大段**：`handoff.split_sents` 原先遇到多余闭引号（OCR 漏开引号，如「馬鹿」死ね」死刑」）也当分句点，把 `死ね`/`死刑` 切成 2~3 字极短句；外层漏闭、内层占用唯一闭引号的嵌套引号又让内层整段不拆，实测 sm46329856 拆出 118 字大段。现改为类型感知的单次栈配对（`「`↔`」`、`『`↔`』`），同源产出两套判据：多余闭引号不计深度也不切句；配不到闭引号的开引号不计深度、其句末符号按引号外就地拆。合法嵌套（全配对）整段保留，别处漏闭不误伤合法嵌套，拆句后闭引号不二次切出伪短句。原有「漏闭引号」「引号内多句保留」等行为逐项不回归。文档 [docs/cli.md](docs/cli.md) §12；验收 `tests/verify_pipeline.py` A10 新增 7 项
+- **自动敏感词打码：含位置版路径漏掉一屏里下方各行的敏感词**：`_anchor` 拿到整屏全部 OCR 行后只返回坐标最靠上的一行（按 `(y, x)` 取最小），同一屏第 2 行之后的命中行整行丢弃；算法路径 `_vote_lines` 本来就逐行保留，两条路径行为不一致。实测「AIで拓也さんに爆弾魔の尋問を任せた」（sm46329856）84~123.5s 那一屏第 2 行的「雄膣/穴/精液」出了框，第 4 行的「肛門」没有框。现 `_anchor` 收齐所有满足 `_in_text` 核对的命中行，`detect` 全部交给 `_word_boxes` 逐行切框（同一批 rows，不额外消耗 OCR 额度）。文档 [docs/mask.md](docs/mask.md)；验收 `tests/verify_sensitive_words.py` 的 `check_anchor_keeps_all_lines`
+
 ## [15] - 2026-12-02
 
 ### Added

@@ -565,6 +565,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     up.add_argument("--tags", help="逗号分隔标签(默认 settings.UPLOAD_TAGS)")
     up.add_argument("--tid", type=int, help="分区 tid(默认 settings.UPLOAD_TID)")
     up.add_argument(
+        "--video",
+        help="投稿哪个视频:工作目录内的文件名(默认打码版 > 原视频;烧录/切片版须显式指定)",
+    )
+    up.add_argument(
         "--delay", type=int, help="定时发布:从现在起延迟秒数(默认 settings.UPLOAD_DELAY)"
     )
     up.add_argument(
@@ -1297,7 +1301,7 @@ def _dispatch(args) -> Path | None:
         return _up.upload(
             work,
             title=args.title, desc=args.desc, tags=args.tags,
-            tid=args.tid, delay=args.delay,
+            tid=args.tid, delay=args.delay, video=args.video,
         )
     # run = extract + (默认)translate + render
     work = args.work or workdir.WorkDir.of(args.video).root  # 视频已在工作目录内则沿用,否则默认目录

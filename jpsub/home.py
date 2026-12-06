@@ -462,14 +462,24 @@ def _h_upload_meta(req: webapp.Request) -> None:
         req.send_json({"ok": False, "err": "该条目已投稿过(upload.json 存在)"}
         )
         return
-    from .upload import build_meta, load_prefix
+    from .upload import build_meta, default_video, list_videos, load_prefix
 
     try:
         meta = build_meta(work)
+        videos = list_videos(work)
+        # 默认选中项由 upload.default_video 一处决定(打码版 > 原视频),页面不再自己排
+        try:
+            video = default_video(work).name
+        except SystemExit:  # 只剩烧录/切片版:不替用户选,让下拉强制他挑
+            video = ""
     except Exception as e:  # noqa: BLE001
         req.send_json({"ok": False, "err": webapp.short_err(e)})
         return
-    req.send_json({"ok": True, "prefix": load_prefix(), **meta})
+    req.send_json({
+        "ok": True, "prefix": load_prefix(),
+        "videos": videos, "video": video,
+        **meta,
+    })
 
 
 def _env_source() -> tuple[str, dict]:
@@ -711,6 +721,8 @@ def _h_upload(req: webapp.Request) -> None:
         req.send_json({"ok": False, "err": "工作目录不存在"})
         return
     args = ["upload", str(work)]
+    if body.get("video"):
+        args += ["--video", str(body["video"])]
     if body.get("title"):
         args += ["--title", str(body["title"])]
     if "desc" in body:

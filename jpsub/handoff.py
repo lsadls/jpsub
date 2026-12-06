@@ -39,32 +39,56 @@ _QUOTE_MISS_GAP = 40
 
 
 def split_sents(t: str) -> list[str]:
-    # OCR 漏闭引号:开引号之后整段再无闭引号的,视为无效,不计深度
-    # (否则一个未闭合的『会把整段都当成引号内,句末符号全不拆)
-    closes = [i for i, c in enumerate(t) if c in _SENT_CLOSE]
-    broken_opens = {
-        i for i, c in enumerate(t) if c in _SENT_OPEN and not any(j > i for j in closes)
-    }
+    # OCR 常把引号类型写错(『 写成 「、闭引号类型也乱),配对必须类型感知。
+    # 一次栈扫描同时算出两套同源判据:
+    # - broken_open:配不到同类型闭引号的开引号(OCR 漏闭)。不计入引号深度,
+    #   其后的句末符号按引号外规则就地拆——段 11 那种外层漏闭、内层占用唯一
+    #   闭引号的错乱就不会融成 118 字大段;合法嵌套(全部配对)深度照常,保留内层多句。
+    # - orphan_close:配不到同类型开引号的闭引号(OCR 漏开)。不当中途分句点,
+    #   否则「馬鹿」死ね」死刑」」会切出「死ね」「死刑」这类极短句。
+    # 两套判据来自同一次配对,不会出现「深度说在引号内、漏闭说要拆」的分裂。
+    _pair = {"「": "」", "『": "』"}
+    _stack: list[int] = []
+    broken_open: set[int] = set()
+    orphan_close: set[int] = set()
+    for i, ch in enumerate(t):
+        if ch in _SENT_OPEN:
+            _stack.append(i)
+        elif ch in _SENT_CLOSE:
+            # 找栈顶最近的、同类型未配对开引号
+            k = len(_stack) - 1
+            while k >= 0 and _pair.get(t[_stack[k]]) != ch:
+                k -= 1
+            if k >= 0:
+                _stack.pop(k)
+            else:
+                orphan_close.add(i)
+    broken_open = set(_stack)
+
     parts: list[str] = []
     buf: list[str] = []
     depth = 0
     for i, ch in enumerate(t):
         buf.append(ch)
-        if ch in _SENT_OPEN and i not in broken_opens:
+        if ch in _SENT_OPEN and i not in broken_open:
             depth += 1
         elif ch in _SENT_CLOSE:
-            depth -= 1
+            # 多余闭引号(OCR 漏开):不减深度也不分句,否则「死ね」「死刑」被切出。
+            # 有效配对的闭引号即使 depth<=0(前面刚拆过句)仍要往下走分句判定,
+            # 否则 far 用例「行くぞ?あ」次だ。」的」被吞、次だ。黏上一段。
+            if i in orphan_close:
+                continue
+            if depth > 0:
+                depth -= 1
         if ch in _SENT_END:
             nxt = t[i + 1] if i + 1 < len(t) else ""
             if depth <= 0:
                 do = bool(nxt) and nxt not in _SENT_END + _SENT_CLOSE
             else:
-                # 引号内的句末符号,两条判据都说明引号已被 OCR 漏闭,就地拆分
+                # 引号内:两条判据都说明引号已被 OCR 漏闭,就地拆分
                 # (引号内短叹句如"楽しみだな」"不拆):
                 # a) 后续先出现新开引号(新说话人)再出现闭引号;
-                # b) 该标点到最近闭引号还隔着 >= _QUOTE_MISS_GAP 字。正常的引号内
-                #    句末标点紧跟闭引号,距离只有几个字;OCR 把「…?」と 认成「…?と」
-                #    后闭引号落到很远(实测 205 字一段闭引号在倒数第 6 字),整段一句送翻
+                # b) 该标点到最近闭引号还隔着 >= _QUOTE_MISS_GAP 字。
                 rest = t[i + 1 :]
                 io = min(
                     (j for j in (rest.find(c) for c in _SENT_OPEN) if j >= 0),

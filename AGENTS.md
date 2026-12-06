@@ -54,8 +54,9 @@ niconico 日语视频 → 中文字幕工具（在线 OCR + AI 翻译 + ASS/必�
 - **R13 文案与自有文档保持中文**：UI、错误短原因、`docs/`、`CHANGELOG.md`、代码注释用中文；页面不接英文异常原文。（[docs/webapp.md](docs/webapp.md)）
 
 ## 验收命令
-- 汇总入口：`python tests/verify_pipeline.py`（A1–A6、A8–A18 加 A7 套件：全包 `py_compile` + 5 个验收脚本；其余 `verify_*.py` 按主题单独跑）
-- 按主题：`python tests/verify_workdir.py`、`verify_webapi.py`、`verify_sensitive_words.py`、`verify_upload_local.py` 等（`tests/` 下为端到端验收脚本）
+- **一律用 `.venv/bin/python` 跑，不用系统 `python`**：核心依赖（Pillow / pysubs2 / requests / aiohttp）装在仓库 `.venv`（Python 3.14+），系统 `python` 没有 `pysubs2`，import `jpsub.ass` 就 ImportError。`numpy` 是可选依赖（`jpsub[auto]`，只自动去人需要），没装时 `verify_deman_split.py` 会失败，不算回归（[docs/install.md](docs/install.md) §3）。
+- 汇总入口：`.venv/bin/python tests/verify_pipeline.py`（A1–A6、A8–A18 加 A7 套件：全包 `py_compile` + 5 个验收脚本；其余 `verify_*.py` 按主题单独跑）
+- 按主题：`.venv/bin/python tests/verify_workdir.py`、`verify_webapi.py`、`verify_sensitive_words.py`、`verify_upload_local.py` 等（`tests/` 下为端到端验收脚本）
 - 投稿改动必跑：`verify_bili_vendor`、`verify_bili_parity`、`verify_upload_local`、`smoke_upload_cli`（[docs/bili.md](docs/bili.md)）
 
 ## 其余

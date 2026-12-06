@@ -1,4 +1,4 @@
-"""B 站投稿:工作目录成品(打码视频>原视频)+ AI 翻译标题 → 提交 B 站(jpsub/bili.py,自 biliup 裁剪的 vendored 实现)。
+"""B 站投稿:工作目录成品(默认打码视频>原视频,可用 `video` 指定)+ AI 翻译标题 → 提交 B 站(jpsub/bili.py,自 biliup 裁剪的 vendored 实现)。
 
 登录:复用浏览器里已登录的 cookie(实现见 jpsub/bili_login.py,不扫码、不依赖 biliup-rs)。
 真源是 `.env` 的 `BILI_COOKIE`(一个量),`jpsub upload --login` 与主页「登录B站」都写它;
@@ -155,19 +155,116 @@ def build_meta(work: Path) -> dict:
     }
 
 
-def _find_upload_video(work: Path) -> Path:
-    """定位投稿成品:打码视频(*.masked.mp4/mkv/webm) > 原视频。"""
-    masked = [
+# 派生产物后缀 → 中文短名(后缀本身以 `workdir.PRODUCT_SUFFIXES` 为唯一真源)
+_PRODUCT_NAMES = {".masked": "打码", ".burned": "烧录", ".cut": "切片"}
+
+
+def _product_parts(path: Path) -> list[str]:
+    """拆出文件名尾部叠着的派生产物后缀:如 `a.masked.burned.mp4` → `[".masked", ".burned"]`。
+
+    判据与 `workdir.is_product` 同源(`PRODUCT_SUFFIXES` + `stem.endswith`),只是逐个剥掉、
+    保留顺序 —— 不自己另立一套「含 .masked 子串」的规则。
+    """
+    stem = path.stem.lower()
+    parts: list[str] = []
+    while True:
+        for suf in workdir.PRODUCT_SUFFIXES:
+            if stem.endswith(suf):
+                parts.insert(0, suf)
+                stem = stem[: -len(suf)]
+                break
+        else:
+            return parts
+
+
+def _video_label(path: Path) -> str:
+    """投稿候选的中文标签:`打码版`/`烧录版`/`打码+烧录版`… 无产物后缀则为 `原视频`。"""
+    parts = _product_parts(path)
+    if not parts:
+        return "原视频"
+    return "+".join(_PRODUCT_NAMES.get(x, x.lstrip(".")) for x in parts) + "版"
+
+
+def _pick_rank(path: Path) -> int:
+    """默认投稿优先序:0 = 纯打码版(旧行为里唯一会被自动选中的产物),1 = 原视频,2 = 其它产物。
+
+    烧录/切片/打码+烧录版一律排最后:它们是否带字幕、带打码由用户自己判断,只在
+    `--video`/下拉显式选中时才投(见 docs/upload.md)。
+    """
+    parts = _product_parts(path)
+    if parts == [".masked"]:
+        return 0
+    return 1 if not parts else 2
+
+
+def list_videos(work: Path) -> list[dict]:
+    """工作目录内可投稿的视频:[{name, label, size}],按默认优先序排列。
+
+    只列目录本层的视频文件(含 `.masked`/`.burned`/`.cut` 派生产物),`output/<条目>/` 之外的
+    路径一律不进来 —— 网页下拉与 `--video` 都以这份名单为准。排序只用于展示;
+    真正「不指定时投哪个」由 `_find_upload_video` 决定。
+    """
+    work = Path(work)
+    if not work.is_dir():
+        return []
+    found = [
         p
-        for ext in utils.VID_EXTS
-        for p in sorted(work.glob(f"*masked{ext}"))
+        for p in work.iterdir()
+        if p.is_file() and p.suffix.lower() in utils.VID_EXTS
     ]
-    if masked:
-        return masked[0]
-    v = workdir.WorkDir.at(work).video()
-    if v is None:
+    rows = [
+        {"name": p.name, "label": _video_label(p), "size": p.stat().st_size}
+        for p in found
+    ]
+    rows.sort(
+        key=lambda r: (
+            _pick_rank(work / r["name"]),
+            utils.VID_EXTS.index(Path(r["name"]).suffix.lower()),
+            r["name"],
+        )
+    )
+    return rows
+
+
+def default_video(work: Path) -> Path:
+    """不指定 `--video` 时投哪个:纯打码版 > 原视频(沿用 `WorkDir.video()` 的同名优先)。
+
+    只认这两类,与改动前的行为逐项等价:没有打码版就投原视频,绝不自动投烧录/切片版;
+    都没有(只剩派生产物)时报错并提示用 `--video` 指定。
+    """
+    work = Path(work)
+    rows = list_videos(work)  # 已按 (rank, 扩展名, 名字) 排好,rank 0 即纯打码版
+    if not rows:
         raise SystemExit(f"错误:{work} 里没有视频文件")
-    return v
+    masked = [r["name"] for r in rows if _pick_rank(work / r["name"]) == 0]
+    if masked:
+        return work / masked[0]
+    v = workdir.WorkDir.at(work).video()
+    if v is not None:
+        return v
+    raise SystemExit(
+        f"错误:{work} 里只有派生产物,请用 --video 指定要投哪个"
+        f"(可选:{'、'.join(r['name'] for r in rows)})"
+    )
+
+
+def _find_upload_video(work: Path, name: str | None = None) -> Path:
+    """定位投稿视频:指定 `name` 时用它,否则走 `default_video`。
+
+    `name` 必须是 `list_videos` 的候选之一(即工作目录本层的视频文件),
+    不接受路径,避免把任意文件投出去。
+    """
+    if not name:
+        return default_video(work)
+    rows = list_videos(work)
+    if not rows:
+        raise SystemExit(f"错误:{work} 里没有视频文件")
+    for r in rows:
+        if r["name"] == name:
+            return Path(work) / r["name"]
+    raise SystemExit(
+        f"错误:{work} 里没有视频 {name}(可选:{'、'.join(r['name'] for r in rows)})"
+    )
 
 
 def login(text: str | None = None) -> None:
@@ -196,6 +293,7 @@ def upload(
     tags: str | None = None,
     tid: int | None = None,
     delay: int | None = None,
+    video: str | None = None,
 ) -> dict:
     """投稿:上传视频 → 提交稿件 → BV 写回 upload.json。返回 {bvid, aid}。"""
     rec = upload_json(work)
@@ -226,7 +324,7 @@ def upload(
     tid = int(tid or meta["tid"])
     delay = int(delay if delay is not None else meta["delay"]) or 0
 
-    video_path = _find_upload_video(work)
+    video_path = _find_upload_video(work, video)
     print(f"投稿视频:{video_path}")
 
     data = Data()

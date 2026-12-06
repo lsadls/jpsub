@@ -842,6 +842,46 @@ def check_a10_long_split() -> None:
         "A10 漏闭引号仍就地拆(不回归)",
         handoff.split_sents("「行くぞ。次だ。") == ["「行くぞ。", "次だ。"],
     )
+    # OCR 漏开引号导致的多余闭引号:不能把其后的短词切成独立极短句
+    # (实测「...馬鹿」死ね」死刑」...里「死ね」「死刑」被误拆成 2~3 字句)
+    orphan = "みんなから馬鹿」死ね」馬鹿乳首」死刑」と言われた。"
+    check(
+        "A10 多余闭引号不切出极短句",
+        all(len(p) > 4 for p in handoff.split_sents(orphan)),
+        str(handoff.split_sents(orphan)),
+    )
+    check("A10 多余闭引号拼接保真", "".join(handoff.split_sents(orphan)) == orphan)
+    # 嵌套引号(外层漏闭、内层占用唯一闭引号):内层句末符号必须就地拆,
+    # 否则一整段引号内多句合成上百字大段(实测段 11 拆出 118 字句)
+    nested = "『それては問題です。この問題で拓也の脳門をヒクつかせる箇所は『代わりが代わリを生んて、また代わりになる。れはおそらく性病を表している。」最後の一節だから止まりません。"
+    nested_parts = handoff.split_sents(nested)
+    check(
+        "A10 嵌套引号内层就地拆(不产大段)",
+        max(len(p) for p in nested_parts) < 60,
+        str(nested_parts),
+    )
+    check("A10 嵌套引号拼接保真", "".join(nested_parts) == nested)
+    # 合法嵌套引用(全部配对)内层多句必须整段保留,不能被漏闭判据误拆
+    legal_nested = "「外側の説明『内側の引用です。もう一句あります。』その後の説明。終わり。」"
+    check(
+        "A10 合法嵌套整段保留",
+        handoff.split_sents(legal_nested) == [legal_nested],
+        str(handoff.split_sents(legal_nested)),
+    )
+    # 合法嵌套 + 串尾别处漏闭:别处的漏闭不能连累前面的合法嵌套
+    mixed = "「外『内。句』外。句」「未闭合开头。続き。"
+    check(
+        "A10 别处漏闭不误拆合法嵌套",
+        handoff.split_sents(mixed)[0] == "「外『内。句』外。句」",
+        str(handoff.split_sents(mixed)),
+    )
+    # 拆句后紧邻的有效闭引号不得二次切出「B'」这类伪短句
+    closing_after_cut = "「『A。B』C。"
+    check(
+        "A10 拆句后闭引号不二次切碎片",
+        all(not p.endswith("』") or len(p) > 4 for p in handoff.split_sents(closing_after_cut)),
+        str(handoff.split_sents(closing_after_cut)),
+    )
     # OCR 把「…?」と 认成「…?と」,闭引号落到很远:该引号内整段会自动拆(实测 205 字一句)
     far = "「行くぞ?" + "あ" * 45 + "」次だ。"
     check(

@@ -524,17 +524,39 @@ def check_anchor_rejects_stale() -> None:
 
     words = ["股間", "媚薬", "性欲"]
     rows = [("拓也は22世紀からやってきたネコ型ロボットドラえもん。", (9, 27, 507, 22))]
-    check("A7 词不在画面行时锚定失败", sensitive._anchor(rows, words, "のび太は股間に手をやる。") is None)
+    check("A7 词不在画面行时锚定失败", sensitive._anchor(rows, words, "のび太は股間に手をやる。") == [])
     rows = [("のび太は股間に手をやる。", (12, 18, 216, 20))]
     got = sensitive._anchor(rows, words, "のび太は股間に手をやる。")
-    check("A7 词与原文一致时锚定成功", got is not None and got[0] == rows[0][0], str(got))
+    check("A7 词与原文一致时锚定成功", len(got) == 1 and got[0][0] == rows[0][0], str(got))
     # 同屏更长的行中含该词(词后还接正文)照常锚定:切框按字符位置计算,词在长行中同样准确
     got = sensitive._anchor([("性欲増進剤", (19, 234, 108, 21))], words, "性欲増進剤")
-    check("A7 长行里的词可锚定", got is not None, str(got))
+    check("A7 长行里的词可锚定", len(got) == 1, str(got))
     # 词条式短行(行首符号/词后括号说明)同样可锚定
     for line in ("●拓也特製媚薬", "拓也特製媚薬", "特製媚薬（ピンク）"):
         got = sensitive._anchor([(line, (19, 99, 200, 20))], words, "・拓也特製媚薬拓也が作った。")
-        check(f"A7 词条短行可锚定 {line}", got is not None, str(got))
+        check(f"A7 词条短行可锚定 {line}", len(got) == 1, str(got))
+
+
+def check_anchor_keeps_all_lines() -> None:
+    """一屏多行、多行各有命中词时含位置版路径必须逐行保留。
+
+    早期 `_anchor` 只返回坐标最靠上的一行,下方各行的命中词整行漏框(实测 sm46329856
+    84~123.5s 一屏:第 2 行「雄膣/穴/精液」出框、第 4 行「肛門」没框)。
+    """
+    from jpsub import sensitive
+
+    words = ["雄膣", "精液", "肛門"]
+    row2 = ("いずれ後悔するよ雄膣の穴から精液らした俺に会っちゃったこと。", (153, 37, 400, 24))
+    row4 = ("ドチャーオは愛想笑いをして、拓也の肛門から聞こえてくる異音をかき消す。", (10, 132, 590, 24))
+    text = row2[0] + "\n" + row4[0]
+    got = sensitive._anchor([row4, row2], words, text)  # 下方行放前面,验证不只取第一条/最靠上一行
+    check("A7 含位置版保留所有命中行", len(got) == 2, str(got))
+    check("A7 含位置版不只取最靠上一行", any("肛門" in ln for ln, _ in got), str(got))
+    boxes = sensitive._word_boxes(got, words, None)
+    check("A7 多行命中逐行切框", len(boxes) >= 3, str(boxes))
+    check("A7 下方行的词框落在该行 y 上", any(b[1] == row4[1][1] for b in boxes), str(boxes))
+    # 旧屏核对仍生效:段原文不含「肛門」时该行必须被拒
+    check("A7 多行锚定仍拒绝旧屏行", sensitive._anchor([row4], words, "别的内容") == [])
 
 
 def check_vote() -> None:
@@ -609,6 +631,7 @@ def main() -> int:
             check_no_numpy,
             check_long_screen_window,
             check_anchor_rejects_stale,
+            check_anchor_keeps_all_lines,
             check_vote,
             check_short_line_guard,
             check_pure_ratio,

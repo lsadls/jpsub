@@ -329,8 +329,13 @@ def _anchor(
     rows: list[tuple[str, tuple[int, int, int, int]]],
     words: list[str],
     text: str,
-) -> tuple[str, tuple[int, int, int, int]] | None:
-    """在含位置版识别结果里找「该段原文确实包含的敏感词」所在的整行,返回 (命中行文本, 行框)。
+) -> list[tuple[str, tuple[int, int, int, int]]]:
+    """在含位置版识别结果里找「该段原文确实包含的敏感词」所在的所有整行,逐行返回。
+
+    一屏多行时每一行都可能有命中词(实测 84~123.5s 整屏段第 2 行有「雄膣/穴/精液」、
+    第 4 行有「肛門」):早期版本只返回坐标最靠上的一行,下方各行的命中词整行漏框,
+    与算法路径 `_vote_lines` 的逐行保留行为也不一致。这里收齐所有满足条件的行,
+    由 `_word_boxes` 逐行切框;rows 是同一次识别的返回,不额外消耗额度。
 
     画面换了内容时 OCR 仍会把旧文字按旧坐标报回来(实测整屏字幕切换后 `股間` 仍报在
     上一屏的位置),故除「画面识别里是否含该词」外,还须核对它是否仍在该段原文里。
@@ -338,7 +343,7 @@ def _anchor(
     同屏另一条更长的行里含该词(如 `性欲増進剤` 之于段原文 `性欲`)不作排除:实测 304 段
     里 16 个命中词的上下文几乎都夹在正文中(词占整行比例低至 0.05),按「整行就是词条」
     去筛会把真命中全部漏掉;而切框是按字符位置算的,词在长行里同样切得准。"""
-    best = None
+    found: list[tuple[str, tuple[int, int, int, int]]] = []
     for line, box in rows:
         for _pos, word in find_words(line, words):
             if not _in_text(word, text):
@@ -346,10 +351,9 @@ def _anchor(
             # 画面里的行若是同屏另一条更长的内容,而该词只是其中一段(实测 `性欲増進剤`
             # 之于段原文 `性欲`),按行内比例切框仍落在该词上,不必拒绝;真正要拦的是词已
             # 不在段原文里的旧屏结果,上面的 _in_text 已经覆盖。
-            if best is None or (box[1], box[0]) < (best[1][1], best[1][0]):
-                best = (line, box)
-            break
-    return best
+            found.append((line, box))
+            break  # 一行只收一次,该行所有命中词由 _word_boxes 统一切框
+    return found
 
 
 def _pure_ratio(line: str, word: str) -> float:
@@ -673,8 +677,8 @@ def detect(
                     # 画面换内容后 OCR 仍会按旧坐标报旧文字:核对命中词是否还在段原文里
                     found = _anchor(rows, words, seg.text or "")
                     if found:
-                        stamps, stamp_t = [found], t
-                        break  # 已定位到词,不再多花额度
+                        stamps, stamp_t = found, t
+                        break  # 已定位到词,不再多花额度;同屏多行命中全部保留
             # 时间区间:段(长句模式为该屏)两端各外扩 margin 秒(会越过相邻边界)
             start_t, end_t = _hit_window(seg, spans, duration, margin)
             # 位置版没给出与原文一致的命中时(画面已换内容/一个字都没认到),改用算法逐帧定位

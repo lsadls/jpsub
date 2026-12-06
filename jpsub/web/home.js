@@ -286,23 +286,31 @@ async function openUpload(){  // 投稿确认弹窗:预填原标题/简介/标�
   const j=await(await fetch('/upload-meta?name='+encodeURIComponent(selName))).json();
   if(!j.ok){alert('失败:'+j.err);$('upbox').style.display='none';return}
   $('upprefix').value=j.prefix||'';
+  const mb=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':(n/1024).toFixed(0)+' KB';
+  const vs=$('upvideo');
+  // 没有默认项(只剩烧录/切片版)时插一个空选项,避免浏览器自动选中第一项偷偷改变投稿对象
+  const ph=j.video?'':'<option value="" selected>— 请选择要投稿的视频 —</option>';
+  vs.innerHTML=ph+(j.videos||[]).map(v=>
+    `<option value="${esc(v.name)}"${v.name===j.video?' selected':''}>${esc(v.label)}｜${esc(v.name)}｜${mb(v.size)}</option>`).join('');
   const t=$('uptitle');t.value=j.title;t.placeholder=j.orig_title||'';
   $('updesc').value=j.desc;
   $('uptags').value=j.tags;
   $('uptid').value=String(j.tid);
   if(!$('uptid').value)$('uptid').value='22';
   $('updelay').value=j.delay;
-  $('upmsg').textContent='';
+  $('upmsg').textContent=!(j.videos||[]).length?'工作目录里没有视频文件,无法投稿'
+    :(j.video?'':'没有打码版/原视频,请在上方选择要投稿的视频');
 }
 async function savePrefix(){
   const j=await post('/upload-prefix',{prefix:$('upprefix').value});
   if(!j.ok)alert('失败:'+j.err);else $('upmsg').textContent='前缀已保存到 .env';
 }
 async function doUpload(){
+  if(!$('upvideo').value)return alert('请先选择要投稿的视频');
   if(!$('uptitle').value.trim()&&$('upprefix').value.trim())
     return alert('标题为空时不能只用前缀,请填写标题');
   $('upmsg').textContent='提交中…';
-  const j=await post('/upload',{name:selName,title:$('uptitle').value,
+  const j=await post('/upload',{name:selName,video:$('upvideo').value,title:$('uptitle').value,
     desc:$('updesc').value,tags:$('uptags').value,
     tid:+$('uptid').value||0,delay:+$('updelay').value||0});
   if(!j.ok)alert('失败:'+j.err);
