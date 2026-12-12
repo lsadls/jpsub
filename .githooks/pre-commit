@@ -1,36 +1,8 @@
 #!/bin/sh
-# 提交前快速闸门：只跑与暂存文件相关的检查，全量验收仍看 AGENTS.md「验收命令」。
-# 启用：git config core.hooksPath .githooks
-# 跳过：git commit --no-verify
+# 提交前闸门：见 tools/precommit.py（ruff 定点修复 + 只跑相关验收脚本）。
+# 启用：git config core.hooksPath .githooks   绕过：git commit --no-verify
 set -e
-
-ROOT=$(git rev-parse --show-toplevel)
-cd "$ROOT"
-PY="$ROOT/.venv/bin/python"
-[ -x "$PY" ] || PY=$(command -v python3)
-
-staged() { git diff --cached --name-only --diff-filter=ACMR -- "$@"; }
-
-# 1) 暂存的 Python 文件必须能编译（抓语法错误，不做风格检查：
-#    仓库现有 ruff 存量告警未清理，风格闸门会挡住无关提交）。
-files=$(staged '*.py')
-if [ -n "$files" ]; then
-  echo "[pre-commit] py_compile 暂存文件"
-  echo "$files" | while IFS= read -r f; do
-    "$PY" -m py_compile "$f" || { echo "[pre-commit] 语法错误：$f" >&2; exit 1; }
-  done
-fi
-
-# 2) 动了文档就跑文档站检查（links / cross-links / coverage / examples / redirects）。
-if [ -n "$(staged 'docs/**' 'AGENTS.md' 'CHANGELOG.md')" ]; then
-  echo "[pre-commit] tests/verify_docs.py"
-  "$PY" tests/verify_docs.py || { echo "[pre-commit] 文档检查未通过" >&2; exit 1; }
-fi
-
-# 3) 动了前端资源就跑页面/JS 语法与资源引用检查。
-if [ -n "$(staged 'jpsub/web/**')" ]; then
-  echo "[pre-commit] tests/verify_page_js.py"
-  "$PY" tests/verify_page_js.py || { echo "[pre-commit] 前端检查未通过" >&2; exit 1; }
-fi
-
-echo "[pre-commit] ok"
+cd "$(git rev-parse --show-toplevel)"
+PY=.venv/bin/python
+[ -x "$PY" ] || PY=python3
+exec "$PY" tools/precommit.py
