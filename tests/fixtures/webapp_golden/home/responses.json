@@ -2,17 +2,6 @@
  "endpoints": [
   {
    "method": "GET",
-   "path": "/",
-   "status": 200,
-   "ctype": "text/html; charset=utf-8",
-   "body": null,
-   "sha_len": [
-    17393,
-    "6f0dcb4c6f0dc19ace7e9f57e204c4509eeafb2ca09910809626ba86c863976c"
-   ]
-  },
-  {
-   "method": "GET",
    "path": "/ping",
    "status": 200,
    "ctype": "application/json",

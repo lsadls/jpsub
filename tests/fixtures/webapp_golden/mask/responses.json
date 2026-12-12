@@ -2,17 +2,6 @@
  "endpoints": [
   {
    "method": "GET",
-   "path": "/",
-   "status": 200,
-   "ctype": "text/html; charset=utf-8",
-   "sha_len": [
-    3572,
-    "6c833dc1d3b4309c29a472ea2b2dabae13179800f659b88c3e8aa7f51dfb4823"
-   ],
-   "body": null
-  },
-  {
-   "method": "GET",
    "path": "/exists",
    "status": 200,
    "ctype": "application/json",
@@ -30,11 +19,8 @@
    "path": "/video",
    "status": 200,
    "ctype": "video/mp4",
-   "sha_len": [
-    1943,
-    "874ca17b59f226719a555ea2fe68c94cd0080389a5c70a1f583ff523459314fd"
-   ],
-   "body": null
+   "body": null,
+   "file": "clip.mp4"
   },
   {
    "method": "GET",

@@ -2,7 +2,7 @@
 
 登录:复用浏览器里已登录的 cookie(实现见 jpsub/bili_login.py,不扫码、不依赖 biliup-rs)。
 真源是 `.env` 的 `BILI_COOKIE`(一个量),`jpsub upload --login` 与主页「登录B站」都写它;
-投稿前 `sync_cookie_file()` 把它派生成 bili.py 需要的 cookies.json(settings.BILIUP_COOKIE)。
+投稿前 `cookie_doc()` 把它在内存里组装成 bili.py 要的文档,不落任何文件。
 
 产物:BV 号写回工作目录 upload.json({bvid, aid, time}),重复投稿先查此文件拦截。
 """
@@ -22,36 +22,30 @@ def upload_json(work: Path) -> Path:
     return work / "upload.json"
 
 
-def cookie_path() -> Path:
-    """派生 cookies.json 的路径:相对路径按程序根解析(默认 data/cookies.json),绝对/`~` 原样展开。
-
-    真源是 `.env` 的 `BILI_COOKIE`;这个文件只是 `bili.py` 需要文件入参时的派生物。"""
-    p = Path(settings.BILIUP_COOKIE).expanduser()
-    return p if p.is_absolute() else settings.program_root() / p
-
-
 def cookie_text() -> str:
     """当前登录 cookie 文本(.env 的 BILI_COOKIE),未配置返回空串。"""
     return str(getattr(settings, "BILI_COOKIE", "") or "").strip()
 
 
-def sync_cookie_file() -> Path | None:
-    """把 .env 的 BILI_COOKIE 落成 cookies.json(bili.py 的入参);没配返回 None。"""
+def cookie_doc() -> dict | None:
+    """把 .env 的 BILI_COOKIE 组装成 bili.py 要的 cookie 文档;没配返回 None。
+
+    不落盘:真源就是 `.env` 那一行,`bili.BiliBili.login` 直接吃这个 dict。
+    """
     from . import bili_login
 
     cookies = bili_login.parse_cookie_string(cookie_text())
     if not cookies:
         return None
-    return bili_login.save_cookies(cookie_path(), cookies)
+    return bili_login.cookie_doc(cookies)
 
 
 def save_login(text: str) -> str:
-    """校验 cookie 并保存:写 .env 的 BILI_COOKIE,同时派生 cookies.json。返回用户名。"""
+    """校验 cookie 并保存:只写 .env 的 BILI_COOKIE(唯一真源)。返回用户名。"""
     from . import bili_login
 
-    cookies, uname = bili_login.check(text)
+    _, uname = bili_login.check(text)
     settings.set_bili_cookie(text)
-    bili_login.save_cookies(cookie_path(), cookies)
     print(f"登录成功{(':' + uname) if uname else ''} -> {settings.env_path()}", flush=True)
     return uname
 
@@ -390,8 +384,8 @@ def upload(
             f"该条目已投稿过:{old.get('bvid', '?')}(如需重投请删除 {rec})"
         )
 
-    cp = sync_cookie_file()
-    if cp is None:
+    doc = cookie_doc()
+    if doc is None:
         raise SystemExit(
             "未登录:先在 .env 填 BILI_COOKIE(浏览器复制/yt-dlp 导出后只留 bilibili 域),"
             "或运行 `jpsub upload --login`(主页「登录B站」同效)"
@@ -422,7 +416,7 @@ def upload(
     cover = work / "cover.jpg"
     with BiliBili(data) as bili:
         try:
-            bili.login(str(cp), str(cp))
+            bili.login(None, doc)
         except Exception as e:  # noqa: BLE001  cookie 过期等:提示重新登录
             raise SystemExit(
                 f"登录失败(cookie 可能已过期):{e}\n"

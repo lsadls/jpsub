@@ -23,4 +23,4 @@ niconico 日语视频 → 中文外挂 ASS 字幕（在线 OCR + AI 翻译 + 烧
 ## 入口
 
 - 启动：`jpsub`（无参数即打开主页）
-- 测试：`python tests/verify_port_tools.py`（tests/ 下为端到端验收脚本）
+- 测试：`.venv/bin/python tests/verify_pipeline.py`（汇总入口，其余验收脚本在 tests/ 下）

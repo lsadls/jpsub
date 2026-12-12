@@ -1,0 +1,29 @@
+# 离开 URL 清单的页面 → 新 home（永久保留）
+# 格式：旧页面 -> 新页面
+learn.md -> ../AGENTS.md#docs-index
+guides.md -> ../AGENTS.md#docs-index
+reference.md -> ../AGENTS.md#docs-index
+quickstart-web.md -> quick-start/web.md
+quickstart-cli.md -> quick-start/cli.md
+guides/修复翻坏句子.md#configure -> guides/配置接口.md#configure
+bili.md#b-站投稿实现jpsubbilipy -> ../archive/bili.md#b-站投稿实现jpsubbilipy
+bili.md#toolssyncbiliuppy-的-baselineversion--baselinesha256 -> ../archive/bili.md#toolssyncbiliuppy-的-baselineversion--baselinesha256
+cli.md#env -> ../archive/cli.md#env
+cli.md#env---3-组平铺aiprofile-选当前组 -> ../archive/cli.md#env---3-组平铺aiprofile-选当前组
+home.md#ai-接口3-组都存在-env -> ../archive/home.md#ai-接口3-组都存在-env
+index.md -> ../AGENTS.md#docs-index
+index.md#guides按任务查 -> ../AGENTS.md#docs-index
+index.md#jpsub-文档 -> ../AGENTS.md#docs-index
+index.md#learn概念主线 -> ../AGENTS.md#docs-index
+index.md#reference按导出查 -> ../AGENTS.md#docs-index
+settings.md#--crop-快捷预设--crop-键-即用对应值 -> ../archive/settings.md#--crop-快捷预设--crop-键-即用对应值
+settings.md#ass-字幕样式位置交给播放器默认处理 -> ../archive/settings.md#ass-字幕样式位置交给播放器默认处理
+settings.md#audiolowest最低码率best最高码率-一般只有64k192k-两种 -> ../archive/settings.md#audiolowest最低码率best最高码率-一般只有64k192k-两种
+settings.md#croppresets--1-003003002002 -> ../archive/settings.md#croppresets--1-003003002002
+settings.md#niconico-下载质量 -> ../archive/settings.md#niconico-下载质量
+settings.md#openaiopenai-兼容视觉-apiocrmodel-必填如-qwen-vl-pluskeybase-留空回退上面的翻译配置 -> ../archive/settings.md#openaiopenai-兼容视觉-apiocrmodel-必填如-qwen-vl-pluskeybase-留空回退上面的翻译配置
+settings.md#qwen容易对输入应激特别是ai拓也-使用mimo-基本不会应激 -> ../archive/settings.md#qwen容易对输入应激特别是ai拓也-使用mimo-基本不会应激
+settings.md#tagcrop--拓也-1----该标签的视频自动用对应裁剪 -> ../archive/settings.md#tagcrop--拓也-1----该标签的视频自动用对应裁剪
+settings.md#taglong--拓也---------该标签的视频自动启用长文拆句翻译--long -> ../archive/settings.md#taglong--拓也---------该标签的视频自动启用长文拆句翻译--long
+settings.md#token-单价人民币百万-token用于翻译结束与主页翻译用量的费用估算按端点实际价格修改 -> ../archive/settings.md#token-单价人民币百万-token用于翻译结束与主页翻译用量的费用估算按端点实际价格修改
+settings.md#videolowest最低画质best最高画质360p480p720p指定分辨率 -> ../archive/settings.md#videolowest最低画质best最高画质360p480p720p指定分辨率

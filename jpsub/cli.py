@@ -579,7 +579,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     up.add_argument(
         "--login",
         action="store_true",
-        help="登录 B 站:复用浏览器里的 cookie,校验后存 data/cookies.json",
+        help="登录 B 站:复用浏览器里的 cookie,校验后写 .env 的 BILI_COOKIE",
     )
     up.add_argument(
         "--cookie",

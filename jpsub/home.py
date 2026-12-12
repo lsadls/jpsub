@@ -566,7 +566,7 @@ def _h_bili_cookie(req: webapp.Request) -> None:
 
 
 def _h_login_cookie(req: webapp.Request) -> None:
-    # 复用浏览器 cookie 登录:校验后写 .env 的 BILI_COOKIE(并派生 cookies.json)
+    # 复用浏览器 cookie 登录:校验后写 .env 的 BILI_COOKIE(不落其他文件)
     body = req.json() if req.body else {}
     text = str(body.get("cookie", "")).strip()
     if not text:

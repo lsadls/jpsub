@@ -15,7 +15,6 @@ A6(跑其余验收脚本 + py_compile)由协调者在集成阶段执行。
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import shutil
@@ -156,8 +155,10 @@ def compare_endpoints(name: str, addr: str, endpoints: list) -> None:
             fail(label, f"Content-Type {ctype!r} != {want['ctype']!r}")
             continue
         if want["body"] is None:
-            got = [len(data), hashlib.sha256(data).hexdigest()]
-            check(label, got == want["sha_len"], f"响应体 {got} != {want['sha_len']}")
+            # 二进制响应(视频字节):直接与 fixture 文件逐字节比对,不钉哈希 ——
+            # 哈希只能告诉你"变了",说不出变了什么,也没法一眼看出差多少
+            ref = (GOLDEN / name / want["file"]).read_bytes()
+            check(label, data == ref, f"{len(data)} 字节 != {want['file']} 的 {len(ref)} 字节")
         else:
             check(label, data.decode("utf-8", "replace") == want["body"], "响应体不同")
 
@@ -196,7 +197,7 @@ def build_edit(tmp: Path):
 
 
 TOOLS = {
-    "home": (build_home, [("GET", "/"), ("GET", "/ping"), ("GET", "/list"),
+    "home": (build_home, [("GET", "/ping"), ("GET", "/list"),
                           ("GET", "/crop-meta?name=nope"),
                           ("GET", "/crop-frame?name=nope"),
                           ("GET", "/info?name=nope"), ("GET", "/tags?name=nope"),
@@ -205,10 +206,10 @@ TOOLS = {
                           ("POST", "/upload-video?name=a.txt"),
                           ("POST", "/kill"), ("POST", "/del"),
                           ("GET", "/no-such-endpoint")]),
-    "mask": (build_mask, [("GET", "/"), ("GET", "/exists"), ("GET", "/backups"),
+    "mask": (build_mask, [("GET", "/exists"), ("GET", "/backups"),
                           ("GET", "/video"),
                           ("GET", "/no-such-endpoint")]),
-    "edit": (build_edit, [("GET", "/"), ("GET", "/ping"), ("GET", "/backups"), ("GET", "/no-such-endpoint")]),
+    "edit": (build_edit, [("GET", "/ping"), ("GET", "/backups"), ("GET", "/no-such-endpoint")]),
 }
 
 
@@ -217,10 +218,14 @@ def srv_of(tool):
     return app.srv if app is not None else tool.srv
 
 
+# 整页 HTML 不钉字节(改一行文案就得重算哈希、红了也看不出改了什么),只钉渲染出来的
+# 骨架:标题、页面资源引用、脚本标签。JSON 端点的响应体仍由 A3 的 golden 逐字比对。
 MARKERS = {
-    "mask": ("<title>", "<video", "<script"),
-    "edit": ("<title>", "<video", "<script"),
-    "home": ("<title>", "<script"),
+    "mask": ("<!doctype html>", "<title>", "<video", "/web/common.css", "/web/mask.css",
+             "/web/mask.js"),
+    "edit": ("<!doctype html>", "<title>", "<video", "/web/common.css", "/web/edit.css",
+             "/web/edit.js"),
+    "home": ("<!doctype html>", "<title>", "/web/common.css", "/web/home.css", "/web/home.js"),
 }
 
 
@@ -296,10 +301,11 @@ def check_http(names: list[str]) -> None:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
             compare_endpoints(name, addr, endpoints)
-            status, _, data = fetch(addr, "/")
+            status, ctype, data = fetch(addr, "/")
             html = data.decode("utf-8", "replace")
             missing = [m for m in MARKERS[name] if m not in html]
             check(f"A4 {name} 页面关键标记", status == 200 and not missing, f"缺少 {missing}")
+            check(f"A4 {name} 页面 Content-Type", "text/html" in ctype, ctype)
         finally:
             srv.shutdown()
             srv.server_close()
@@ -689,8 +695,11 @@ def check_config_paths() -> None:
     check("A5 百度 OCR 额度状态落 data/",
           ocr.BaiduOcrEngine._state_file() == data / "baidu_ocr_state.json",
           str(ocr.BaiduOcrEngine._state_file()))
-    check("A5 投稿 cookies 默认落 data/",
-          upload.cookie_path() == data / "cookies.json", str(upload.cookie_path()))
+    check("A5 投稿 cookie 不落文件(真源只有 .env 的 BILI_COOKIE)",
+          not hasattr(upload, "cookie_path") and not hasattr(settings, "BILIUP_COOKIE")
+          and callable(upload.cookie_doc),
+          f"cookie_path={hasattr(upload, 'cookie_path')} "
+          f"BILIUP_COOKIE={hasattr(settings, 'BILIUP_COOKIE')}")
     ignored = (root / ".gitignore").read_text(encoding="utf-8").splitlines()
     check("A5 data/ 已 gitignore", "/data/" in ignored, str(ignored[-8:]))
     # 翻译侧与下载侧(写 info.txt 时替换)必须读同一份程序根 glossary.txt
@@ -767,11 +776,9 @@ def check_bili_login() -> None:
     from jpsub import upload as upload_mod
 
     tmp = Path(tempfile.mkdtemp(prefix="webapp-login-"))
-    real_cookie_path = upload_mod.cookie_path
     real_env_path = settings_mod.env_path
-    # 登录态真源是程序根 .env 的 BILI_COOKIE,派生物是 data/cookies.json;
-    # 测试两个都要指到临时目录,不能改真实 .env / 真实 cookies
-    upload_mod.cookie_path = lambda: tmp / "data" / "cookies.json"
+    # 登录态真源是程序根 .env 的 BILI_COOKIE,不落其他文件;
+    # 测试把 .env 指到临时目录,不能改真实 .env
     settings_mod.env_path = lambda: tmp / ".env"
     (tmp / ".env").write_text('UPLOAD_TID = 22\n', encoding="utf-8")
     try:
@@ -803,17 +810,13 @@ def check_bili_login() -> None:
                 )
             finally:
                 bili_login.verify = real_verify
-            cp = tmp / "data" / "cookies.json"
-            saved = json.loads(cp.read_text(encoding="utf-8")) if cp.is_file() else {}
             env = (tmp / ".env").read_text(encoding="utf-8")
-            check("A5 登录:写 .env 的 BILI_COOKIE 并派生 cookies.json",
+            check("A5 登录:只写 .env 的 BILI_COOKIE,不落 cookies 文件",
                   got.get("ok") and got.get("uname") == "测试用户"
                   and seen["names"] == ["SESSDATA", "bili_jct", "DedeUserID"]
                   and 'BILI_COOKIE = "SESSDATA=abc; bili_jct=def; DedeUserID=42"' in env
                   and "UPLOAD_TID = 22" in env  # 其余行逐字保留
-                  and [c["name"] for c in saved["cookie_info"]["cookies"]]
-                  == ["SESSDATA", "bili_jct", "DedeUserID"]
-                  and "token_info" in saved,
+                  and not (tmp / "data").exists(),
                   f"{got} / env={env[:120]!r}")
 
             got = json.loads(fetch(addr, "/bili-cookie")[2])
@@ -821,22 +824,28 @@ def check_bili_login() -> None:
                   got["ok"] and got["cookie"].startswith("SESSDATA=abc")
                   and got["path"] == str(tmp / ".env"), str(got)[:120])
 
-            # bili.py 能直接读这份文件(login_by_cookies 的入参形状)
+            # bili.py 直接吃内存里的 cookie 文档(不联网:login_by_cookies 用桩)
             from jpsub.bili import BiliBili
 
             class _D:
                 pass
 
+            got_doc = {}
             b = BiliBili(_D())
-            b.persistence_path = str(cp)
-            b.load()
-            check("A5 登录:cookies.json 可被 bili.py 读取",
-                  b.cookies and b.access_token == "" and b.refresh_token == "",
-                  str(b.cookies)[:80])
+            b.login_by_cookies = lambda c: got_doc.setdefault("doc", c)
+            b.login(None, bili_login.cookie_doc(
+                [{"name": "SESSDATA", "value": "a"}, {"name": "bili_jct", "value": "b"}]
+            ))
+            check("A5 登录:login 吃内存 cookie 文档、不写文件",
+                  [c["name"] for c in got_doc["doc"]["cookie_info"]["cookies"]]
+                  == ["SESSDATA", "bili_jct"]
+                  and "token_info" in got_doc["doc"]
+                  and b.persistence_path is None
+                  and not (tmp / "data").exists(),
+                  str(got_doc)[:80])
         finally:
             srv.shutdown()
     finally:
-        upload_mod.cookie_path = real_cookie_path
         settings_mod.env_path = real_env_path
         shutil.rmtree(tmp, ignore_errors=True)
 

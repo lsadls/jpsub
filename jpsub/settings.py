@@ -153,9 +153,8 @@ EDIT_PLAYBACK_RATE = 1.0  # edit 页视频默认播放速度,如 0.5/1.25/2.0
 # ---------- 投稿(B 站) ----------
 # 登录态只存这一个量:浏览器复制 / yt-dlp 导出后只保留 bilibili 域的 cookie,
 # 拼成 `SESSDATA=...; bili_jct=...; ...`。`jpsub upload --login` 与主页「登录B站」
-# 都写这里;投稿时由 upload.sync_cookie_file() 派生成 bili.py 需要的 cookies.json。
+# 都写这里;投稿时由 upload.cookie_doc() 在内存里交给 bili.py,不落文件。
 BILI_COOKIE = ""
-BILIUP_COOKIE = "data/cookies.json"  # 派生 cookies.json 的路径(相对程序根目录,由 BILI_COOKIE 生成)
 UPLOAD_TID = 22  # 投稿分区 tid(鬼畜主区119的二级分区:22鬼畜调教 26音MAD 126人力VOCALOID 216鬼畜剧场)
 UPLOAD_PREFIX = ""  # 投稿标题前缀(如 "[搬运]"),主页「保存前缀」写回 .env 并立即生效
 UPLOAD_TAGS = ""  # 兜底标签(info.txt 无标签行时用),逗号分隔

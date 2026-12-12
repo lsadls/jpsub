@@ -61,23 +61,16 @@ niconico 日语视频 → 中文字幕工具（在线 OCR + AI 翻译 + ASS/必�
 
 ## Docs Index
 - CHANGELOG.md — 查某次改动为何这样改：按日期分节的变更记录
-- docs/
-  - batch.md — 批量跑多个视频：-s 脚本与流水线
-  - bili.md — 改投稿实现或对齐上游：jpsub/bili.py 与 biliup 移植
-  - cli.md — 查子命令参数与硬约束出处：命令行参考
-  - deman.md — 自动去人：检测与拆轨
-  - edit.md — 改译文调整器：浏览器可视化编辑
-  - faq.md — 遇到怪现象先翻这里：常见问题
-  - home.md — 用主页跑任务或改按钮：主页说明
-  - install.md — 新机器跑起来：源码安装准备
-  - mask.md — 打码与静音：选区、命中与覆盖规则
-  - perf.md — 翻译太慢或太贵：token 与耗时调优
-  - settings.md — 改 .env：配置键详解
-  - update.md — 更新程序与上游工具：更新方式
-  - upload.md — 投稿失败或定时/标题不对：稿件组装与登录
-  - vision.md — 走视觉整读：关键帧逐帧出原文与译文
-  - webapp.md — 改网页路由或前端请求：前后端协议
-  - workdir.md — 找产物路径或改目录布局：工作目录
+- docs/bili-maintenance.md — 对齐 bili 上游版本：vendored 移植与 sha 同步
+- docs/docs-checks.md — 改文档后跑检查：五项 CI 检查与 URL 清单
+- docs/GLOSSARY.md — 拿不准术语拼写：全站术语表
+- docs/guides/ — 照着做一件事：18 篇任务步骤页
+- docs/learn/ — 按顺序理解概念：24 篇 problem-first 概念页
+- docs/quick-start/ — 第一次跑某个 mode：网页 / 命令行两段可运行代码
+  - cli.md — 命令行一条命令出字幕
+  - web.md — 网页从安装到字幕
+- docs/reference/ — 查某个导出做什么：子命令 / .env 键 / 参数 entry
+- docs/web-protocol.md — 改网页路由或前端请求：前后端协议
 
 ## 其余
 红线外的场景按上面的 Docs Index 路由；红线优先于索引。

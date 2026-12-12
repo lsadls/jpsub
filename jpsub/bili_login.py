@@ -1,18 +1,15 @@
 """B 站登录:复用浏览器里已有的登录 cookie,不扫码、不依赖已归档的 biliup-rs。
 
 做法是把浏览器中已登录 B 站的 cookie(`SESSDATA=...; bili_jct=...; DedeUserID=...`)
-粘进来,校验后写成 biliup 兼容的 cookies.json(`cookie_info.cookies` + `token_info`),
-供 `jpsub/bili.py` 的 `login_by_cookies` 直接读取。
-
-产物路径就是 `BILIUP_COOKIE`(默认 data/cookies.json),格式与旧 biliup-rs 生成的一致,
-换登录方式不用改配置。
+粘进来,校验后写进 `.env` 的 `BILI_COOKIE`(唯一真源);投稿时 `cookie_doc()` 在内存里
+组装成 biliup 兼容的文档(`cookie_info.cookies` + `token_info`)直接交给
+`jpsub/bili.py` 的 `login_by_cookies`,不落任何文件。
 """
 
 from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
 
 import requests
 
@@ -88,19 +85,17 @@ def parse_cookie_string(text: str) -> list[dict]:
     return out
 
 
-def save_cookies(path: Path, cookies: list[dict]) -> Path:
-    """写成 biliup 兼容的 cookies.json(cookie_info.cookies + token_info)。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    doc = {
+def cookie_doc(cookies: list[dict]) -> dict:
+    """组装 biliup 兼容的 cookie 文档(`cookie_info.cookies` + `token_info`)。
+
+    与旧 biliup-rs 生成的 cookies.json 同构,只是不落盘:`bili.BiliBili.login`
+    直接吃这个 dict。复用 cookie 拿不到 access/refresh token,`bili.py` 只记录它们。
+    """
+    return {
         "cookie_info": {"cookies": cookies, "domains": [".bilibili.com"]},
-        # 复用 cookie 拿不到 access/refresh token;bili.py 只记录它们,不参与请求
         "token_info": {"access_token": "", "refresh_token": ""},
         "platform": "BiliTV",
     }
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(path)
-    return path
 
 
 def verify(cookies: list[dict], s: requests.Session | None = None) -> str:

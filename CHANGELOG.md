@@ -3,6 +3,15 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 本项目按构建号（程序内「更新」计数）发布，未发布变更归入 Unreleased。
 
+## Unreleased
+
+### Added
+- **文档站按 perfect-docs 目标重构为四节子目录**：新增 `docs/index.md`（导航，Quick start 在前）、`docs/quick-start/`（网页/命令行两 mode）、`docs/learn/`（24 个概念按学习图排序、每概念一个稳定锚点、problem-first 弧）、`docs/guides/`（18 个按开发者搜索词命名的任务页）、`docs/reference/`（20 子命令 + `.env` 键 + 共享参数 + WorkDir 逐项 entry，锚点即导出名），另加 `docs/GLOSSARY.md`、`docs/docs-checks.md`。旧 17 篇文档保留为历史细节归档，页顶跳转规范页。
+- **文档自动检查 `tests/verify_docs.py`**：对齐 skill 的 5 项 CI 检查（links / cross-links / coverage / examples / redirects）。examples 从 bash 块提取 `jpsub` 子命令与 `--参数` 对 `jpsub/cli.py` 校验，代码改名即失败；cross-links 含「每个 Reference entry 链回 Learn」；`docs/urls.txt` 列全部页面与稳定锚点，`docs/urls.redirects.txt` 登记删去的扁平页去向。运行：`.venv/bin/python tests/verify_docs.py`。
+
+### Fixed
+- 修正旧文档与代码的三处不一致并写入 Reference：`--max-chars` 实为 `MAX_CHARS` 配置项、`--merge-cap` 实为 `--cap`、`glossary`/`proofread` 的 `-o/--work` 必填。`docs/mask.md` 图片路径 `mask.png` → `comet/mask.png`。
+
 ## 2026-12-12
 
 ### Changed
@@ -25,7 +34,10 @@
   文档 [docs/cli.md](docs/cli.md) §17、[docs/home.md](docs/home.md)、[docs/faq.md](docs/faq.md)、
   [docs/webapp.md](docs/webapp.md)；验收 `tests/verify_logs.py`（32 项：按天命名、目录注入、一条事件
   一行、长文本摘要、traceback 头尾、进度/噪音判定、轮转与过期清理）
+- **投稿登录态不再派生 `data/cookies.json`：`.env` 的 `BILI_COOKIE` 直接进 `bili.py`**：原先每次投稿都要把 `.env` 那一行解析成 `data/cookies.json`（`upload.sync_cookie_file` + `bili_login.save_cookies`），`bili.BiliBili.login` 只认文件路径。现 `bili_login.cookie_doc()` 在内存里组装同样的文档，`BiliBili.login` 额外接受 dict（传字符串路径时仍是上游行为，外部脚本不受影响），`upload.cookie_doc()` 直接传；`save_login` 只写 `.env`。涉及 `jpsub/bili.py`、`jpsub/bili_login.py`、`jpsub/upload.py`、`jpsub/settings.py`、`.env.example`、`jpsub/web/home.html`；文档 [docs/upload.md](docs/upload.md)、[docs/settings.md](docs/settings.md)、[docs/cli.md](docs/cli.md) §16、[docs/home.md](docs/home.md)、[docs/bili.md](docs/bili.md)；验收 `tests/verify_webapp.py` 的 A5 登录组
+- **A3 端点快照不再钉整页字节/二进制哈希**：`tests/verify_webapp.py` 原先对 `GET /` 存 `[len, sha256]`、对 `GET /video` 也存哈希，改一行文案就要手改 fixture，红了也看不出改了什么。现 `GET /` 退出 golden，改由 A4 断言渲染骨架（`<!doctype html>`、`<title>`、`/web/<页>.css|.js`）与 `Content-Type`；二进制响应按 `file` 字段与 fixture 逐字节比对；`hashlib` 与 `sha_len` 分支从该脚本移除。涉及 `tests/verify_webapp.py`、`tests/fixtures/webapp_golden/*/responses.json`
 
+- **文档站收敛：删除 `docs/index.md`，旧文档正文移到仓库根 `archive/`**：导航迁入仓库根 `AGENTS.md` 的 Docs Index（不再维护第二份索引）；16 篇旧文档正文 git mv 到仓库根 `archive/`，`docs/` 根留一行跳转桩，保住 AGENTS 红线里的 `docs/cli.md` 等链接；`docs/readme.md` 去归档横幅恢复为概览页。同步 `tests/verify_docs.py`（CANON 去 index、readme 归规范页）与 `docs/urls.redirects.txt`（21 条离开清单的页面/锚点登记到 AGENTS 或 archive）。
 ### Fixed
 - **`--debug` 下打码失败会崩在日志调用上，真实原因被顶掉**：`mask.py` 的失败分支写的是
   `utils.dbg(f"打码 ffmpeg 失败…")`（传字符串），而 `dbg` 按 `evt.items()` 处理 dict，`--debug` 一开
@@ -40,6 +52,10 @@
 - **主页投稿弹窗:填好的标题被异步预填覆盖，提交上去的是 info.txt 日文原标题**：`openUpload()` 先显示空表单、再 `await fetch('/upload-meta')`，回来后无条件 `t.value=j.title` —— 用户在等待期间输入的标题/简介/标签会被整块覆盖。实测 2026-12-12 那次投稿：弹窗里填的是中文标题，`/upload` 收到的 `title` 却是 `AIで拓也さんに爆弾魔の尋問を任せた`（`logs/home.log`），B 站 上成了「前缀+日文原文」，只能事后手动改。现改为加载期间禁用弹窗表单（`upLoading`，提交前也拦一次）、填值走 `fill()` 只填空框，并在标题下新增「最终视频标题」实时预览（前缀+标题，截 80 字，与服务端拼接一致），提交时状态行同样带出最终标题。文档 [docs/upload.md](docs/upload.md)；验收 `tests/verify_page_js.py` 新增 `check_home_upload_prefill`（并更新 home 页面 golden 哈希）
 - **投稿「定时发布」填了没用：短延迟被静默丢弃，稿件按立即发布处理**：`upload()` 把 `--delay` 交给 `bili.Data.delay_time`，而它只在 `dtime - now > 7200` 秒时生效、否则什么都不做也不报错（vendored 上游原样逻辑），于是 `--delay 3600`（文档示例就是这个值）等于 0，直接立即发布 —— 实测 2026-12-12 那次投稿 `delay=3600`，B 站 稿件 `ctim末符号按引号外就地拆。合法嵌套（全配对）整段保留，别处漏闭不误伤合法嵌套，拆句后闭引号不二次切出伪短句。原有「漏闭引号」「引号内多句保留」等行为逐项不回归。文档 [docs/cli.md](docs/cli.md) §12；验收 `tests/verify_pipeline.py` A10 新增 7 项
 
+### Removed
+- **`.env` 的 `BILIUP_COOKIE` 键**：登录态只剩 `BILI_COOKIE` 一处，不再需要「派生文件路径」。旧 `.env` 里残留该键无副作用（不读、不报错）；涉及 `jpsub/settings.py`、`.env.example`
+
+- **`docs/index.md`**：导航职责并入 AGENTS.md 的 Docs Index，页面与 5 个稳定锚点已在 `docs/urls.redirects.txt` 登记永久去向
 ## [Unreleased]
 
 ### Added

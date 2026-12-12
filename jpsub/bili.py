@@ -68,12 +68,18 @@ class BiliBili:
         self.persistence_path = 'engine/bili.cookie'
 
     def login(self, persistence_path, user_cookie):
-        """读取 cookies 文件登录(由 jpsub/bili_login.py 复用浏览器 cookie 生成)。
+        """登录:直接吃 cookie 文档,或按上游从 cookies 文件读。
 
-        上游此处失败会回退到账号密码登录;本裁剪版只有 cookies 单一路径——
-        jpsub 始终先 `jpsub upload --login` 拿 cookies,不保存账号密码。登录失败直接抛出,
+        上游此处失败会回退到账号密码登录;本裁剪版只有 cookies 单一路径,失败直接抛出,
         由调用方(upload.upload)提示重新登录(重跑 `jpsub upload --login`)。
+        jpsub 侧把 `.env` 的 `BILI_COOKIE` 组装成 cookie 文档(`dict`)传进 `user_cookie`,
+        不落任何文件;传字符串路径时仍是上游行为(读 cookies.json 并回写),留给外部脚本兼容。
         """
+        if isinstance(user_cookie, dict):
+            self.persistence_path = persistence_path
+            self.cookies = user_cookie
+            self.login_by_cookies(self.cookies)
+            return
         self.persistence_path = user_cookie
         if os.path.isfile(self.persistence_path):
             print('使用持久化内容上传')
