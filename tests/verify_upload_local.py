@@ -12,10 +12,13 @@ from __future__ import annotations
 import sys
 import unittest
 
-_SAVED = {k: sys.modules.get(k) for k in ("biliup", "biliup.plugins", "biliup.plugins.bili_webup")}
+_SAVED = {
+    k: sys.modules.get(k)
+    for k in ("biliup", "biliup.plugins", "biliup.plugins.bili_webup")
+}
 sys.modules["biliup"] = None  # type: ignore[assignment]
 
-from jpsub import bili, upload  # noqa: E402
+from jpsub import bili, upload
 
 
 class UploadLocalTest(unittest.TestCase):
@@ -25,13 +28,28 @@ class UploadLocalTest(unittest.TestCase):
         self.assertFalse(hasattr(upload, "_require_biliup"), "_require_biliup 未移除")
 
     def test_retained_methods(self):
-        for name in ("upload_file", "upos", "_upload", "cover_up", "submit", "login_by_cookies"):
-            self.assertTrue(hasattr(bili.BiliBili, name), f"BiliBili 缺少保留方法 {name}")
+        for name in (
+            "upload_file",
+            "upos",
+            "_upload",
+            "cover_up",
+            "submit",
+            "login_by_cookies",
+        ):
+            self.assertTrue(
+                hasattr(bili.BiliBili, name), f"BiliBili 缺少保留方法 {name}"
+            )
         for name in ("set_tag", "append", "delay_time"):
             self.assertTrue(hasattr(bili.Data, name), f"Data 缺少保留方法 {name}")
 
     def test_trimmed_methods_removed(self):
-        for name in ("login_by_password", "submit_client", "cos", "kodo", "list_seasons"):
+        for name in (
+            "login_by_password",
+            "submit_client",
+            "cos",
+            "kodo",
+            "list_seasons",
+        ):
             self.assertFalse(hasattr(bili.BiliBili, name), f"裁剪项 {name} 仍存在")
 
 
@@ -67,7 +85,9 @@ class UploadPrefixTest(unittest.TestCase):
 
         tmp = Path(tempfile.mkdtemp(prefix="uprefix-"))
         env = tmp / ".env"
-        env.write_text('UPLOAD_PREFIX = ""  # 投稿标题前缀\nOTHER = "keep"\n', encoding="utf-8")
+        env.write_text(
+            'UPLOAD_PREFIX = ""  # 投稿标题前缀\nOTHER = "keep"\n', encoding="utf-8"
+        )
         old = settings.UPLOAD_PREFIX
         try:
             with mock.patch.object(settings, "env_path", return_value=env):
@@ -88,7 +108,7 @@ class BuildMetaTest(unittest.TestCase):
     """简介 = 标题/原作者/时间/URL + 原简介 + 末尾一行「标签: ...」;
     标签字段(投稿 tag)仍单独取自 info 标签行。"""
 
-    def _work(self, tags_line: str) -> "object":
+    def _work(self, tags_line: str) -> object:
         import tempfile
         from pathlib import Path
 
@@ -110,9 +130,7 @@ class BuildMetaTest(unittest.TestCase):
         work = self._work("标签:测试,搬运\n")
         try:
             meta = upload.build_meta(work)
-            self.assertTrue(
-                meta["desc"].endswith("\n\n标签: 测试,搬运"), meta["desc"]
-            )
+            self.assertTrue(meta["desc"].endswith("\n\n标签: 测试,搬运"), meta["desc"])
             self.assertIn("原标题:测试标题", meta["desc"])
             self.assertIn("简介第一行\n原简介第二行", meta["desc"])
             self.assertEqual(meta["tags"], "测试, 搬运", "投稿 tag 字段被简介污染")
@@ -154,14 +172,16 @@ class PickVideoTest(unittest.TestCase):
             shutil.rmtree(work, ignore_errors=True)
 
     def test_default_prefers_masked(self):
-        got = self._run(["a.mp4", "a.masked.mp4", "a.burned.mp4"],
-                        upload._find_upload_video)
+        got = self._run(
+            ["a.mp4", "a.masked.mp4", "a.burned.mp4"], upload._find_upload_video
+        )
         self.assertEqual(got.name, "a.masked.mp4")
 
     def test_masked_burned_never_becomes_default(self):
         """打码+烧录版参与默认选中会静默改投稿对象 —— 它必须等用户显式选。"""
-        got = self._run(["a.mp4", "a.masked.mp4", "a.masked.burned.mp4"],
-                        upload._find_upload_video)
+        got = self._run(
+            ["a.mp4", "a.masked.mp4", "a.masked.burned.mp4"], upload._find_upload_video
+        )
         self.assertEqual(got.name, "a.masked.mp4")
 
     def test_masked_cut_not_labelled_as_masked(self):
@@ -216,22 +236,28 @@ class PickVideoTest(unittest.TestCase):
         def check(work):
             for want in ("a.burned.mp4", "a.masked.burned.mp4", "a.mp4"):
                 self.assertEqual(upload._find_upload_video(work, want).name, want)
-        self._run(["a.mp4", "a.masked.mp4", "a.burned.mp4", "a.masked.burned.mp4"], check)
+
+        self._run(
+            ["a.mp4", "a.masked.mp4", "a.burned.mp4", "a.masked.burned.mp4"], check
+        )
 
     def test_rejects_path_and_unknown_name(self):
         def check(work):
             for bad in ("../a.mp4", "a.mp4/../a.mp4", "nope.mp4"):
                 with self.assertRaises(SystemExit, msg=bad):
                     upload._find_upload_video(work, bad)
+
         self._run(["a.mp4"], check)
 
     def test_only_products_asks_for_explicit_pick(self):
         """只剩烧录/切片版时不替用户选,报错并列出可选(页面靠空默认项强制选)。"""
+
         def check(work):
             with self.assertRaises(SystemExit) as cm:
                 upload._find_upload_video(work)
             self.assertIn("--video", str(cm.exception))
             self.assertIn("a.burned.mp4", str(cm.exception))
+
         self._run(["a.burned.mp4", "a.cut.mp4"], check)
 
     def test_empty_dir_raises(self):
@@ -239,6 +265,7 @@ class PickVideoTest(unittest.TestCase):
             self.assertEqual(upload.list_videos(work), [])
             with self.assertRaises(SystemExit):
                 upload._find_upload_video(work)
+
         self._run([], check)
 
 

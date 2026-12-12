@@ -8,6 +8,7 @@
 本模块不依赖 ffmpeg、PIL 或网页骨架;UI 与掩膜应用在 `jpsub.mask`,
 自动检测在 `jpsub.deman`。
 """
+
 from __future__ import annotations
 
 import json

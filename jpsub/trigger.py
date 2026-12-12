@@ -1,6 +1,8 @@
 """OCR 触发策略:只为"关键帧"跑 OCR,把次数从每帧降到每段约 1 次。"""
+
 from __future__ import annotations
 
+import itertools
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageStat
@@ -19,7 +21,7 @@ _MERGE_OVERLAP = 0.7
 def frame_diffs(paths: list[Path], diff_fn) -> list[float]:
     """相邻帧差异序列;首帧记为 +inf(视为一段的开始)。"""
     out = [float("inf")]
-    for a, b in zip(paths, paths[1:]):
+    for a, b in itertools.pairwise(paths):
         out.append(diff_fn(a, b))
     return out
 
@@ -31,7 +33,7 @@ def mask_diffs(masks: list[Image.Image]) -> list[float]:
     (`frame_diff` 会把中间帧的掩膜重复算两遍)。
     """
     out = [float("inf")]
-    for a, b in zip(masks, masks[1:]):
+    for a, b in itertools.pairwise(masks):
         out.append(mask_diff(a, b))
     return out
 
@@ -102,9 +104,9 @@ def select_keyframes(
     ref = cores if cores is not None else masks  # 消失比例判定用的掩膜
     changed = [d >= change_threshold for d in diffs]
     spans: list[tuple[int, int, int]] = []
-    start: int | None = None      # 当前段的起始帧
-    run = 0                       # 当前连续变化帧数(max_run 兜底用)
-    cand: int | None = None       # 段内最近静止区末帧(候选关键帧)
+    start: int | None = None  # 当前段的起始帧
+    run = 0  # 当前连续变化帧数(max_run 兜底用)
+    cand: int | None = None  # 段内最近静止区末帧(候选关键帧)
     i = 0
     while i < n:
         if changed[i]:
@@ -135,7 +137,11 @@ def select_keyframes(
             if cand is not None:
                 if merge_short_pauses and masks is None:
                     # 无掩膜时的退化判定:差分小于阈值视为续写,不收尾
-                    limit = append_limit if append_limit is not None else change_threshold * 4
+                    limit = (
+                        append_limit
+                        if append_limit is not None
+                        else change_threshold * 4
+                    )
                     if diffs[i] < limit:
                         cand, run = None, 0
                         i += 1
@@ -147,7 +153,7 @@ def select_keyframes(
             elif start is None:
                 start = i
             run += 1
-            if run >= max_run:    # 兜底:长时间持续变化,先取当前帧防漏
+            if run >= max_run:  # 兜底:长时间持续变化,先取当前帧防漏
                 spans.append((start, i, i))
                 start, cand, run = None, None, 0
             i += 1
@@ -162,9 +168,9 @@ def select_keyframes(
                 spans.append((start, j - 1, j - 1))
                 start, cand, run = None, None, 0
             else:
-                cand = j - 1      # 停顿过短:暂记候选,等待后续变化定夺
+                cand = j - 1  # 停顿过短:暂记候选,等待后续变化定夺
         i = j
-    if start is not None:         # 视频结尾:取候选或末帧兜底
+    if start is not None:  # 视频结尾:取候选或末帧兜底
         spans.append((start, n - 1, cand if cand is not None else n - 1))
     # 段边界:end 延续到下一段 start 之前
     for s in range(len(spans)):

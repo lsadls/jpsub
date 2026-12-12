@@ -1,4 +1,5 @@
 """跨模块复用的小工具:调试日志、视频扩展名、浏览器编辑器自动保存脚本。"""
+
 from __future__ import annotations
 
 import hashlib
@@ -31,6 +32,7 @@ def read_glossary(paths) -> dict[str, str]:
             if k and v:
                 gloss[k] = v
     return gloss
+
 
 # ---------- 帧编号字体(OCR 拼接图用) ----------
 
@@ -169,7 +171,7 @@ def _truncate_long(text: str) -> str:
     if len(text) <= _DBG_LONG_MAX:
         return text
     head = _DBG_LONG_MAX // 4
-    return f"{text[:head]}\n…(省略 {len(text) - _DBG_LONG_MAX} 字)…\n{text[-(_DBG_LONG_MAX - head):]}"
+    return f"{text[:head]}\n…(省略 {len(text) - _DBG_LONG_MAX} 字)…\n{text[-(_DBG_LONG_MAX - head) :]}"
 
 
 def _truncate(v, depth: int = 0):

@@ -199,7 +199,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     r.add_argument("work", type=Path)
     r.add_argument("-o", "--output", type=Path, help="输出 .ass(默认 <work>.ass)")
     r.add_argument(
-        "--bcc", action="store_true",
+        "--bcc",
+        action="store_true",
         help="输出必剪 .bcc(JSON)而不是 .ass(不做自动折行)",
     )
     r.add_argument(
@@ -386,13 +387,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="换行转 \\N(默认开)",
     )
 
-    cv = sub.add_parser(
-        "convert", help="字幕格式转换(SRT/ASS/TXT 互转,不改时间与文本)"
-    )
+    cv = sub.add_parser("convert", help="字幕格式转换(SRT/ASS/TXT 互转,不改时间与文本)")
     cv.add_argument("file", type=Path)
-    cv.add_argument(
-        "-o", "--output", type=Path, help="输出文件(默认 <原名>.<格式>)"
-    )
+    cv.add_argument("-o", "--output", type=Path, help="输出文件(默认 <原名>.<格式>)")
     cv.add_argument(
         "--out-format",
         choices=("srt", "ass", "txt"),
@@ -411,7 +408,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "proofread", help="对工作目录已有译文做 AI 校对(编号行协议,保持原意/语气/长度)"
     )
     pr.add_argument(
-        "-o", "--work", type=Path, required=True, help="工作目录(读 <工作目录>/.jpsub/segments.json)"
+        "-o",
+        "--work",
+        type=Path,
+        required=True,
+        help="工作目录(读 <工作目录>/.jpsub/segments.json)",
     )
     pr.add_argument(
         "--instruct",
@@ -426,9 +427,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     add_api(pr)
     pr.set_defaults(batch_size=10)  # 校对每批行数(默认 10),复用 add_api 的 --batch-size
 
-    gl = sub.add_parser(
-        "glossary", help="术语表:从工作目录原文自动识别候选角色名"
-    )
+    gl = sub.add_parser("glossary", help="术语表:从工作目录原文自动识别候选角色名")
     gl.add_argument(
         "-o", "--work", type=Path, required=True, help="工作目录(读 segments.json 原文)"
     )
@@ -441,12 +440,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
 
     us = sub.add_parser("usage", help="查看/清空本地记录的 AI 调用 token 用量")
-    us.add_argument(
-        "--clear", action="store_true", help="清空本地用量记录"
-    )
-    us.add_argument(
-        "--json", action="store_true", help="以 JSON 输出(便于脚本处理)"
-    )
+    us.add_argument("--clear", action="store_true", help="清空本地用量记录")
+    us.add_argument("--json", action="store_true", help="以 JSON 输出(便于脚本处理)")
 
     m = sub.add_parser("mask", help="打码选取器:鼠标框选区域,生成 masks.json")
     m.add_argument("video", type=Path)
@@ -634,7 +629,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     add_api(d)
     add_pipeline(d)
     add_style(d)
-    for _sp in sub.choices.values():  # 每个子命令都支持 --debug(仅记录本次运行的调试日志)
+    for (
+        _sp
+    ) in sub.choices.values():  # 每个子命令都支持 --debug(仅记录本次运行的调试日志)
         _sp.add_argument(
             "--debug",
             action="store_true",
@@ -811,11 +808,14 @@ def _translate_text(args) -> Path:
     if getattr(args, "long", False):
         # 长文模式:整行按「。」拆句逐句翻译,单句问题不连累整行(失败句回退原文)
         got = pipeline.long_translate(
-                items, cfg, comment=args.comment, glossary=glossary or None,
-                src_lang=getattr(args, "src_lang", None),
-                to_lang=getattr(args, "to_lang", None),
-                prompt_file=str(args.prompt) if getattr(args, "prompt", None) else None,
-            )
+            items,
+            cfg,
+            comment=args.comment,
+            glossary=glossary or None,
+            src_lang=getattr(args, "src_lang", None),
+            to_lang=getattr(args, "to_lang", None),
+            prompt_file=str(args.prompt) if getattr(args, "prompt", None) else None,
+        )
     else:
         got = None
 
@@ -842,7 +842,9 @@ def _voice(args) -> Path:
     """朗读视频:静音检测切语音段,产出 segments.json(文本留空,edit 里填原文)。"""
     from .voice import detect_speech_segments
 
-    work = args.work or workdir.WorkDir.of(args.video).root  # 视频已在工作目录内则沿用,否则默认目录
+    work = (
+        args.work or workdir.WorkDir.of(args.video).root
+    )  # 视频已在工作目录内则沿用,否则默认目录
     work.mkdir(parents=True, exist_ok=True)
     seg_file = workdir.WorkDir.at(work).segments
     if seg_file.exists() and not args.force:
@@ -859,7 +861,9 @@ def _voice(args) -> Path:
         end=args.end,
     )
     if not segs:
-        raise SystemExit("错误:没有检测到语音段,检查 --noise/--min-silence/--start/--end")
+        raise SystemExit(
+            "错误:没有检测到语音段,检查 --noise/--min-silence/--start/--end"
+        )
     print(f"切出 {len(segs)} 个语音段")
     workdir.WorkDir.at(work).backup(seg_file)
     handoff.write_segments(segs, seg_file)
@@ -951,7 +955,9 @@ def _read_subtitle_in(args):
     fmt = None if args.format == "auto" else args.format
     parsed = subtitle.parse(text, fmt)
     if not parsed.entries:
-        raise SystemExit(f"错误:未能从 {args.file} 解析出任何字幕条目(格式={parsed.fmt})")
+        raise SystemExit(
+            f"错误:未能从 {args.file} 解析出任何字幕条目(格式={parsed.fmt})"
+        )
     return parsed, parsed.fmt, label
 
 
@@ -975,7 +981,9 @@ def _submerge(args) -> Path:
         )
         entries = subtitle.flatten(groups, join_with="\\N", smart=args.smart)
         suffix = ".merged"
-        print(f"[{label}] {parsed.fmt} 原始 {len(parsed.entries)} 条 -> 合并后 {len(entries)} 条")
+        print(
+            f"[{label}] {parsed.fmt} 原始 {len(parsed.entries)} 条 -> 合并后 {len(entries)} 条"
+        )
     else:
         print(f"[{label}] {parsed.fmt} {len(entries)} 条(未合并)")
     if args.layout:
@@ -1029,7 +1037,6 @@ def _convert(args) -> Path:
     return out
 
 
-
 def _proofread(args) -> Path:
     """对工作目录已有译文做 AI 校对,写回 segments.json(时间轴与条数不变)。"""
     work = args.work
@@ -1066,9 +1073,7 @@ def _proofread(args) -> Path:
             if v and v != s.tr:
                 s.tr = v
                 changed += 1
-    handoff.write_segments(
-        segs, seg_file, comment=_load_meta(work).get("comment")
-    )
+    handoff.write_segments(segs, seg_file, comment=_load_meta(work).get("comment"))
     print(f"校对完成:共 {len(rows)} 条,改动 {changed} 条")
     return seg_file
 
@@ -1143,9 +1148,25 @@ def run(argv: list[str] | argparse.Namespace | None = None) -> Path | None:
         return home_page()
     # 允许省略子命令:`jpsub [选项] <url或视频id>` 直接视为下载
     _SUBS = {
-        "extract", "render", "run", "status", "translate", "text",
-        "mask", "maskapply", "voice", "edit", "home", "download", "upload",
-        "import", "submerge", "layout", "convert", "proofread", "usage",
+        "extract",
+        "render",
+        "run",
+        "status",
+        "translate",
+        "text",
+        "mask",
+        "maskapply",
+        "voice",
+        "edit",
+        "home",
+        "download",
+        "upload",
+        "import",
+        "submerge",
+        "layout",
+        "convert",
+        "proofread",
+        "usage",
         "glossary",
     }
     if isinstance(argv, list) and argv and argv[0] not in _SUBS:
@@ -1250,7 +1271,9 @@ def _dispatch(args) -> Path | None:
 
         args.video = _video_arg(args.video)
         masks = args.masks or default_masks_path(args.video)
-        out = args.output or workdir.WorkDir.of(args.video).product(args.video, ".masked.mp4")
+        out = args.output or workdir.WorkDir.of(args.video).product(
+            args.video, ".masked.mp4"
+        )
         apply_masks(args.video, masks, out)
         if args.burn:  # 链式:打码完成后接着烧字幕(无字幕则先生成)
             work = workdir.WorkDir.of(args.video).root
@@ -1260,7 +1283,9 @@ def _dispatch(args) -> Path | None:
                     print(f"未找到字幕 {ass},先生成字幕")
                     ass = pipeline.render(pipeline.RenderRequest(work=work))
                 else:
-                    print(f"提示:无 segments.json 且未找到字幕 {ass},跳过烧录,只输出打码视频")
+                    print(
+                        f"提示:无 segments.json 且未找到字幕 {ass},跳过烧录,只输出打码视频"
+                    )
                     return None
             pipeline.burn(out, ass)
         return None
@@ -1294,11 +1319,17 @@ def _dispatch(args) -> Path | None:
             raise SystemExit(f"错误:找不到工作目录 {work}")
         return _up.upload(
             work,
-            title=args.title, desc=args.desc, tags=args.tags,
-            tid=args.tid, delay=args.delay, video=args.video,
+            title=args.title,
+            desc=args.desc,
+            tags=args.tags,
+            tid=args.tid,
+            delay=args.delay,
+            video=args.video,
         )
     # run = extract + (默认)translate + render
-    work = args.work or workdir.WorkDir.of(args.video).root  # 视频已在工作目录内则沿用,否则默认目录
+    work = (
+        args.work or workdir.WorkDir.of(args.video).root
+    )  # 视频已在工作目录内则沿用,否则默认目录
     # --burn 且已有 ASS:跳过流水线直接烧录(--force 时强制重跑)
     return pipeline.run(_run_request(args))
 

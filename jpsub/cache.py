@@ -1,4 +1,5 @@
 """翻译缓存:JSON 持久化、原子写,跨批次/跨视频复用,零重复 token。"""
+
 from __future__ import annotations
 
 import json
@@ -16,7 +17,7 @@ class TranslationCache:
             # 时按空缓存继续,不能抛出把整个翻译/渲染流程崩掉
             try:
                 data = json.loads(self.path.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, UnicodeDecodeError):
+            except json.JSONDecodeError, UnicodeDecodeError:
                 # 内容坏了按空缓存继续(可再生数据);OSError 不吞:路径是目录/
                 # 权限不足这类问题必须暴露,否则下一次 save 会静默覆盖掉它
                 data = None

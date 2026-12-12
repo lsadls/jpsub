@@ -4,6 +4,7 @@
 静音持续 >= min_silence 才算段落间隔,段两侧留 pad 缓冲。产出与 OCR 流水线
 一致的 segments.json(text 留空,由用户在 edit 里填原文)。程序零网络。
 """
+
 from __future__ import annotations
 
 import math
@@ -24,12 +25,19 @@ def _rms_stream(video: Path) -> list[tuple[float, float]]:
     时间轴不可靠;全片解码很快,区间过滤交给调用方在 Python 里做。
     """
     cmd = [
-        binary("ffmpeg"), "-hide_banner", "-nostats",
-        "-i", str(video),
+        binary("ffmpeg"),
+        "-hide_banner",
+        "-nostats",
+        "-i",
+        str(video),
         "-af",
-        "astats=metadata=1:reset=1,"
-        "ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-",
-        "-f", "null", "-",
+        (
+            "astats=metadata=1:reset=1,"
+            "ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-"
+        ),
+        "-f",
+        "null",
+        "-",
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     pts: float | None = None
@@ -70,8 +78,11 @@ def _auto_threshold(db_vals: list[float]) -> float:
     hist = [0] * bins
     for v in xs:
         hist[min(bins - 1, int((v - g0) / width))] += 1
-    total, wsum = float(n), sum(v * (g0 + (i + 0.5) * width) for i, v in enumerate(hist))
-    wb, sb, wbs = 0.0, 0.0, 0.0
+    total, wsum = (
+        float(n),
+        sum(v * (g0 + (i + 0.5) * width) for i, v in enumerate(hist)),
+    )
+    wb, sb, _wbs = 0.0, 0.0, 0.0
     best, best_t = -1.0, (lo + hi) / 2
     for i, c in enumerate(hist):
         wb += c
@@ -167,4 +178,3 @@ def detect_speech_segments(
         else:
             out.append(Segment(start=max(s, t0), end=min(e, hi), text=""))
     return out
-

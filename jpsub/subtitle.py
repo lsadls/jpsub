@@ -313,7 +313,9 @@ def parse_ass(text: str) -> Parsed:
     return Parsed("ass", entries, lines=lines)
 
 
-_TXT_TIME = re.compile(r"^\s*(\d{1,3}:\d{1,2}(?::\d{1,2})?(?:[.,]\d+)?)\s*([:：\s])(.*)$")
+_TXT_TIME = re.compile(
+    r"^\s*(\d{1,3}:\d{1,2}(?::\d{1,2})?(?:[.,]\d+)?)\s*([:：\s])(.*)$"
+)
 _TXT_BARE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s+(.*)$")
 
 
@@ -370,7 +372,9 @@ def normalize_text(s: str) -> str:
     """NFKC + 省略号收拢 + 小假名转大写(便于跨帧比对)。"""
     t = unicodedata.normalize("NFKC", str(s))
     t = re.sub(r"\.{2,}", "...", t)
-    return "".join(_BIG_KANA[_SMALL_KANA.index(c)] if c in _SMALL_KANA else c for c in t)
+    return "".join(
+        _BIG_KANA[_SMALL_KANA.index(c)] if c in _SMALL_KANA else c for c in t
+    )
 
 
 def raw_entry_text(e: Entry) -> str:
@@ -620,10 +624,13 @@ def to_ass(parsed: Parsed, entries: list[Entry]) -> str:
 
 def to_layout_text(parsed: Parsed, *, space: bool = True, newline: bool = True) -> str:
     """排版模式:不动时间轴与结构,仅把每条文本的空格/换行转 \\N。"""
+
     def conv(e: Entry) -> str:
         return layout_convert(e.text, space=space, newline=newline)
+
     items = [
-        Entry(e.start, e.end, conv(e), e.style, e.raw_time, e.sep) for e in parsed.entries
+        Entry(e.start, e.end, conv(e), e.style, e.raw_time, e.sep)
+        for e in parsed.entries
     ]
     if parsed.fmt == "ass":
         return to_ass(parsed, items)

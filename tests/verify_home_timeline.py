@@ -26,10 +26,13 @@ sys.path.insert(0, str(ROOT))
 # 验收启动的主页会写日志:指到临时目录,别把测试噪音混进项目根 logs/
 os.environ.setdefault("JPSUB_LOG_DIR", tempfile.mkdtemp(prefix="jpsub_logs_"))
 
-from PIL import Image  # noqa: E402
+import itertools
 
-from jpsub import home as home_mod, pipeline, segment, utils  # noqa: E402
-from jpsub.ocr import BaiduOcrEngine as E  # noqa: E402
+from PIL import Image
+
+from jpsub import home as home_mod
+from jpsub import pipeline, segment, utils
+from jpsub.ocr import BaiduOcrEngine as E
 
 
 def check_marker_font() -> str:
@@ -116,7 +119,7 @@ def check_timeline() -> str:
     expanded, _ = pipeline.expand_long_segments(segs, Cache())
     starts = [round(s.start, 3) for s in expanded]
     assert starts[0] == 0, starts[:3]
-    assert all(b > a for a, b in zip(starts, starts[1:])), "段起点未严格递增"
+    assert all(b > a for a, b in itertools.pairwise(starts)), "段起点未严格递增"
     assert expanded[-1].end >= (n - 2) * frame_dur, (
         f"时间轴被压缩:末段 end={expanded[-1].end}"
     )
@@ -141,7 +144,10 @@ def check_page_close_ignored() -> str:
     def post(path: str, payload: dict | None = None) -> int:
         data = json.dumps(payload or {}).encode()
         req = urllib.request.Request(
-            addr + path, data=data, method="POST", headers={"Content-Type": "application/json"}
+            addr + path,
+            data=data,
+            method="POST",
+            headers={"Content-Type": "application/json"},
         )
         try:
             with urllib.request.urlopen(req, timeout=5) as r:
@@ -179,7 +185,9 @@ def check_page_close_ignored() -> str:
         # launch 型子进程(编辑页/打码页)退出不联动主页
         idx = h.spawn("测试编辑页", [sys.executable, "-c", "pass"], kind="launch")
         h.spawn(
-            "测试打码页", [sys.executable, "-c", "import sys; sys.exit(3)"], kind="launch"
+            "测试打码页",
+            [sys.executable, "-c", "import sys; sys.exit(3)"],
+            kind="launch",
         )
         time.sleep(1.2)
         assert alive(), "launch 子进程退出后主页退出了"

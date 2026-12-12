@@ -11,13 +11,14 @@ vol 为该段音量倍率(默认 1 不处理;0=静音),起止时间内生效。�
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 import tempfile
 import threading
 import uuid
 from pathlib import Path
 
-from . import deman, settings, utils, webapp, workdir, webassets
+from . import deman, settings, utils, webapp, webassets, workdir
 from .frames import has_audio, video_duration, video_size
 from .masks import MaskEntry, parse_masks, save_masks
 
@@ -28,8 +29,10 @@ def _upload_dir(work=None) -> Path:
     先前放全机共享的临时目录 + 进程内自增名:两个选取器同时上传都叫
     mask_img_1.png 会互相覆盖,系统清理 /tmp 后旧 masks.json 指向的图也没了。
     """
-    d = (work / ".jpsub" / "mask_img") if work is not None else (
-        Path(tempfile.gettempdir()) / "jpsub_mask_img"
+    d = (
+        (work / ".jpsub" / "mask_img")
+        if work is not None
+        else (Path(tempfile.gettempdir()) / "jpsub_mask_img")
     )
     d.mkdir(parents=True, exist_ok=True)
     return d
@@ -102,9 +105,7 @@ def build_filter(
             if radius >= 2:
                 scramble.append(f"boxblur={radius}:2:0:0")
             else:
-                scramble.append(
-                    f"drawbox=x=0:y=0:w={m.w}:h={m.h}:color=black@1:t=fill"
-                )
+                scramble.append(f"drawbox=x=0:y=0:w={m.w}:h={m.h}:color=black@1:t=fill")
             chains.append(
                 f"[{cur}]split[sa{i}][sb{i}];"
                 f"[sb{i}]crop={m.w}:{m.h}:{m.x}:{m.y},"
@@ -180,7 +181,15 @@ def apply_masks(
     elif a_sel:
         parts.append(f"[0:a]{a_sel}[afinal]")
         a_map, a_enc = "[afinal]", "aac"
-    cmd = [settings.binary("ffmpeg"), "-y", "-nostdin", "-threads", str(settings.ffmpeg_threads()), "-i", str(video)]
+    cmd = [
+        settings.binary("ffmpeg"),
+        "-y",
+        "-nostdin",
+        "-threads",
+        str(settings.ffmpeg_threads()),
+        "-i",
+        str(video),
+    ]
     for img in images:
         cmd += ["-i", str(img)]
     if parts:
@@ -254,7 +263,6 @@ def apply_masks(
 # ---------------------------------------------------------------- 选取器(浏览器)
 
 
-
 class _Picker:
     def __init__(self, video: Path, masks_path: Path, work: workdir.WorkDir):
         self.video = video
@@ -307,7 +315,10 @@ class _Picker:
             data = part.partition(b"\r\n\r\n")[2].rsplit(b"\r\n", 1)[0]
             ext = ".png" if b"png" in part[:200] else ".jpg"
             self._img_seq += 1
-            fp = _upload_dir(self.work.root) / f"mask_img_{self._img_seq}_{uuid.uuid4().hex[:8]}{ext}"
+            fp = (
+                _upload_dir(self.work.root)
+                / f"mask_img_{self._img_seq}_{uuid.uuid4().hex[:8]}{ext}"
+            )
             fp.write_bytes(data)
             return str(fp)
         # 不能让解析失败抛 SystemExit:它绕开 handler 的 except Exception,
@@ -404,7 +415,9 @@ class _Picker:
                 # sensitive 已 import mask.frame_jpeg,模块级互相 import 会成环
                 from . import sensitive as sens
 
-                entries = parse_masks(sens.detect(self.video, self.work.root, quiet=True))
+                entries = parse_masks(
+                    sens.detect(self.video, self.work.root, quiet=True)
+                )
             else:
                 self.set_detect(f"失败:未知检测模式:{mode}")
                 return
@@ -444,12 +457,15 @@ def _entry_dict(m: MaskEntry) -> dict:
 
 
 def _render_page(p: _Picker) -> str:
-    return webapp.render_page(webassets.page("mask.html"), {
-        # 只剩服务端必须注入的文本;尺寸/时长/条目走 GET /api/boot(见 _h_boot)
-        "@@TITLE@@": webapp.html_escape(p.video.name),
-        "@@DURF@@": fmt_t(p.duration),
-        "@@DUR@@": f"{p.duration:.3f}",
-    })
+    return webapp.render_page(
+        webassets.page("mask.html"),
+        {
+            # 只剩服务端必须注入的文本;尺寸/时长/条目走 GET /api/boot(见 _h_boot)
+            "@@TITLE@@": webapp.html_escape(p.video.name),
+            "@@DURF@@": fmt_t(p.duration),
+            "@@DUR@@": f"{p.duration:.3f}",
+        },
+    )
 
 
 # ---------------------------------------------------------------- 路由表
@@ -525,15 +541,17 @@ def _h_boot(req: webapp.Request) -> None:
             }
         )
         return
-    req.send_json({
-        "ok": True,
-        "page": "mask",
-        "w": p.vw,
-        "h": p.vh,
-        "dur": p.duration,
-        "masks": masks,
-        "title": p.video.name,
-    })
+    req.send_json(
+        {
+            "ok": True,
+            "page": "mask",
+            "w": p.vw,
+            "h": p.vh,
+            "dur": p.duration,
+            "masks": masks,
+            "title": p.video.name,
+        }
+    )
 
 
 def _h_detect(req: webapp.Request) -> None:
@@ -597,12 +615,10 @@ def _clamp_blur(m: dict) -> str:
     # 非数字/负数/0 一律按默认强度记:0 与负数会让 build_filter 走 drawbox 分支,
     # 存下来就变成「界面写 0 实际涂黑」,与用户意图不符
     strength = int(raw) if raw.isdigit() and int(raw) > 0 else 20
-    return "blur:%d" % _clamp_strength(int(m["w"]), int(m["h"]), strength)
+    return f"blur:{_clamp_strength(int(m['w']), int(m['h']), strength)}"
 
 
-def _clean_items(
-    items: list[dict], dur: float, vw: int, vh: int
-) -> list[MaskEntry]:
+def _clean_items(items: list[dict], dur: float, vw: int, vh: int) -> list[MaskEntry]:
     """校验/夹取页面提交的条目。
 
     start>=end 时 ffmpeg 的 ``between(t,20,5)`` 恒为假:打码会「应用成功、成品
@@ -620,16 +636,14 @@ def _clean_items(
             eff = _clamp_blur(m)  # effect 也在一起校验:缺字段要报第几条,不是 500
         except (KeyError, TypeError, ValueError) as e:
             raise ValueError(f"第 {i} 条格式不对:{e}") from None
-        if start != start or end != end:  # NaN
+        if math.isnan(start) or math.isnan(end):  # NaN
             raise ValueError(f"第 {i} 条时间不是有效数字")
         start = max(0.0, start)
         if dur > 0:
             start = min(start, dur)
             end = min(end, dur)
         if end - start < 0.05:
-            raise ValueError(
-                f"第 {i} 条结束时间必须大于开始时间({start:g}~{end:g}s)"
-            )
+            raise ValueError(f"第 {i} 条结束时间必须大于开始时间({start:g}~{end:g}s)")
         if eff not in ("cut", "mute"):  # 仅音频/裁剪条目无画面区域
             if w <= 0 or h <= 0:
                 raise ValueError(f"第 {i} 条打码区域的宽高必须大于 0")
@@ -639,11 +653,9 @@ def _clean_items(
                 w = min(w, vw - x)
             if vh > 0:
                 h = min(h, vh - y)
-        if vol != vol:  # NaN:min/max 会把它变成 2.0,静默加倍音量
+        if math.isnan(vol):  # NaN:min/max 会把它变成 2.0,静默加倍音量
             raise ValueError(f"第 {i} 条音量不是有效数字")
-        out.append(
-            MaskEntry(start, end, x, y, w, h, eff, max(0.0, min(2.0, vol)))
-        )
+        out.append(MaskEntry(start, end, x, y, w, h, eff, max(0.0, min(2.0, vol))))
     return out
 
 
@@ -663,10 +675,13 @@ def _h_save(req: webapp.Request) -> None:
         )
     save_masks(items, req.app.masks_path)
     warn = ""
-    if items and not has_audio(req.app.video):
-        # 没有音轨时音量链不生成:条目照存但不生效,必须说清楚(否则以为已消音)
-        if any(m.effect == "mute" or m.vol != 1.0 for m in items):
-            warn = "这个视频没有音轨:静音/音量条目不会生效"
+    # 没有音轨时音量链不生成:条目照存但不生效,必须说清楚(否则以为已消音)
+    if (
+        items
+        and not has_audio(req.app.video)
+        and any(m.effect == "mute" or m.vol != 1.0 for m in items)
+    ):
+        warn = "这个视频没有音轨:静音/音量条目不会生效"
     req.send_json({"ok": True, "warn": warn} if warn else {"ok": True})
 
 
@@ -675,7 +690,7 @@ def _h_restore(req: webapp.Request) -> None:
         name = ""
         try:
             name = str(json.loads(req.body).get("name", "") or "").strip()
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S110
             pass
         if name:
             src = req.app.work.backup_src(name, "masks.json")
@@ -719,7 +734,7 @@ def _h_cutclip(req: webapp.Request) -> None:
     b2 = json.loads(req.body or b"{}")
     try:
         span = (float(b2["start"]), float(b2["end"]))
-    except (KeyError, TypeError, ValueError):
+    except KeyError, TypeError, ValueError:
         req.send_json({"ok": False, "err": "缺少片段起止时间"})
         return
     if not 0 <= span[0] < span[1]:
@@ -748,8 +763,8 @@ def _routes(picker: _Picker) -> list[webapp.Route]:
         webapp.Route("GET", "/frame?", _h_frame, prefix=True),
         webapp.Route("GET", "/img?", _h_img, prefix=True),
         webapp.Route("GET", "/ping", _h_ping),
-    webapp.Route("GET", "/api/boot", _h_boot),
-            webapp.Route("GET", "/exists", _h_exists),
+        webapp.Route("GET", "/api/boot", _h_boot),
+        webapp.Route("GET", "/exists", _h_exists),
         webapp.Route("POST", "/quit", _h_quit),
         webapp.Route("POST", "/save", _h_save),
         webapp.Route("POST", "/restore", _h_restore),

@@ -1,7 +1,10 @@
 """生成外挂 ASS 字幕。"""
+
 from __future__ import annotations
 
 import json
+import re as _re
+import unicodedata as _ud
 from pathlib import Path
 
 import pysubs2
@@ -9,12 +12,9 @@ import pysubs2
 from . import settings, workdir
 from .segment import Segment
 
-import re as _re
-import unicodedata as _ud
-
 # 字幕样式:文字颜色/描边颜色/描边宽度/位置(底部、顶部居中)
-STYLE_COLOR = "#FFFFFF"          # 默认白字
-STYLE_OUTLINE_WIDTH_MAX = 4      # 描边宽度上限(0 = 无描边)
+STYLE_COLOR = "#FFFFFF"  # 默认白字
+STYLE_OUTLINE_WIDTH_MAX = 4  # 描边宽度上限(0 = 无描边)
 STYLE_POSITIONS = ("bottom", "top")
 STYLE_POSITION_ALIGN = {"bottom": 2, "top": 8}  # ASS Alignment:2 底部居中,8 顶部居中
 
@@ -64,7 +64,12 @@ def _wrap_line(s: str, max_chars: float) -> list[str]:
                 cut = i
                 break
             nxt = s[i + 1] if i + 1 < len(s) else ""
-            if c not in _OPEN_BR and nxt and nxt not in _OPEN_BR and nxt not in _NO_START:
+            if (
+                c not in _OPEN_BR
+                and nxt
+                and nxt not in _OPEN_BR
+                and nxt not in _NO_START
+            ):
                 pri = -1
                 if c in _END_PUNCT or c in _CLOSE_BR:
                     pri = 4 if depth == 0 else 3
@@ -107,7 +112,7 @@ def _wrap(text: str, max_chars: float) -> str:
 
 
 def _rgb_hex(rgb) -> str:
-    return "#%02X%02X%02X" % tuple(rgb)
+    return "#{:02X}{:02X}{:02X}".format(*tuple(rgb))
 
 
 def _hex_rgb(value) -> tuple[int, int, int] | None:
@@ -154,7 +159,7 @@ def read_style(work: Path) -> dict:
         return default_style()
     try:
         return normalize_style(json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return default_style()
 
 
@@ -204,10 +209,8 @@ def normalize_timeline(
         start, end = items[i]
         if pos + 1 < len(order):
             nxt = items[order[pos + 1]][0]
-            if end > nxt:
-                end = nxt
-        if end < start:  # 后句完全压住了前句(同起点/更早),前句没空间
-            end = start
+            end = min(end, nxt)
+        end = max(end, start)
         if end - start < floor:
             dropped += 1
             continue
@@ -283,12 +286,14 @@ def write_bcc(
         content = content.strip()
         if not content:
             continue
-        body.append({
-            "from": round(seg.start, 3),
-            "to": round(seg.end, 3),
-            "location": 2,
-            "content": content,
-        })
+        body.append(
+            {
+                "from": round(seg.start, 3),
+                "to": round(seg.end, 3),
+                "location": 2,
+                "content": content,
+            }
+        )
     # B 站 CC 是单轨:重叠条目导入时只留一条,其余静默丢失。导出前按「后句优先」
     # 截断前句,截完不足 MIN_DISPLAY_DUR 的直接丢掉,避免一闪而过的碎字幕。
     keep, spans, dropped = normalize_timeline([(b["from"], b["to"]) for b in body])
@@ -297,12 +302,18 @@ def write_bcc(
         for idx, (s0, s1) in zip(keep, spans)
     ]
     # 字段对齐 B 站 CC 导出格式
-    out_path.write_text(json.dumps({
-        "font_size": 0.4,
-        "font_color": style["color"],
-        "background_alpha": 0.5,
-        "background_color": "#9C27B0",
-        "stroke": "none",
-        "body": body,
-    }, ensure_ascii=False), encoding="utf-8")
+    out_path.write_text(
+        json.dumps(
+            {
+                "font_size": 0.4,
+                "font_color": style["color"],
+                "background_alpha": 0.5,
+                "background_color": "#9C27B0",
+                "stroke": "none",
+                "body": body,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
     return dropped

@@ -1,5 +1,6 @@
 """共享的进度输出捕获:主页/编辑器等 GUI 的后台任务统一用 LineCapture
 接住 print/tqdm 输出,整理成完整行后回调,各处展示行为一致。"""
+
 from __future__ import annotations
 
 import contextlib
@@ -65,7 +66,7 @@ class LineCapture:
         if self.echo is not None:
             try:
                 self.echo.write(s)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S110
                 pass
         self._buf += s
         parts = re.split(r"[\r\n]", self._buf)

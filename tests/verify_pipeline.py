@@ -28,7 +28,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from jpsub import pipeline, segment, settings, webapp  # noqa: E402
+import itertools
+
+from jpsub import pipeline, segment, settings, webapp
 
 FIX = ROOT / "tests" / "fixtures" / "pipeline_golden"
 WORK_NAME = "golden_case_sm12345"  # 条目名:渲染产物应为 golden_case.ass
@@ -90,8 +92,7 @@ def check_a1_interface() -> None:
         [
             PY,
             "-c",
-            "import sys, jpsub.pipeline;"
-            "print('jpsub.cli' in sys.modules)",
+            "import sys, jpsub.pipeline;print('jpsub.cli' in sys.modules)",
         ],
         capture_output=True,
         text=True,
@@ -203,7 +204,8 @@ def check_a6_skip_force() -> None:
         check("A6 已有 segments.json 时不调用引擎", fake.calls == 0, str(fake.calls))
         check(
             "A6 跳过时沿用原 segments.json",
-            "こんにちは、拓也です。" in (work / ".jpsub" / "segments.json").read_text(encoding="utf-8"),
+            "こんにちは、拓也です。"
+            in (work / ".jpsub" / "segments.json").read_text(encoding="utf-8"),
         )
     finally:
         shutil.rmtree(work.parent, ignore_errors=True)
@@ -267,8 +269,12 @@ def check_a9_ocr_failure_keeps_segments() -> None:
         seg = hidden / "segments.json"
         seg.write_text(
             json.dumps(
-                {"segments": [{"start": 0.0, "end": 1.0, "text": "原文", "tr": "译文"}],
-                 "comment": None},
+                {
+                    "segments": [
+                        {"start": 0.0, "end": 1.0, "text": "原文", "tr": "译文"}
+                    ],
+                    "comment": None,
+                },
                 ensure_ascii=False,
             ),
             encoding="utf-8",
@@ -293,7 +299,8 @@ def check_a9_ocr_failure_keeps_segments() -> None:
         check("A9 失败后 segments.json 未被覆盖", seg.read_bytes() == before)
         check(
             "A9 失败时不写备份/原始备份",
-            not (hidden / "backup").exists() and not (hidden / "segments.orig.json").exists(),
+            not (hidden / "backup").exists()
+            and not (hidden / "segments.orig.json").exists(),
         )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -359,7 +366,11 @@ def check_a12_robustness() -> None:
             except ValueError:
                 check(f"A12 抽帧校验 {label}", True)
             except Exception as e:  # noqa: BLE001
-                check(f"A12 抽帧校验 {label}", False, f"{type(e).__name__} 而非 ValueError")
+                check(
+                    f"A12 抽帧校验 {label}",
+                    False,
+                    f"{type(e).__name__} 而非 ValueError",
+                )
     finally:
         shutil.rmtree(tmp2, ignore_errors=True)
 
@@ -458,7 +469,10 @@ def check_a12_robustness() -> None:
         out = _clamp_blur({"w": 100, "h": 100, "effect": eff})
         radius = int(out.split(":")[1])
         check(f"A12 异常强度 {eff!r} 归一", 1 <= radius <= 49, out)
-    check("A12 异常强度不与尺寸冲突", _clamp_blur({"w": 20, "h": 20, "effect": "blur:999"}) == "blur:9")
+    check(
+        "A12 异常强度不与尺寸冲突",
+        _clamp_blur({"w": 20, "h": 20, "effect": "blur:999"}) == "blur:9",
+    )
     check("A12 极小区域强度不为负", _clamp_strength(1, 1, 20) >= 1)
     check("A12 零尺寸强度不为负", _clamp_strength(0, 0, 20) >= 1)
 
@@ -486,18 +500,25 @@ def check_a12_robustness() -> None:
             abs(o[-1].end - (1.234 + span)) < 1e-9,
             f"{o[-1].end} vs {1.234 + span}",
         )
-    check("A12 拆句不重叠", all(
-        b.start >= a.start
-        for a, b in zip(
-            expand_long_segments([Segment(0.0, 3.0, src, tr="整")], c)[0],
-            expand_long_segments([Segment(0.0, 3.0, src, tr="整")], c)[0][1:],
-        )
-    ))
+    check(
+        "A12 拆句不重叠",
+        all(
+            b.start >= a.start
+            for a, b in zip(
+                expand_long_segments([Segment(0.0, 3.0, src, tr="整")], c)[0],
+                expand_long_segments([Segment(0.0, 3.0, src, tr="整")], c)[0][1:],
+            )
+        ),
+    )
 
     # 10) 无 on_error 的 App 也要回 JSON 错误,不能掐断连接
     app = webapp.App(
         object(),
-        [webapp.Route("POST", "/boom", lambda r: (_ for _ in ()).throw(ValueError("坏输入")))],
+        [
+            webapp.Route(
+                "POST", "/boom", lambda r: (_ for _ in ()).throw(ValueError("坏输入"))
+            )
+        ],
         ports=range(8831, 8840),
     )
     th = threading.Thread(target=app.serve_forever, daemon=True)
@@ -514,7 +535,11 @@ def check_a12_robustness() -> None:
                 raw = conn.getresponse().read()
                 check(f"A12 路由异常回 JSON {label}", b'"ok": false' in raw, raw[:60])
             except Exception as e:  # noqa: BLE001
-                check(f"A12 路由异常回 JSON {label}", False, f"{type(e).__name__} 连接被断")
+                check(
+                    f"A12 路由异常回 JSON {label}",
+                    False,
+                    f"{type(e).__name__} 连接被断",
+                )
     finally:
         app.shutdown()
 
@@ -530,12 +555,14 @@ def check_a12_robustness() -> None:
     )
     check("A12 归一化后句优先", spans[0][1] == 1.0, str(spans[0]))
     # 完全重叠:前面的被挤到 0 长度 -> 丢弃,只留最后一条
-    keep2, spans2, dropped2 = normalize_timeline([(0.0, 5.0), (0.0, 5.0)])
+    keep2, _spans2, dropped2 = normalize_timeline([(0.0, 5.0), (0.0, 5.0)])
     check("A12 完全重叠只留后句", keep2 == [1] and dropped2 == 1, f"{keep2} {dropped2}")
     # 空/单条
     check("A12 归一化空输入", normalize_timeline([]) == ([], [], 0))
     keep3, spans3, dropped3 = normalize_timeline([(0.0, 3.0)])
-    check("A12 归一化单条不变", keep3 == [0] and spans3 == [(0.0, 3.0)] and dropped3 == 0)
+    check(
+        "A12 归一化单条不变", keep3 == [0] and spans3 == [(0.0, 3.0)] and dropped3 == 0
+    )
 
     # 两个产物时间轴必须一致(否则同一份数据两种导出结果不同)
     ov_segs = [
@@ -554,9 +581,9 @@ def check_a12_robustness() -> None:
             f = line.split(",", 9)
             ass_spans.append((f[1], f[2]))
     bcc_spans = [
-        (b["from"], b["to"])
-        for b in json.loads(bp.read_text(encoding="utf-8"))["body"]
+        (b["from"], b["to"]) for b in json.loads(bp.read_text(encoding="utf-8"))["body"]
     ]
+
     def _ass_clock(t: str) -> float:
         h, m, sec = t.split(":")
         return int(h) * 3600 + int(m) * 60 + float(sec)
@@ -592,7 +619,6 @@ def check_a11_ocr_chain() -> None:
     from jpsub import handoff
     from jpsub.cache import TranslationCache
     from jpsub.ocr import BaiduOcrEngine
-    from jpsub.segment import Segment
 
     # 1) OCR 缓存:抽帧几何变了必须整批作废(帧名是序号,不含几何信息)
     tmp = Path(_tempfile.mkdtemp(prefix="jpsub_ocr_geo_"))
@@ -604,9 +630,12 @@ def check_a11_ocr_chain() -> None:
         pipeline._save_ocr_cache(cp, {"frame_000001.jpg": "A体裁剪的字"}, geo_a)
         check(
             "A11 同几何复用缓存",
-            pipeline._load_ocr_cache(cp, False, geo_a) == {"frame_000001.jpg": "A体裁剪的字"},
+            pipeline._load_ocr_cache(cp, False, geo_a)
+            == {"frame_000001.jpg": "A体裁剪的字"},
         )
-        check("A11 改 crop 后缓存作废", pipeline._load_ocr_cache(cp, False, geo_b) == {})
+        check(
+            "A11 改 crop 后缓存作废", pipeline._load_ocr_cache(cp, False, geo_b) == {}
+        )
         check("A11 改 fps 后缓存作废", pipeline._load_ocr_cache(cp, False, geo_c) == {})
         check(
             "A11 不传几何时跳过几何校验",
@@ -630,7 +659,10 @@ def check_a11_ocr_chain() -> None:
             ),
             encoding="utf-8",
         )
-        check("A11 无几何的旧缓存在几何校验下作废", pipeline._load_ocr_cache(old, False, geo_a) == {})
+        check(
+            "A11 无几何的旧缓存在几何校验下作废",
+            pipeline._load_ocr_cache(old, False, geo_a) == {},
+        )
         # 空 cache 也要落盘:几何变了但这一轮没有帧要识别,只有写出新 __meta__
         # 才能让旧几何的缓存彻底失效
         cp2 = tmp / "empty.json"
@@ -655,7 +687,10 @@ def check_a11_ocr_chain() -> None:
             h, sep = 300, self._SEP
             stride = h + sep
             rows = [
-                {"words": f"フレーム{f}の文字", "location": {"top": sep + f * stride + 10}}
+                {
+                    "words": f"フレーム{f}の文字",
+                    "location": {"top": sep + f * stride + 10},
+                }
                 for f in range(3)
             ]
             rows.append({"words": "1.", "location": {"top": sep + h + 5}})
@@ -698,7 +733,9 @@ def check_a11_ocr_chain() -> None:
             pipeline.ai.translate_texts_parallel = _ok
             txt = "何か言った。"
             got = pipeline.long_translate([(txt, txt)], {}, quiet=True, cache=cache)
-            check("A11 含双方括号的译文不被判废", got[txt] == "他说了[[什么]]", got[txt])
+            check(
+                "A11 含双方括号的译文不被判废", got[txt] == "他说了[[什么]]", got[txt]
+            )
             check("A11 含双方括号的译文进缓存", cache.get(txt) == "他说了[[什么]]")
         finally:
             pipeline.ai.translate_texts_parallel = real
@@ -765,7 +802,9 @@ def check_a11_ocr_chain() -> None:
                 pipeline.ai.translate_texts_parallel = real
             segs45 = handoff.read_segments(seg_file)
             joined = "".join(s.tr for s in segs45)
-            check("A11 translate --force 长文不沿用旧译文", "旧译文" not in joined, joined)
+            check(
+                "A11 translate --force 长文不沿用旧译文", "旧译文" not in joined, joined
+            )
             check("A11 translate --force 长文真的请求了 AI", bool(sent), str(sent))
         finally:
             shutil.rmtree(work45, ignore_errors=True)
@@ -810,10 +849,7 @@ def check_a11_ocr_chain() -> None:
         )
         check(
             "A11 时间轴连续无重叠",
-            all(
-                b.start >= a.end - 1e-6
-                for a, b in zip(expanded, expanded[1:])
-            ),
+            all(b.start >= a.end - 1e-6 for a, b in itertools.pairwise(expanded)),
             str([(e.start, e.end) for e in expanded]),
         )
     finally:
@@ -831,7 +867,9 @@ def check_a10_long_split() -> None:
         handoff.split_sents("「あ」。") == ["「あ」。"],
         str(handoff.split_sents("「あ」。")),
     )
-    check("A10 『引用』。 不拆碎标点", handoff.split_sents("『引用』。") == ["『引用』。"])
+    check(
+        "A10 『引用』。 不拆碎标点", handoff.split_sents("『引用』。") == ["『引用』。"]
+    )
     check(
         "A10 句中残段并入前句",
         handoff.split_sents("「あ」！次。") == ["「あ」", "！次。"],
@@ -839,7 +877,8 @@ def check_a10_long_split() -> None:
     )
     check(
         "A10 续接助词不拆(不回归)",
-        handoff.split_sents("「行くぞ」と言った。次だ。") == ["「行くぞ」と言った。", "次だ。"],
+        handoff.split_sents("「行くぞ」と言った。次だ。")
+        == ["「行くぞ」と言った。", "次だ。"],
     )
     check(
         "A10 漏闭引号仍就地拆(不回归)",
@@ -865,7 +904,9 @@ def check_a10_long_split() -> None:
     )
     check("A10 嵌套引号拼接保真", "".join(nested_parts) == nested)
     # 合法嵌套引用(全部配对)内层多句必须整段保留,不能被漏闭判据误拆
-    legal_nested = "「外側の説明『内側の引用です。もう一句あります。』その後の説明。終わり。」"
+    legal_nested = (
+        "「外側の説明『内側の引用です。もう一句あります。』その後の説明。終わり。」"
+    )
     check(
         "A10 合法嵌套整段保留",
         handoff.split_sents(legal_nested) == [legal_nested],
@@ -882,7 +923,10 @@ def check_a10_long_split() -> None:
     closing_after_cut = "「『A。B』C。"
     check(
         "A10 拆句后闭引号不二次切碎片",
-        all(not p.endswith("』") or len(p) > 4 for p in handoff.split_sents(closing_after_cut)),
+        all(
+            not p.endswith("』") or len(p) > 4
+            for p in handoff.split_sents(closing_after_cut)
+        ),
         str(handoff.split_sents(closing_after_cut)),
     )
     # OCR 把「…?」と 认成「…?と」,闭引号落到很远:该引号内整段会自动拆(实测 205 字一句)
@@ -921,7 +965,10 @@ def check_a10_long_split() -> None:
     punct = "「あ?!い" + "う" * 45 + "」次だ。"
     check(
         "A10 碎标点段不独立成句",
-        all(p.strip() not in ("!", "?", "！", "？", "」", "』") for p in handoff.split_sents(punct)),
+        all(
+            p.strip() not in ("!", "?", "！", "？", "」", "』")
+            for p in handoff.split_sents(punct)
+        ),
         str(handoff.split_sents(punct)),
     )
     check(
@@ -953,6 +1000,7 @@ def check_a10_long_split() -> None:
     orig = pipeline.ai.translate_texts_parallel
     txt = "そんなこと言われても困るんだよなあ"
     try:
+
         def _ok(todo, cfg, **kw):
             d = {k: "就算你这么说我也很为难啊" for k, _ in todo}
             if kw.get("on_batch"):
@@ -964,7 +1012,11 @@ def check_a10_long_split() -> None:
         try:
             cache = TranslationCache(tmp / "cache.json")
             got = pipeline.long_translate([(txt, txt)], {}, quiet=True, cache=cache)
-            check("A10 无句末标点的整条保留译文", got[txt] == "就算你这么说我也很为难啊", got[txt])
+            check(
+                "A10 无句末标点的整条保留译文",
+                got[txt] == "就算你这么说我也很为难啊",
+                got[txt],
+            )
             expanded, _n = pipeline.expand_long_segments(
                 [Segment(0.0, 2.0, txt, tr=got[txt])], cache
             )
@@ -997,12 +1049,20 @@ def check_a10_long_split() -> None:
         hidden = tmp / ".jpsub"
         hidden.mkdir(parents=True)
         handoff.write_segments(
-            [Segment(0.0, 3.0, "原文一句。", tr=None)], hidden / "segments.json", long=True
+            [Segment(0.0, 3.0, "原文一句。", tr=None)],
+            hidden / "segments.json",
+            long=True,
         )
         n = edit._save_rows(
             tmp,
             [
-                {"start": 0.0, "end": 1.0, "src": "已译句。", "text": "已译好。", "long": True},
+                {
+                    "start": 0.0,
+                    "end": 1.0,
+                    "src": "已译句。",
+                    "text": "已译好。",
+                    "long": True,
+                },
                 {
                     "start": 1.0,
                     "end": 2.0,
@@ -1010,7 +1070,13 @@ def check_a10_long_split() -> None:
                     "text": handoff.UNTRANSLATED_MARK,
                     "long": True,
                 },
-                {"start": 2.0, "end": 3.0, "src": "占位句。", "text": "[[占位句。]]", "long": True},
+                {
+                    "start": 2.0,
+                    "end": 3.0,
+                    "src": "占位句。",
+                    "text": "[[占位句。]]",
+                    "long": True,
+                },
             ],
             backup=False,
         )
@@ -1057,7 +1123,11 @@ def check_a13_prompt() -> None:
     单句批次曾把行号一起当译文收下。"""
     from jpsub import ai
 
-    check("A13 默认提示词在程序根 prompts/", ai.DEFAULT_PROMPT_FILE.is_file(), str(ai.DEFAULT_PROMPT_FILE))
+    check(
+        "A13 默认提示词在程序根 prompts/",
+        ai.DEFAULT_PROMPT_FILE.is_file(),
+        str(ai.DEFAULT_PROMPT_FILE),
+    )
     check(
         "A13 提示词目录就是程序根 prompts/",
         ai.DEFAULT_PROMPT_FILE.parent == settings.program_root() / "prompts",
@@ -1068,7 +1138,10 @@ def check_a13_prompt() -> None:
         not (Path(ai.__file__).resolve().parent / "prompts").exists(),
         str(Path(ai.__file__).resolve().parent / "prompts"),
     )
-    check("A13 voiceroid 提示词在程序根", (ai.DEFAULT_PROMPT_FILE.parent / "voiceroid.txt").is_file())
+    check(
+        "A13 voiceroid 提示词在程序根",
+        (ai.DEFAULT_PROMPT_FILE.parent / "voiceroid.txt").is_file(),
+    )
 
     zh = ai.system_prompt()
     for ph in ("{src}", "{tgt}", "{punct}"):
@@ -1091,12 +1164,32 @@ def check_a13_prompt() -> None:
             check(f"A13 缺失文件报错 {bad}", False, f"返回了 {len(tpl)} 字提示词")
 
     p = ai._parse_reply_lines
-    check("A13 单句全角逗号编号剥离", p("1，回家已经很晚了", 1) == ["回家已经很晚了"], str(p("1，回家已经很晚了", 1)))
-    check("A13 单句连字符编号剥离", p("1-回家已经很晚了", 1) == ["回家已经很晚了"], str(p("1-回家已经很晚了", 1)))
-    check("A13 多句全角逗号编号", p("1，一\n2，二", 2) == ["一", "二"], str(p("1，一\n2，二", 2)))
+    check(
+        "A13 单句全角逗号编号剥离",
+        p("1，回家已经很晚了", 1) == ["回家已经很晚了"],
+        str(p("1，回家已经很晚了", 1)),
+    )
+    check(
+        "A13 单句连字符编号剥离",
+        p("1-回家已经很晚了", 1) == ["回家已经很晚了"],
+        str(p("1-回家已经很晚了", 1)),
+    )
+    check(
+        "A13 多句全角逗号编号",
+        p("1，一\n2，二", 2) == ["一", "二"],
+        str(p("1，一\n2，二", 2)),
+    )
     check("A13 编号跳号仍作废", p("1 一\n3 三", 2) is None, str(p("1 一\n3 三", 2)))
-    check("A13 单句未译占位原样收下", p("1 [[未译]]", 1) == ["[[未译]]"], str(p("1 [[未译]]", 1)))
-    check("A13 译文自带数字不被误剥", p("1 3 年后的故事", 1) == ["3 年后的故事"], str(p("1 3 年后的故事", 1)))
+    check(
+        "A13 单句未译占位原样收下",
+        p("1 [[未译]]", 1) == ["[[未译]]"],
+        str(p("1 [[未译]]", 1)),
+    )
+    check(
+        "A13 译文自带数字不被误剥",
+        p("1 3 年后的故事", 1) == ["3 年后的故事"],
+        str(p("1 3 年后的故事", 1)),
+    )
     check(
         "A13 单句不以 1 开头时不剥",
         p("2 people showed up", 1) == ["2 people showed up"],
@@ -1169,7 +1262,9 @@ def check_a13_prompt() -> None:
     check("A13 空批次不崩溃", ai.translate_texts_parallel([], cfg, quiet=True) == {})
 
     seen_sys: dict[str, str] = {}
-    ai._chat = lambda msgs, _c, **_kw: seen_sys.setdefault("s", msgs[0]["content"]) and "1|木毛来了"
+    ai._chat = lambda msgs, _c, **_kw: (
+        seen_sys.setdefault("s", msgs[0]["content"]) and "1|木毛来了"
+    )
     try:
         ai.proofread([("ホモが来た", "木毛来了")], cfg, quiet=True, glossary=gl)
     finally:
@@ -1183,7 +1278,9 @@ def check_a13_prompt() -> None:
     # 内容审查整批被拒:必须落到未译占位。`_flush` 里 censored += 1 曾缺 nonlocal,
     # 走到这条分支就 UnboundLocalError,被线程池吞掉 → 整组句子既无译文也无占位。
     orig_censor = settings.CENSOR_RESET
-    ai._chat = lambda msgs, _c, **_kw: (_ for _ in ()).throw(ai.CensoredError("content_policy"))
+    ai._chat = lambda msgs, _c, **_kw: (_ for _ in ()).throw(
+        ai.CensoredError("content_policy")
+    )
     try:
         settings.CENSOR_RESET = True
         out_rej = ai.translate_texts_parallel(
@@ -1334,10 +1431,14 @@ def check_a16_inline_run_open_editor() -> None:
     orig = edit_mod.editor
     edit_mod.editor = lambda w: calls.append(Path(w))
     try:
-        base = dict(
-            extract=pipeline.ExtractRequest(video=work / "golden_case.mp4", work=work),
-            translate=pipeline.TranslateRequest(work=work),  # golden 全部已译,不发起翻译
-        )
+        base = {
+            "extract": pipeline.ExtractRequest(
+                video=work / "golden_case.mp4", work=work
+            ),
+            "translate": pipeline.TranslateRequest(
+                work=work
+            ),  # golden 全部已译,不发起翻译
+        }
         pipeline.finish(pipeline.RunRequest(open_editor=False, **base), work)
         check("A16 网页任务不打开调整器", calls == [], str(calls))
         pipeline.finish(pipeline.RunRequest(open_editor=True, **base), work)
@@ -1447,7 +1548,9 @@ def check_a18_long_off_uses_ocr_segments() -> None:
     pipeline.ai.translate_texts_parallel = _fake
     try:
         pipeline.translate(
-            pipeline.TranslateRequest(work=work, long=False, force=True, quiet=True, cfg=cfg)
+            pipeline.TranslateRequest(
+                work=work, long=False, force=True, quiet=True, cfg=cfg
+            )
         )
         check("A18 关掉长文后按 OCR 原始分段送翻", sent == [[src]], str(sent))
         after = handoff.read_segments(seg_file)
@@ -1473,7 +1576,9 @@ def check_a18_long_off_uses_ocr_segments() -> None:
         )
         sent.clear()
         pipeline.translate(
-            pipeline.TranslateRequest(work=work, long=False, force=True, quiet=True, cfg=cfg)
+            pipeline.TranslateRequest(
+                work=work, long=False, force=True, quiet=True, cfg=cfg
+            )
         )
         check(
             "A18 缺 orig 备份时保持现有段落照常翻",
@@ -1501,9 +1606,9 @@ def check_a19_selected_only_crop1_filter() -> None:
     # 真实掩膜固定 256×64(面积16384),阈值=800px:用 900 作"够字"、10 作"低字"
     size = (256, 64)
     spans = [
-        (0, 2, 2),    # key 够字(900),保留
-        (3, 5, 4),    # key 低字(10),但段内帧5有 900 -> 重选 key=5
-        (6, 8, 7),    # key 低字(15),段内全低 -> 整段跳过
+        (0, 2, 2),  # key 够字(900),保留
+        (3, 5, 4),  # key 低字(10),但段内帧5有 900 -> 重选 key=5
+        (6, 8, 7),  # key 低字(15),段内全低 -> 整段跳过
     ]
     masks = [mask(size, n) for n in (700, 800, 900, 10, 15, 900, 5, 15, 6)]
     out = pipeline._filter_low_text_spans(spans, masks)
@@ -1513,6 +1618,7 @@ def check_a19_selected_only_crop1_filter() -> None:
 
     # 基准比例×基准面积 = 原绝对阈值 800(证明归一化等价)
     from jpsub import frames as _frames
+
     base_area = _frames._DIFF_SIZE[0] * _frames._DIFF_SIZE[1]
     check("a19 归一化等价800px", abs(pipeline._LOW_TEXT_RATIO * base_area - 800) < 1e-9)
 
@@ -1522,12 +1628,18 @@ def check_a19_selected_only_crop1_filter() -> None:
     big = pipeline._filter_low_text_spans([(0, 0, 0)], [mask((512, 128), 900)])
     check("a19 基准掩膜900px够字保留", len(small) == 1, str(small))
     check("a19 大面积掩膜900px低字跳过", len(big) == 0, str(big))
-    check("a19 空masks不crash", pipeline._filter_low_text_spans([(0, 0, 0)], []) == [(0, 0, 0)])
+    check(
+        "a19 空masks不crash",
+        pipeline._filter_low_text_spans([(0, 0, 0)], []) == [(0, 0, 0)],
+    )
 
     # crop 1 判定:只认预设 1 的值,底部 crop / 任意值不命中
     full = (settings.CROP_PRESETS or {}).get("1")
     check("a19 crop1命中", pipeline._is_full_frame_crop(full) is True, str(full))
-    check("a19 底部crop不命中", pipeline._is_full_frame_crop("0.78:0.02:0.01:0.01") is False)
+    check(
+        "a19 底部crop不命中",
+        pipeline._is_full_frame_crop("0.78:0.02:0.01:0.01") is False,
+    )
     check("a19 无预设1时安全", pipeline._is_full_frame_crop("whatever") is False)
 
 

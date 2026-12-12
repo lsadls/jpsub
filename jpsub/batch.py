@@ -28,7 +28,12 @@ from queue import Empty
 
 from . import workdir
 
-_NO_STAGE_A = ("translate", "render", "status", "upload")  # 只收 work 的子命令,无下载/抽帧
+_NO_STAGE_A = (
+    "translate",
+    "render",
+    "status",
+    "upload",
+)  # 只收 work 的子命令,无下载/抽帧
 
 
 def _parse_line(line: str):
@@ -40,8 +45,21 @@ def _parse_line(line: str):
         if t.startswith("#"):
             tokens = tokens[:i]
             break
-    known = {"extract", "render", "run", "status", "translate", "text",
-             "mask", "maskapply", "voice", "edit", "home", "download", "upload"}
+    known = {
+        "extract",
+        "render",
+        "run",
+        "status",
+        "translate",
+        "text",
+        "mask",
+        "maskapply",
+        "voice",
+        "edit",
+        "home",
+        "download",
+        "upload",
+    }
     if tokens and not (tokens[0] in known or tokens[0].startswith("-s")):
         # 首个 token 不是子命令(裸 URL/视频 id/参数开头),自动视为 download
         tokens = ["download", *tokens]
@@ -113,9 +131,7 @@ def _prepare(line: str, q=None):
 
         # --burn 且已有 ASS:跳过整条流水线直接烧录(与 cli.run 一致),在进程池并行
         if getattr(ns, "burn", False):
-            work = Path(
-                getattr(ns, "work", None) or workdir.WorkDir.of(video).root
-            )
+            work = Path(getattr(ns, "work", None) or workdir.WorkDir.of(video).root)
             ass_path = getattr(ns, "output", None) or workdir.WorkDir.at(work).ass
             if Path(ass_path).exists():
                 from . import pipeline
@@ -164,7 +180,7 @@ def _prepare(line: str, q=None):
             encoding="utf-8",
         )
         return line, ns, str(video), str(work), len(frames), None
-    except BaseException:
+    except BaseException:  # noqa: BLE001 - 工作线程把异常打包成结果回传,不抛出
         return line, None, None, None, 0, traceback.format_exc()
 
 
@@ -330,7 +346,7 @@ def run_script(args) -> None:
                     board.update(line, "翻译/渲染")
                     ns.work = Path(work)
                     tr_futs[tr_pool.submit(_stage_c, ns, work)] = line
-                except Exception:
+                except Exception:  # noqa: BLE001 - 单条失败只影响该条,整批继续
                     ok = False
                     failed += 1
                     board.update(line, "失败", "见下方错误")
@@ -389,11 +405,17 @@ def _stage_c(ns, work):
 
         w = ns.work
         if not w.exists():
-            cand = workdir.WorkDir.output_root().root / w.name  # 裸条目名按 output/ 下的条目找
+            cand = (
+                workdir.WorkDir.output_root().root / w.name
+            )  # 裸条目名按 output/ 下的条目找
             if cand.is_dir():
                 w = cand
         return upload(
-            w, title=ns.title, desc=ns.desc, tags=ns.tags,
-            tid=ns.tid, delay=ns.delay,
+            w,
+            title=ns.title,
+            desc=ns.desc,
+            tags=ns.tags,
+            tid=ns.tid,
+            delay=ns.delay,
         )
     return _maybe_translate_render(ns, Path(work))

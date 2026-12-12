@@ -44,8 +44,11 @@ def test_shift_jis_no_bom() -> None:
     text, label = subtitle.decode_bytes(raw, "auto")
     check("A1", "\ufffd" not in text and "こんにちは世界" in text, f"编码={label}")
     parsed = subtitle.parse(text)
-    check("A22", len(parsed.entries) == 2 and parsed.entries[0].text == "こんにちは世界",
-          f"条目={len(parsed.entries)}")
+    check(
+        "A22",
+        len(parsed.entries) == 2 and parsed.entries[0].text == "こんにちは世界",
+        f"条目={len(parsed.entries)}",
+    )
 
 
 # ---------------------------------------------------------------- A2/A23
@@ -63,8 +66,11 @@ def test_prefix_fragments_merge() -> None:
     check("A2", len(groups) == 1 and len(groups[0]) == 3, f"组数={len(groups)}")
     flat = subtitle.flatten(groups, join_with="\\N", smart=True)
     e = flat[0]
-    check("A23", e.start == 1.0 and e.end == 5.0 and "もっと" in e.text,
-          f"{e.start}-{e.end} {e.text!r}")
+    check(
+        "A23",
+        e.start == 1.0 and e.end == 5.0 and "もっと" in e.text,
+        f"{e.start}-{e.end} {e.text!r}",
+    )
 
 
 # ---------------------------------------------------------------- A3/A24
@@ -113,8 +119,9 @@ def test_import_then_render() -> None:
         "2\n00:00:04,000 --> 00:00:06,000\nこんばんは\n\n",
         encoding="utf-8",
     )
-    seg_file, n = subtitle.import_to_work(srt, work, enc="auto", fmt=None, cap=None,
-                                          merge=False, layout=False)
+    seg_file, n = subtitle.import_to_work(
+        srt, work, enc="auto", fmt=None, cap=None, merge=False, layout=False
+    )
     check("A6", seg_file.is_file() and n == 2, f"{seg_file.name} n={n}")
     args = cli.parse_args(["render", str(work)])
     out = cli._render(args)
@@ -134,8 +141,12 @@ def test_export_srt_after_merge() -> None:
     flat = subtitle.flatten(groups, join_with="\\N")
     out = subtitle.to_srt(flat)
     check("A7", out.startswith("\ufeff"), "带 BOM")
-    check("A27", re.search(r"\d{2}:\d{2}:\d{2},\d{3} --> ", out) is not None
-          and out.count("-->") == len(flat), f"块数={out.count('-->')}")
+    check(
+        "A27",
+        re.search(r"\d{2}:\d{2}:\d{2},\d{3} --> ", out) is not None
+        and out.count("-->") == len(flat),
+        f"块数={out.count('-->')}",
+    )
 
 
 # ---------------------------------------------------------------- A8/B1 术语表
@@ -161,7 +172,11 @@ def test_glossary_prompt_constraint() -> None:
     ai._chat = fake_chat
     try:
         ai.translate_texts_parallel(
-            [("a", "ウッス!")], {}, glossary={"ウッス": "呜斯"}, quiet=True, concurrency=1
+            [("a", "ウッス!")],
+            {},
+            glossary={"ウッス": "呜斯"},
+            quiet=True,
+            concurrency=1,
         )
     finally:
         ai._chat = orig
@@ -175,7 +190,11 @@ def test_dual_protocol_parse() -> None:
     a = ai._parse_reply_lines('```json\n["甲","乙"]\n```', 2)
     b = ai._parse_reply_lines("甲%%乙", 2)
     c = ai._parse_reply_lines("1 甲\n2 乙", 2)
-    check("A9", a == ["甲", "乙"] and b == ["甲", "乙"] and c == ["甲", "乙"], f"{a} {b} {c}")
+    check(
+        "A9",
+        a == ["甲", "乙"] and b == ["甲", "乙"] and c == ["甲", "乙"],
+        f"{a} {b} {c}",
+    )
 
 
 # ---------------------------------------------------------------- A10/B3 回显
@@ -188,6 +207,7 @@ def test_echo_detection() -> None:
 
 def test_echo_blocks_write() -> None:
     import jpsub.settings as st
+
     st.BATCH_SIZE, st.BATCH_CHAR_TARGET = 2, 99999
 
     def echo(msgs, cfg, **_kw):
@@ -199,13 +219,19 @@ def test_echo_blocks_write() -> None:
     try:
         srcs = ["こんにちは", "世界です", "テスト", "おはよう"]
         res = ai.translate_texts_parallel(
-            [(s, s) for s in srcs], {"api_base": "x", "api_key": "k", "model": "m"},
-            concurrency=1, quiet=True, group_batch=2)
+            [(s, s) for s in srcs],
+            {"api_base": "x", "api_key": "k", "model": "m"},
+            concurrency=1,
+            quiet=True,
+            group_batch=2,
+        )
     finally:
         ai._chat = saved
-    check("A10", all(v == handoff.UNTRANSLATED_MARK for v in res.values()),
-          "回显批记未译,不写原文当译文")
-
+    check(
+        "A10",
+        all(v == handoff.UNTRANSLATED_MARK for v in res.values()),
+        "回显批记未译,不写原文当译文",
+    )
 
     # 缩小批处理:仅多行请求回显、单行请求正常翻译时,应逐句重试取到真译文
     def echo_multiline(msgs, cfg, **_kw):
@@ -217,17 +243,25 @@ def test_echo_blocks_write() -> None:
     ai._chat = echo_multiline
     try:
         res2 = ai.translate_texts_parallel(
-            [(s, s) for s in srcs], {"api_base": "x", "api_key": "k", "model": "m"},
-            concurrency=1, quiet=True, group_batch=2)
+            [(s, s) for s in srcs],
+            {"api_base": "x", "api_key": "k", "model": "m"},
+            concurrency=1,
+            quiet=True,
+            group_batch=2,
+        )
     finally:
         ai._chat = saved
-    check("A10", all(v == "译_" + k.split("\n")[0] for k, v in res2.items()),
-          "回显批缩小批处理后取到逐句真译文")
+    check(
+        "A10",
+        all(v == "译_" + k.split("\n")[0] for k, v in res2.items()),
+        "回显批缩小批处理后取到逐句真译文",
+    )
 
 
 # ---------------------------------------------------------------- A11/B4 续翻
 def test_resume_skips_done() -> None:
     import jpsub.settings as st
+
     st.BATCH_SIZE, st.BATCH_CHAR_TARGET = 5, 99999
     srcs = [f"句{i}" for i in range(10)]
     calls: list[tuple[str, ...]] = []
@@ -242,9 +276,13 @@ def test_resume_skips_done() -> None:
     saved = ai._chat
     ai._chat = flaky
     try:
-        r1 = ai.translate_texts_parallel([(s, s) for s in srcs],
-                                         {"api_base": "x", "api_key": "k", "model": "m"},
-                                         concurrency=1, quiet=True, group_batch=2)
+        r1 = ai.translate_texts_parallel(
+            [(s, s) for s in srcs],
+            {"api_base": "x", "api_key": "k", "model": "m"},
+            concurrency=1,
+            quiet=True,
+            group_batch=2,
+        )
     finally:
         ai._chat = saved
     failed = [k for k, v in r1.items() if v == handoff.UNTRANSLATED_MARK]
@@ -264,9 +302,13 @@ def test_resume_skips_done() -> None:
     saved = ai._chat
     ai._chat = flaky
     try:
-        ai.translate_texts_parallel([(s, s) for s in todo],
-                                    {"api_base": "x", "api_key": "k", "model": "m"},
-                                    concurrency=1, quiet=True, group_batch=2)
+        ai.translate_texts_parallel(
+            [(s, s) for s in todo],
+            {"api_base": "x", "api_key": "k", "model": "m"},
+            concurrency=1,
+            quiet=True,
+            group_batch=2,
+        )
     finally:
         ai._chat = saved
     sent = [t for c in calls for t in c]
@@ -284,18 +326,26 @@ def test_proofread_keeps_timeline() -> None:
     saved = ai._chat
     ai._chat = partial
     try:
-        out = ai.proofread(rows, {"api_base": "x", "api_key": "k", "model": "m"},
-                           batch_size=10, quiet=True)
+        out = ai.proofread(
+            rows,
+            {"api_base": "x", "api_key": "k", "model": "m"},
+            batch_size=10,
+            quiet=True,
+        )
     finally:
         ai._chat = saved
-    check("A12", out[0] == "新译1" and out[1] == "旧译2" and out[2] == "旧译3", f"{out}")
+    check(
+        "A12", out[0] == "新译1" and out[1] == "旧译2" and out[2] == "旧译3", f"{out}"
+    )
 
     # 时间轴不变:校对只动 text,不动 start/end
     work = tmpdir() / "pf"
     work.mkdir()
     srt = tmpdir() / "b.srt"
     srt.write_text("1\n00:00:01,000 --> 00:00:02,000\n原文\n\n", encoding="utf-8")
-    seg_file, _ = subtitle.import_to_work(srt, work, enc="auto", fmt=None, cap=None, merge=False)
+    seg_file, _ = subtitle.import_to_work(
+        srt, work, enc="auto", fmt=None, cap=None, merge=False
+    )
     segs = handoff.read_segments(seg_file)
     for s in segs:  # 校对需要已有译文
         s.tr = "旧译_" + s.text
@@ -325,30 +375,45 @@ def test_proofread_keeps_timeline() -> None:
 def test_usage_persisted() -> None:
     aiassist.clear_usage()
     # cached_tokens 位于 usage.prompt_tokens_details.cached_tokens(OpenAI 结构)
-    aiassist.record_usage({"prompt_tokens": 1000, "completion_tokens": 500,
-                           "prompt_tokens_details": {"cached_tokens": 200}})
+    aiassist.record_usage(
+        {
+            "prompt_tokens": 1000,
+            "completion_tokens": 500,
+            "prompt_tokens_details": {"cached_tokens": 200},
+        }
+    )
     # 模拟「重启」:重新从磁盘读
     data = aiassist.load_usage()
     s = aiassist.usage_summary(data)
-    check("A13", data["prompt_tokens"] == 1000 and data["completion_tokens"] == 500,
-          f"{data}")
+    check(
+        "A13",
+        data["prompt_tokens"] == 1000 and data["completion_tokens"] == 500,
+        f"{data}",
+    )
     check("A19", "1000" in s and "500" in s, s.replace("\n", " / "))
     # 费用:200*0.02 + (1000-200)*1.0 + 500*2.0 = 1804 /1e6
-    expect_cost = (200 * aiassist.PRICE_HIT + (1000 - 200) * aiassist.PRICE_IN
-                   + 500 * aiassist.PRICE_OUT) / 1e6
+    expect_cost = (
+        200 * aiassist.PRICE_HIT
+        + (1000 - 200) * aiassist.PRICE_IN
+        + 500 * aiassist.PRICE_OUT
+    ) / 1e6
     check("A13", abs(data["cost"] - expect_cost) < 1e-12, f"cost={data['cost']}")
     aiassist.clear_usage()
 
 
 # ---------------------------------------------------------------- A14/A20/A21 HTML 错误页
 def test_html_error_readable() -> None:
-    page = ("<html><head><title>502 Bad Gateway</title></head>"
-            "<body><h1>502 Bad Gateway</h1></body></html>")
+    page = (
+        "<html><head><title>502 Bad Gateway</title></head>"
+        "<body><h1>502 Bad Gateway</h1></body></html>"
+    )
     msg = aiassist.readable_http_error(502, page, "Bad Gateway")
     check("A20", "<html>" not in msg and "网关" in msg, msg)
 
-    cf = ("<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title>"
-          "</head><body>cf-ray: abc123 Just a moment...</body></html>")
+    cf = (
+        "<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title>"
+        "</head><body>cf-ray: abc123 Just a moment...</body></html>"
+    )
     msg2 = aiassist.readable_http_error(403, cf, "Forbidden")
     check("A21", "Cloudflare" in msg2 or "拦截" in msg2, msg2)
 
@@ -360,23 +425,28 @@ def test_html_error_readable() -> None:
     class _Opener:
         def open(self, req, timeout=None):
             raise urllib.error.HTTPError(
-                "http://x", 502, "Bad Gateway", {},
-                io.BytesIO(page.encode()))
+                "http://x", 502, "Bad Gateway", {}, io.BytesIO(page.encode())
+            )
 
     saved = urllib.request.build_opener
     urllib.request.build_opener = lambda *a, **k: _Opener()
     try:
-        ai._chat([{"role": "system", "content": "s"},
-                  {"role": "user", "content": "u"}],
-                 {"api_base": "http://x", "api_key": "k", "model": "m"},
-                 retries=1, quiet=True)
+        ai._chat(
+            [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
+            {"api_base": "http://x", "api_key": "k", "model": "m"},
+            retries=1,
+            quiet=True,
+        )
         raised = None
     except Exception as e:  # noqa: BLE001
         raised = str(e)
     finally:
         urllib.request.build_opener = saved
-    check("A14", raised is not None and "<html>" not in raised and "网关" in raised,
-          str(raised))
+    check(
+        "A14",
+        raised is not None and "<html>" not in raised and "网关" in raised,
+        str(raised),
+    )
 
 
 # ---------------------------------------------------------------- A15 三组配置全在 .env
@@ -384,8 +454,12 @@ def test_env_profile_config() -> None:
     """3 组端点/密钥/模型平铺在 .env,AI_PROFILE 选当前组;无预设 JSON。"""
     check("A15", not hasattr(aiassist, "get_preset"), "预设 API 应已删除")
     check("A15", not hasattr(aiassist, "preset_path"), "预设文件路径应已删除")
-    keys = [*settings.profile_keys(1), *settings.profile_keys(2),
-            *settings.profile_keys(3), "AI_PROFILE"]
+    keys = [
+        *settings.profile_keys(1),
+        *settings.profile_keys(2),
+        *settings.profile_keys(3),
+        "AI_PROFILE",
+    ]
     saved = {k: getattr(settings, k) for k in keys}
     saved_root = settings.program_root
     tmp = Path(tempfile.mkdtemp(prefix="port-profiles-"))
@@ -397,18 +471,28 @@ def test_env_profile_config() -> None:
             setattr(settings, model, f"model-{tag}")
         settings.AI_PROFILE = 2
         settings.apply_profile()
-        check("A15", (settings.API_BASE, settings.MODEL) == ("http://b/v1", "model-b"),
-              f"{settings.API_BASE} {settings.MODEL}")
+        check(
+            "A15",
+            (settings.API_BASE, settings.MODEL) == ("http://b/v1", "model-b"),
+            f"{settings.API_BASE} {settings.MODEL}",
+        )
         cfg = ai.resolve_config()
-        check("A15", (cfg["api_base"], cfg["api_key"], cfg["model"])
-              == ("http://b/v1", "key-b", "model-b"), str(cfg))
+        check(
+            "A15",
+            (cfg["api_base"], cfg["api_key"], cfg["model"])
+            == ("http://b/v1", "key-b", "model-b"),
+            str(cfg),
+        )
         settings.AI_PROFILE = 3
         settings.apply_profile()
         check("A15", ai.resolve_config()["model"] == "model-c", "切换组即换生效配置")
         os.environ.pop("JPSUB_API_BASE", None)
         cfg2 = ai.resolve_config(api_base="http://cli/v1")
-        check("A15", cfg2["api_base"] == "http://cli/v1" and cfg2["model"] == "model-c",
-              "显式参数只覆盖单个字段")
+        check(
+            "A15",
+            cfg2["api_base"] == "http://cli/v1" and cfg2["model"] == "model-c",
+            "显式参数只覆盖单个字段",
+        )
         os.environ["JPSUB_MODEL"] = "os-model"
         check("A15", ai.resolve_config()["model"] == "os-model", "环境变量优先于 .env")
         os.environ.pop("JPSUB_MODEL", None)
@@ -417,18 +501,33 @@ def test_env_profile_config() -> None:
 
         # 写回:三组只在 .env 里,别的行不动
         env = tmp / ".env"
-        env.write_text('X_KEEP = "keep"\nAPI_BASE = "http://old/v1"\n', encoding="utf-8")
+        env.write_text(
+            'X_KEEP = "keep"\nAPI_BASE = "http://old/v1"\n', encoding="utf-8"
+        )
         settings.program_root = lambda: tmp
         settings.save_env_profiles(
-            [{"slot": 1, "api_base": "http://n1/v1", "api_key": "n1", "model": "m1"},
-             {"slot": 2, "api_base": "http://n2/v1", "api_key": "n2", "model": "m2"},
-             {"slot": 3, "api_base": "", "api_key": "", "model": ""}], 2)
+            [
+                {"slot": 1, "api_base": "http://n1/v1", "api_key": "n1", "model": "m1"},
+                {"slot": 2, "api_base": "http://n2/v1", "api_key": "n2", "model": "m2"},
+                {"slot": 3, "api_base": "", "api_key": "", "model": ""},
+            ],
+            2,
+        )
         text = env.read_text(encoding="utf-8")
-        check("A15", 'API_BASE = "http://n1/v1"' in text and 'API_BASE_2 = "http://n2/v1"' in text
-              and 'AI_PROFILE = "2"' in text and 'MODEL_3 = ""' in text, text)
+        check(
+            "A15",
+            'API_BASE = "http://n1/v1"' in text
+            and 'API_BASE_2 = "http://n2/v1"' in text
+            and 'AI_PROFILE = "2"' in text
+            and 'MODEL_3 = ""' in text,
+            text,
+        )
         check("A15", 'X_KEEP = "keep"' in text, "别的配置行不动")
-        check("A15", settings.current_profile() == 2 and settings.MODEL == "m2",
-              "写回后立即生效")
+        check(
+            "A15",
+            settings.current_profile() == 2 and settings.MODEL == "m2",
+            "写回后立即生效",
+        )
     finally:
         settings.program_root = saved_root
         for k, v in saved.items():
@@ -439,8 +538,16 @@ def test_env_profile_config() -> None:
 
 # ---------------------------------------------------------------- A16 自动角色名
 def test_auto_name_candidates() -> None:
-    texts = ["拓也", "拓也", "拓也", "これは普通の長い台詞です",
-             "香織", "香織", "香織", "そうだね"]
+    texts = [
+        "拓也",
+        "拓也",
+        "拓也",
+        "これは普通の長い台詞です",
+        "香織",
+        "香織",
+        "香織",
+        "そうだね",
+    ]
     cands = aiassist.auto_name_candidates(texts, top=30)
     check("A16", "拓也" in cands and "香織" in cands, f"{cands}")
     check("A16", not any(len(c) > 12 for c in cands), "无长句候选")

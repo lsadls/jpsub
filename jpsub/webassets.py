@@ -64,13 +64,19 @@ def read_text(name: str) -> str:
 
 
 def ctype(name: str) -> str:
-    return _CTYPES.get(PurePosixPath(str(name)).suffix.lower(), "application/octet-stream")
+    return _CTYPES.get(
+        PurePosixPath(str(name)).suffix.lower(), "application/octet-stream"
+    )
 
 
 def exists(name: str) -> bool:
     try:
-        return resources.files(__package__).joinpath(WEB_DIR, _resolve(name).as_posix()).is_file()
-    except (ValueError, ModuleNotFoundError):
+        return (
+            resources.files(__package__)
+            .joinpath(WEB_DIR, _resolve(name).as_posix())
+            .is_file()
+        )
+    except ValueError, ModuleNotFoundError:
         return False
 
 

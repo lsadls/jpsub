@@ -190,6 +190,7 @@ def ocr_dedup(
         if k not in path_of:
             path_of[k] = p
             uniq.append(k)
+
     def _item(i: int, t: str) -> None:
         if on_text:
             on_text(path_of[uniq[i]], t)
@@ -326,9 +327,7 @@ def _ocr_cache_meta(geom: dict | None = None) -> dict:
     return meta
 
 
-def _load_ocr_cache(
-    path: Path | None, force: bool, geom: dict | None = None
-) -> dict:
+def _load_ocr_cache(path: Path | None, force: bool, geom: dict | None = None) -> dict:
     """读工作目录 OCR 缓存;--force 忽略;元数据(引擎/语言/抽帧几何)不符则作废。
 
     geom 传入时要求缓存里的几何完全一致(缺 geom 键的旧缓存也作废);不传时跳过
@@ -338,7 +337,7 @@ def _load_ocr_cache(
         return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except json.JSONDecodeError, OSError:
         return {}
     meta = data.get("__meta__") if isinstance(data, dict) else None
     want = {k: v for k, v in _ocr_cache_meta(geom).items() if k != "v"}
@@ -363,9 +362,7 @@ def _load_ocr_cache(
     return data
 
 
-def _save_ocr_cache(
-    path: Path | None, cache: dict, geom: dict | None = None
-) -> None:
+def _save_ocr_cache(path: Path | None, cache: dict, geom: dict | None = None) -> None:
     # 空 cache 也要落盘:几何变了而这一轮没有帧要识别时,只有写出新 __meta__
     # 才能让旧几何的缓存彻底失效,否则文件里留着旧 meta 会被下次误读
     if not path:
@@ -382,7 +379,7 @@ def ocr_segments(
 ) -> tuple[list[segment.Segment], list[Path]]:
     """抽帧 -> 筛选 -> OCR。返回 (字幕段列表, 真正送入 OCR 的帧路径)。"""
     t0 = time.monotonic()
-    paths, spans, masks, cores, frame_dur, offset = select_keyframes(req, extract_dir)
+    paths, spans, masks, _cores, frame_dur, offset = select_keyframes(req, extract_dir)
     key_idx = [k for _, _, k in spans]
     # 无字帧靠 predict 内部跳过 rec,空文本在 build_segments 里被丢弃,无需额外检测
     # OCR 缓存:已识别过的帧序号/文本存工作目录,重跑时直接复用(--force 时忽略,全部重识别)。
@@ -413,7 +410,9 @@ def ocr_segments(
         ocr_cache[p.name] = _cache_val(text)
         _save_ocr_cache(ocr_cache_path, ocr_cache, geom)
 
-    fresh = ocr_dedup(engine, todo, on_text=_flush, progress=req.progress) if todo else []
+    fresh = (
+        ocr_dedup(engine, todo, on_text=_flush, progress=req.progress) if todo else []
+    )
     for (mask, p), text in zip(todo, fresh):
         ocr_cache[p.name] = _cache_val(text)
     _save_ocr_cache(ocr_cache_path, ocr_cache, geom)
@@ -463,7 +462,9 @@ def vision_segments(
 
     t0 = time.monotonic()
     quiet = req.quiet
-    paths, spans, masks, cores, frame_dur, offset = select_keyframes(req, extract_dir, quiet)
+    paths, spans, _masks, _cores, frame_dur, offset = select_keyframes(
+        req, extract_dir, quiet
+    )
     key_idx = [k for _, _, k in spans]
     key_paths = [paths[k] for k in key_idx]
     wd = workdir.WorkDir.at(work) if work else None
@@ -526,7 +527,7 @@ def vision_segments(
 
     # 逐帧 (时间, 原文, 译文):段边界沿用停顿触发的结果
     entries: list[tuple[float, str, str]] = []
-    for (s, e, k) in spans:
+    for s, e, k in spans:
         src, tr = cache.get(paths[k].name, ["", ""])
         for i in range(s, e + 1):
             entries.append((offset + i * frame_dur, src, tr))
@@ -975,7 +976,8 @@ _LOW_TEXT_RATIO = 800 / (frames._DIFF_SIZE[0] * frames._DIFF_SIZE[1])
 
 
 def _filter_low_text_spans(
-    spans: list[tuple[int, int, int]], masks: list,
+    spans: list[tuple[int, int, int]],
+    masks: list,
 ) -> list[tuple[int, int, int]]:
     """crop 1 下滤掉标题/空镜/淡入帧:段 key 掩膜像素低于阈值时,
     段内有够字的帧就把 key 重选到该帧(不丢正文),否则整段不产出。
@@ -990,7 +992,7 @@ def _filter_low_text_spans(
         if px[k] >= threshold:
             out.append((s, e, k))
             continue
-        seg = px[s:e + 1]
+        seg = px[s : e + 1]
         best = max(seg)
         if best >= threshold:
             out.append((s, e, s + seg.index(best)))  # 段内有正文,重选 key
@@ -1046,7 +1048,9 @@ def extract(req: ExtractRequest) -> Path:
             else:
                 saved_frames = all_frames
             keep.mkdir(parents=True, exist_ok=True)
-            for stale in list(keep.glob("frame_*.jpg")) + list(keep.glob("frame_*.webp")):
+            for stale in list(keep.glob("frame_*.jpg")) + list(
+                keep.glob("frame_*.webp")
+            ):
                 stale.unlink()
             for fp in saved_frames:
                 shutil.copy2(fp, keep / fp.name)
@@ -1272,7 +1276,9 @@ def translate(req: TranslateRequest) -> Path:
             if "额度不足" in str(e):
                 _expand_and_write()  # 已翻译的单句都在缓存里,先展开落盘
                 _persist()  # 已翻译部分先落盘,充值后可续翻
-                raise SystemExit(f"\n提醒:{e}(已翻译部分已写回 segments,可充值后续翻)") from None
+                raise SystemExit(
+                    f"\n提醒:{e}(已翻译部分已写回 segments,可充值后续翻)"
+                ) from None
             raise
         _expand_and_write()  # long 产物直接保存拆句版本
         _persist()
@@ -1291,7 +1297,9 @@ def translate(req: TranslateRequest) -> Path:
     except RuntimeError as e:
         if "额度不足" in str(e):
             _persist()  # 已翻译部分先落盘,充值后可续翻
-            raise SystemExit(f"\n提醒:{e}(已翻译部分已写回 segments,可充值后续翻)") from None
+            raise SystemExit(
+                f"\n提醒:{e}(已翻译部分已写回 segments,可充值后续翻)"
+            ) from None
         raise
     _persist()
     return seg_file
@@ -1353,9 +1361,7 @@ def run(req: RunRequest) -> Path:
     """整条链路:已有 ASS 且要求烧录时直接烧录,否则先 extract 再交给 finish。"""
     video = req.extract.video
     work = (
-        Path(req.extract.work)
-        if req.extract.work
-        else workdir.WorkDir.of(video).root
+        Path(req.extract.work) if req.extract.work else workdir.WorkDir.of(video).root
     )
     # 已有 ASS 且要求烧录:跳过流水线直接烧录
     if req.burn and not req.extract.force:
@@ -1396,10 +1402,7 @@ def finish(req: RunRequest, work: Path) -> Path:
     # 单视频:不自动渲染,打开浏览器译文调整器,由用户确认后点「生成字幕」
     if not req.open_editor:
         # 网页内联任务:不阻塞任务线程,用户用主页「编辑」按钮打开调整器
-        print(
-            f"翻译完成{tr_dur},"
-            "点主页「编辑」可打开译文调整器确认后生成字幕"
-        )
+        print(f"翻译完成{tr_dur},点主页「编辑」可打开译文调整器确认后生成字幕")
         return work
     from .edit import editor
 

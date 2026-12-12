@@ -11,10 +11,10 @@ from __future__ import annotations
 
 import json
 import shutil
-import time
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -75,16 +75,45 @@ def check_interface() -> None:
         check(f"A1 workdir 公开 {sym}", hasattr(workdir, sym))
     w = workdir.WorkDir.at("/tmp/x")
     for attr in (
-        "root", "name", "stem", "hidden", "segments", "segments_orig", "cache",
-        "comment", "masks", "ocr_cache", "crop_file", "style", "backups", "info",
-        "cover", "ass",
+        "root",
+        "name",
+        "stem",
+        "hidden",
+        "segments",
+        "segments_orig",
+        "cache",
+        "comment",
+        "masks",
+        "ocr_cache",
+        "crop_file",
+        "style",
+        "backups",
+        "info",
+        "cover",
+        "ass",
     ):
         check(f"A1 WorkDir.{attr}", hasattr(w, attr))
     for meth in (
-        "of", "at", "default", "named", "output_root", "is_work",
-        "exists", "ensure", "video", "product", "tags", "read_crop",
-        "resolve_crop", "read_segments", "write_segments", "save_orig",
-        "restore_from_orig", "backup", "backup_names", "backup_src",
+        "of",
+        "at",
+        "default",
+        "named",
+        "output_root",
+        "is_work",
+        "exists",
+        "ensure",
+        "video",
+        "product",
+        "tags",
+        "read_crop",
+        "resolve_crop",
+        "read_segments",
+        "write_segments",
+        "save_orig",
+        "restore_from_orig",
+        "backup",
+        "backup_names",
+        "backup_src",
     ):
         check(f"A1 WorkDir.{meth}()", callable(getattr(w, meth, None)))
 
@@ -103,13 +132,15 @@ def check_interface() -> None:
 
 def check_isolation() -> None:
     code = (
-        "import sys; sys.path.insert(0, %r); import jpsub.workdir;"
+        f"import sys; sys.path.insert(0, {str(ROOT)!r}); import jpsub.workdir;"
         "bad=[m for m in ('jpsub.cli','jpsub.home','jpsub.mask','jpsub.edit',"
         "'jpsub.webapp','jpsub.pipeline') if m in sys.modules];"
-        "print('LEAK', bad) if bad else print('CLEAN')" % str(ROOT)
+        "print('LEAK', bad) if bad else print('CLEAN')"
     )
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
-    check("A1 导入 workdir 不引入上层模块", r.stdout.strip() == "CLEAN", r.stdout.strip())
+    check(
+        "A1 导入 workdir 不引入上层模块", r.stdout.strip() == "CLEAN", r.stdout.strip()
+    )
 
 
 # ---- A2:迁移彻底性 ----
@@ -117,19 +148,46 @@ def check_isolation() -> None:
 
 REMOVED = {
     "jpsub/utils.py": [
-        "output_root", "default_work", "work_of", "work_of_name", "find_video",
-        "named_video", "load_tags", "backup", "backup_names", "backup_src",
+        "output_root",
+        "default_work",
+        "work_of",
+        "work_of_name",
+        "find_video",
+        "named_video",
+        "load_tags",
+        "backup",
+        "backup_names",
+        "backup_src",
     ],
     "jpsub/handoff.py": [
-        "hidden_dir", "seg_path", "orig_path", "cache_path", "comment_path",
-        "masks_path", "ocr_cache_path", "crop_path", "style_path", "backup_dir",
-        "item_stem", "save_orig", "restore_from_orig",
+        "hidden_dir",
+        "seg_path",
+        "orig_path",
+        "cache_path",
+        "comment_path",
+        "masks_path",
+        "ocr_cache_path",
+        "crop_path",
+        "style_path",
+        "backup_dir",
+        "item_stem",
+        "save_orig",
+        "restore_from_orig",
     ],
     "jpsub/pipeline.py": ["ass_path", "product_out", "read_work_crop", "resolve_crop"],
     "jpsub/cli.py": [
-        "_output_root", "_default_work", "_work_of", "_ass_path", "_find_ass",
-        "_find_video", "_product_out", "_read_crop", "_backup", "_backup_names",
-        "_backup_src", "_load_tags",
+        "_output_root",
+        "_default_work",
+        "_work_of",
+        "_ass_path",
+        "_find_ass",
+        "_find_video",
+        "_product_out",
+        "_read_crop",
+        "_backup",
+        "_backup_names",
+        "_backup_src",
+        "_load_tags",
     ],
 }
 
@@ -149,13 +207,26 @@ def check_removed() -> None:
         for n in names
     )
     r = subprocess.run(
-        ["grep", "-rnE", pat, "--include=*.py", str(ROOT / "jpsub"), str(ROOT / "tests")],
+        [
+            "grep",
+            "-rnE",
+            pat,
+            "--include=*.py",
+            str(ROOT / "jpsub"),
+            str(ROOT / "tests"),
+        ],
         capture_output=True,
         text=True,
     )
-    hits = [ln for ln in r.stdout.splitlines() if "/workdir.py" not in ln and "/verify_workdir.py" not in ln]
+    hits = [
+        ln
+        for ln in r.stdout.splitlines()
+        if "/workdir.py" not in ln and "/verify_workdir.py" not in ln
+    ]
     check("A2 全仓无被删符号的引用", not hits, hits[0] if hits else "")
-    check("A2 mask 不再用 parent.parent 反推", "parent.parent" not in src("jpsub/mask.py"))
+    check(
+        "A2 mask 不再用 parent.parent 反推", "parent.parent" not in src("jpsub/mask.py")
+    )
 
 
 # ---- A3:布局等价(与改动前快照逐项比对) ----
@@ -168,6 +239,7 @@ def check_golden() -> None:
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
     root = Path(tempfile.mkdtemp(prefix="wdverify-"))
     try:
+
         def mk(path: Path, files=(), dirs=()) -> Path:
             path.mkdir(parents=True, exist_ok=True)
             for d in dirs:
@@ -178,7 +250,11 @@ def check_golden() -> None:
 
         out = mk(root / "output")
         cases = {
-            "full": mk(out / "条目A_sm12345", ["info.txt", "cover.jpg", "条目A_sm12345.mp4", "条目A_sm12345.ass"], [".jpsub"]),
+            "full": mk(
+                out / "条目A_sm12345",
+                ["info.txt", "cover.jpg", "条目A_sm12345.mp4", "条目A_sm12345.ass"],
+                [".jpsub"],
+            ),
             "hidden_only": mk(out / "条目B", ["条目B.mp4"], [".jpsub"]),
             "info_only": mk(out / "条目C", ["info.txt", "条目C.mp4"]),
             "segments_only": mk(out / "条目D", ["segments.json", "v.mp4"]),
@@ -206,13 +282,29 @@ def check_golden() -> None:
             for v in sorted(d.glob("*.mp4")):
                 got_video[f"{name}:{rel(v)}"] = rel(WorkDir.of(v).root)
         got_video["loose:output/散.mp4"] = rel(WorkDir.of(out / "散.mp4").root)
-        check("A3 视频 → 工作目录判定与改动前一致", got_video == golden["video_cases"],
-              str({k: (v, golden["video_cases"].get(k)) for k, v in got_video.items()
-                   if golden["video_cases"].get(k) != v}))
+        check(
+            "A3 视频 → 工作目录判定与改动前一致",
+            got_video == golden["video_cases"],
+            str(
+                {
+                    k: (v, golden["video_cases"].get(k))
+                    for k, v in got_video.items()
+                    if golden["video_cases"].get(k) != v
+                }
+            ),
+        )
 
         # 布局
         got_layout = {}
-        for name in ("full", "hidden_only", "info_only", "segments_only", "cover_only", "bare_video", "empty_dir"):
+        for name in (
+            "full",
+            "hidden_only",
+            "info_only",
+            "segments_only",
+            "cover_only",
+            "bare_video",
+            "empty_dir",
+        ):
             w = cases[name]
             wd = WorkDir.at(w)
             got_layout[name] = {
@@ -235,28 +327,52 @@ def check_golden() -> None:
                 "is_work_broad": WorkDir.is_work(w),
             }
         diffs = {
-            case: {k: (v, golden["layout"][case].get(k)) for k, v in got.items()
-                   if golden["layout"][case].get(k) != v}
+            case: {
+                k: (v, golden["layout"][case].get(k))
+                for k, v in got.items()
+                if golden["layout"][case].get(k) != v
+            }
             for case, got in got_layout.items()
         }
         diffs = {k: v for k, v in diffs.items() if v}
-        check("A3 布局(11 个内部路径/ASS/视频/标签/判定)与改动前一致", not diffs, str(diffs)[:400])
+        check(
+            "A3 布局(11 个内部路径/ASS/视频/标签/判定)与改动前一致",
+            not diffs,
+            str(diffs)[:400],
+        )
 
         # 命名
         misc = {
             "output_root": "output_root",
             "default_work": rel(WorkDir.default(Path("/tmp/x/视频名.mp4")).root),
             "work_of_name": rel((WorkDir.at(out) / "条目A_sm12345").root),
-            "product_out": rel(WorkDir.of(cases["full"] / "条目A_sm12345.mp4").product(
-                cases["full"] / "条目A_sm12345.mp4", ".masked.mp4")),
-            "product_out_bare": rel(WorkDir.of(Path("/tmp/zz/other.mp4")).product(
-                Path("/tmp/zz/other.mp4"), ".burn.mp4")),
+            "product_out": rel(
+                WorkDir.of(cases["full"] / "条目A_sm12345.mp4").product(
+                    cases["full"] / "条目A_sm12345.mp4", ".masked.mp4"
+                )
+            ),
+            "product_out_bare": rel(
+                WorkDir.of(Path("/tmp/zz/other.mp4")).product(
+                    Path("/tmp/zz/other.mp4"), ".burn.mp4"
+                )
+            ),
             "ass_strip": {
                 n: WorkDir.at(Path("/tmp") / n).ass.name
-                for n in ("普通名", "条目_sm12345", "a_b_c_sm9", "x_SM99", "尾_sm12_sm34", "下划线_")
+                for n in (
+                    "普通名",
+                    "条目_sm12345",
+                    "a_b_c_sm9",
+                    "x_SM99",
+                    "尾_sm12_sm34",
+                    "下划线_",
+                )
             },
         }
-        diffs2 = {k: (v, golden["misc"].get(k)) for k, v in misc.items() if golden["misc"].get(k) != v}
+        diffs2 = {
+            k: (v, golden["misc"].get(k))
+            for k, v in misc.items()
+            if golden["misc"].get(k) != v
+        }
         check("A3 产物命名与条目名去尾规则一致", not diffs2, str(diffs2)[:300])
 
         # 备份
@@ -274,11 +390,14 @@ def check_golden() -> None:
             "names": sorted(norm(p.name) for p in wd.backups.iterdir()),
             "backup_names": sorted(norm(n) for n in wd.backup_names("info.txt")),
             "backup_src_exists": wd.backup_src(
-                sorted(p.name for p in wd.backups.iterdir())[0], "info.txt"
+                min(p.name for p in wd.backups.iterdir()), "info.txt"
             ).is_file(),
         }
-        check("A3 备份命名/去重序号/列表/定位与改动前一致", got_backup == golden["backup"],
-              str(got_backup))
+        check(
+            "A3 备份命名/去重序号/列表/定位与改动前一致",
+            got_backup == golden["backup"],
+            str(got_backup),
+        )
 
         # 选片语义:扩展名顺序敏感、大小写敏感(改动前 utils.find_video 的口径)
         def pick(files: list[str], dirname: str = "") -> str | None:
@@ -309,8 +428,12 @@ def check_golden() -> None:
         # 首选分支必须匹配「目录全名」而非「去尾部 id 的名字」:带 _sm<id> 的目录里
         # 若优先去 id 的名字,会先命中 .masked.mp4 / .burned.mp4 这类产物
         got_pick_id = {
-            "带id_原始+masked产物": pick(["x_sm111.mp4", "x_sm111.masked.mp4"], "x_sm111"),
-            "带id_原始+burned产物": pick(["x_sm222.mp4", "x_sm222.burned.mp4"], "x_sm222"),
+            "带id_原始+masked产物": pick(
+                ["x_sm111.mp4", "x_sm111.masked.mp4"], "x_sm111"
+            ),
+            "带id_原始+burned产物": pick(
+                ["x_sm222.mp4", "x_sm222.burned.mp4"], "x_sm222"
+            ),
             "带id_两个mp4": pick(["y_sm333.mp4", "y.mp4"], "y_sm333"),
             "带id_首选落空按扩展名序": pick(["x.mp4", "a.mp4"], "z_sm444"),
             "带id_去id名+产物": pick(["标题.mp4", "标题.masked.mp4"], "标题_sm111"),
@@ -328,14 +451,26 @@ def check_golden() -> None:
         }
         got_pick.update({f"id:{k}": v for k, v in got_pick_id.items()})
         want_pick.update({f"id:{k}": v for k, v in want_pick_id.items()})
-        check("A3 选片规则(扩展名顺序/大小写/首选目录全名)与改动前一致",
-              got_pick == want_pick,
-              str({k: (v, want_pick.get(k)) for k, v in got_pick.items() if want_pick.get(k) != v}))
+        check(
+            "A3 选片规则(扩展名顺序/大小写/首选目录全名)与改动前一致",
+            got_pick == want_pick,
+            str(
+                {
+                    k: (v, want_pick.get(k))
+                    for k, v in got_pick.items()
+                    if want_pick.get(k) != v
+                }
+            ),
+        )
 
         # 主页扫描
-        got_scan = [{k: v for k, v in d.items() if k in ("name", "legacy_video")}
-                    for d in home._scan_output(out)]
-        check("A3 主页条目扫描结果一致", got_scan == golden["scan_output"], str(got_scan))
+        got_scan = [
+            {k: v for k, v in d.items() if k in ("name", "legacy_video")}
+            for d in home._scan_output(out)
+        ]
+        check(
+            "A3 主页条目扫描结果一致", got_scan == golden["scan_output"], str(got_scan)
+        )
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -358,8 +493,13 @@ def check_restore() -> None:
         n = wd.restore_from_orig()
         back = wd.read_segments()
         check("A3 restore_from_orig 段数", n == 2, str(n))
-        check("A3 restore_from_orig 原文回到 OCR 状态", [s.text for s in back] == ["あ", "い"])
-        check("A3 restore_from_orig 保留 comment", True)  # comment 由 write_meta 维护,不参与还原
+        check(
+            "A3 restore_from_orig 原文回到 OCR 状态",
+            [s.text for s in back] == ["あ", "い"],
+        )
+        check(
+            "A3 restore_from_orig 保留 comment", True
+        )  # comment 由 write_meta 维护,不参与还原
         wd2 = WorkDir.at(tmp / "无备份")
         wd2.ensure()
         try:
@@ -397,9 +537,14 @@ def check_save_work_orig() -> None:
         pipeline.save_work(req, second, wd.root, fresh=False)
         after = wd.segments_orig.read_text(encoding="utf-8")
         check("A3 二次 save_work 不覆盖 OCR 原始备份", before == after)
-        check("A3 segments.json 已更新", "改" in wd.segments.read_text(encoding="utf-8"))
+        check(
+            "A3 segments.json 已更新", "改" in wd.segments.read_text(encoding="utf-8")
+        )
         n = wd.restore_from_orig()
-        check("A3 还原改动回到首次 OCR 原文", n == 2 and [s.text for s in wd.read_segments()] == ["あ", "い"])
+        check(
+            "A3 还原改动回到首次 OCR 原文",
+            n == 2 and [s.text for s in wd.read_segments()] == ["あ", "い"],
+        )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -426,12 +571,18 @@ def check_smoke() -> None:
             (work / ".jpsub" / f).write_bytes((fx / f).read_bytes())
         (work / "info.txt").write_text("标签:动画\n", encoding="utf-8")
         (work / "条目_sm12345.mp4").write_bytes(
-            (ROOT / "tests" / "fixtures" / "webapp_golden" / "mask" / "clip.mp4").read_bytes()
+            (
+                ROOT / "tests" / "fixtures" / "webapp_golden" / "mask" / "clip.mp4"
+            ).read_bytes()
         )
 
         # home 把该目录列为一个条目
         items = home_mod._scan_output(out)
-        check("A4 home 列出工作目录", [i["name"] for i in items] == ["条目_sm12345"], str(items))
+        check(
+            "A4 home 列出工作目录",
+            [i["name"] for i in items] == ["条目_sm12345"],
+            str(items),
+        )
         check("A4 home 条目带 crop 字段", "crop" in items[0])
 
         # edit 读写 segments/style
@@ -448,30 +599,57 @@ def check_smoke() -> None:
         try:
             payload = {
                 "rows": [
-                    {"start": r["start"], "end": r["end"], "src": r["src"], "text": "冒烟译文"}
+                    {
+                        "start": r["start"],
+                        "end": r["end"],
+                        "src": r["src"],
+                        "text": "冒烟译文",
+                    }
                     for r in rows
                 ]
             }
             st, body = _post(addr, "/save", payload)
-            check("A4 edit POST /save 成功", st == 200 and body.get("ok") is True, f"{st} {body}")
+            check(
+                "A4 edit POST /save 成功",
+                st == 200 and body.get("ok") is True,
+                f"{st} {body}",
+            )
             check(
                 "A4 edit POST /save 落盘",
-                "冒烟译文" in (work / ".jpsub" / "segments.json").read_text(encoding="utf-8"),
+                "冒烟译文"
+                in (work / ".jpsub" / "segments.json").read_text(encoding="utf-8"),
             )
             # 新增字幕只填译文、原文留空:原文必须仍为空,不能被译文顶替
-            base = [{"start": r["start"], "end": r["end"], "src": r["src"],
-                     "text": "冒烟译文"} for r in rows]
-            st, body = _post(addr, "/save", {"rows": [
-                *base,
-                {"start": 90.0, "end": 91.0, "src": "", "text": "仅译文"},
-            ]})
+            base = [
+                {
+                    "start": r["start"],
+                    "end": r["end"],
+                    "src": r["src"],
+                    "text": "冒烟译文",
+                }
+                for r in rows
+            ]
+            st, body = _post(
+                addr,
+                "/save",
+                {
+                    "rows": [
+                        *base,
+                        {"start": 90.0, "end": 91.0, "src": "", "text": "仅译文"},
+                    ]
+                },
+            )
             saved = handoff.read_segments(work / ".jpsub" / "segments.json")
             added = [x for x in saved if x.text == ""]
-            check("A4 只填译文的新增行原文保持为空",
-                  st == 200 and body.get("ok") is True and added
-                  and all(x.tr == "仅译文" for x in added)
-                  and not any(x.text == "仅译文" for x in saved),
-                  str([(x.text, x.tr) for x in saved])[-200:])
+            check(
+                "A4 只填译文的新增行原文保持为空",
+                st == 200
+                and body.get("ok") is True
+                and added
+                and all(x.tr == "仅译文" for x in added)
+                and not any(x.text == "仅译文" for x in saved),
+                str([(x.text, x.tr) for x in saved])[-200:],
+            )
             # 续翻:用桩替掉真实翻译(不联网、不花额度),只钉「请求里的 work 是 Path」
             seen: list = []
             real_translate = edit_mod.pipeline.translate
@@ -484,19 +662,37 @@ def check_smoke() -> None:
                     time.sleep(0.05)
             finally:
                 edit_mod.pipeline.translate = real_translate
-            check("A4 edit POST /translate 受理", st == 200 and body.get("ok") is True, f"{st} {body}")
-            check("A4 续翻请求的 work 是 Path", bool(seen) and isinstance(seen[0].work, Path), str(seen))
+            check(
+                "A4 edit POST /translate 受理",
+                st == 200 and body.get("ok") is True,
+                f"{st} {body}",
+            )
+            check(
+                "A4 续翻请求的 work 是 Path",
+                bool(seen) and isinstance(seen[0].work, Path),
+                str(seen),
+            )
             # 取消勾选「长文」必须作为显式 False 传下去,否则 settings.TAG_LONG
             # 标签会把长文重新打开(见 pipeline.translate 的三态判定)
-            check("A4 取消勾选长文按显式 False 传给 pipeline",
-                  bool(seen) and seen[0].long is False, str(seen))
+            check(
+                "A4 取消勾选长文按显式 False 传给 pipeline",
+                bool(seen) and seen[0].long is False,
+                str(seen),
+            )
             st, body = _post(addr, "/conv", {"file": ".jpsub/segments.json"})
-            check("A4 edit POST /conv 拒绝非字幕扩展名", st == 200 and body.get("ok") is False, f"{st} {body}")
+            check(
+                "A4 edit POST /conv 拒绝非字幕扩展名",
+                st == 200 and body.get("ok") is False,
+                f"{st} {body}",
+            )
             bcc = work / "冒烟.bcc"
             bcc.write_text("", encoding="utf-8")
             st, body = _post(addr, "/conv", {"file": str(bcc)})
-            check("A4 edit POST /conv .bcc→.ass 不再 AttributeError",
-                  st == 200 and "parent" not in str(body.get("err", "")), f"{st} {body}")
+            check(
+                "A4 edit POST /conv .bcc→.ass 不再 AttributeError",
+                st == 200 and "parent" not in str(body.get("err", "")),
+                f"{st} {body}",
+            )
         finally:
             srv.shutdown()
             srv.server_close()
@@ -507,7 +703,10 @@ def check_smoke() -> None:
         p = mask_mod._Picker(work / "条目_sm12345.mp4", masks, WorkDir.at(work))
         check("A4 mask 工作目录正确", p.work.root == work, str(p.work))
         p.work.backup(masks, name="冒烟")
-        check("A4 mask 备份落在 .jpsub/backup", (work / ".jpsub" / "backup" / "冒烟.tar.gz").is_file())
+        check(
+            "A4 mask 备份落在 .jpsub/backup",
+            (work / ".jpsub" / "backup" / "冒烟.tar.gz").is_file(),
+        )
         p.app.srv.server_close()
         check("A4 服务已关闭", True)
         _ = threading  # 冒烟不并发
@@ -531,7 +730,12 @@ def check_docs() -> None:
 
 def check_regression() -> None:
     r = subprocess.run(
-        [sys.executable, "-m", "py_compile", *map(str, sorted((ROOT / "jpsub").glob("*.py")))],
+        [
+            sys.executable,
+            "-m",
+            "py_compile",
+            *map(str, sorted((ROOT / "jpsub").glob("*.py"))),
+        ],
         capture_output=True,
         text=True,
     )

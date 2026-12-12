@@ -30,7 +30,9 @@ SENT_END = "。!?"  # 句末符号集合(含半角 ! 与 ?;"。"与全角"!"同�
 _SENT_END = SENT_END  # 内部别名,外部请用 SENT_END
 _SENT_OPEN = "「『"
 _SENT_CLOSE = "」』"
-_SENT_TAIL = "、。，,．.…‥・!?！？」』"  # 句末标点之后仍属于本句的收尾标号(含孤立右引号)
+_SENT_TAIL = (
+    "、。，,．.…‥・!?！？」』"  # 句末标点之后仍属于本句的收尾标号(含孤立右引号)
+)
 _SENT_CONT = set(
     "とだでをはがにのもっなかやゆりし"
 )  # 」后续接词首字:という/みたい/など/って/と思った…
@@ -99,7 +101,9 @@ def split_sents(t: str) -> list[str]:
                     default=-1,
                 )
                 far_from_close = len(rest) if ic < 0 else ic
-                do = (io >= 0 and (ic < 0 or io < ic)) or far_from_close >= _QUOTE_MISS_GAP
+                do = (
+                    io >= 0 and (ic < 0 or io < ic)
+                ) or far_from_close >= _QUOTE_MISS_GAP
             if do:
                 parts.append("".join(buf))
                 buf = []
@@ -136,7 +140,7 @@ _JUNK_PAT = _re.compile(
     r"|无法翻译|无法协助|不能翻译|不能协助|拒绝翻译"
     r"|提供(其他|不含|别的)(文本|内容)"
     r"|can('?)t (assist|help|translate)|unable to (assist|help|translate)",
-    _re.I,
+    _re.IGNORECASE,
 )
 
 

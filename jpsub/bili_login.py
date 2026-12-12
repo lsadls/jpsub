@@ -108,7 +108,9 @@ def verify(cookies: list[dict], s: requests.Session | None = None) -> str:
     except (requests.RequestException, ValueError) as e:
         raise LoginError(f"校验登录态失败:{e}") from e
     if data.get("code") != 0:
-        raise LoginError(f"cookie 无效或已过期:{data.get('message') or data.get('code')}")
+        raise LoginError(
+            f"cookie 无效或已过期:{data.get('message') or data.get('code')}"
+        )
     return str((data.get("data") or {}).get("uname") or "")
 
 

@@ -61,7 +61,11 @@ def main() -> int:
         check("JPSUB_LOG_DIR 生效", utils.logs_dir() == logs, str(utils.logs_dir()))
         utils.home_log("INFO", "主页", "start", root="/x")
         home = _daily(logs, "home")
-        check("主页日志按天命名", home.exists(), str(sorted(p.name for p in logs.iterdir())))
+        check(
+            "主页日志按天命名",
+            home.exists(),
+            str(sorted(p.name for p in logs.iterdir())),
+        )
 
         # 2) 一条事件一行:多行值不劈行,超长值记字数
         utils.home_log("ERROR", "任务A", "fail", err="第一行\n第二行", tail="x" * 500)
@@ -80,9 +84,17 @@ def main() -> int:
         dbg = _daily(logs, "debug")
         check("dbg 接受字符串", dbg.exists())
         rows = [json.loads(ln) for ln in dbg.read_text(encoding="utf-8").splitlines()]
-        check("debug 每行可解析", all("ts" in r and "run" in r for r in rows), str(rows[:1]))
+        check(
+            "debug 每行可解析",
+            all("ts" in r and "run" in r for r in rows),
+            str(rows[:1]),
+        )
         check("run_id 已写入", bool(utils.RUN_ID) and rows[-1]["run"] == utils.RUN_ID)
-        check("字符串事件包成 msg", rows[-1].get("msg") == "打码 ffmpeg 失败", str(rows[-1]))
+        check(
+            "字符串事件包成 msg",
+            rows[-1].get("msg") == "打码 ffmpeg 失败",
+            str(rows[-1]),
+        )
 
         # 5) 大字段摘要化:长文本 → len/head/sha,不整段落盘
         big = "ミッション・チンポッシブル" * 200
@@ -142,7 +154,12 @@ def main() -> int:
             check("logs/ 不存在时不抛异常", False, f"{type(e).__name__}: {e}")
 
         # 10) 进度/噪音判定:这两类不进主页日志
-        for line in ("生成掩膜 999/3399", "OCR 12/1742", "运行中…", "frame=  216 fps=0.0"):
+        for line in (
+            "生成掩膜 999/3399",
+            "OCR 12/1742",
+            "运行中…",
+            "frame=  216 fps=0.0",
+        ):
             check(f"进度行判定:{line[:16]}", progress.is_progress(line))
         for line in ("合并为 29 条字幕", "抽到 1742 帧 (crop=1)", "翻译完成"):
             check(f"结论行不算进度:{line[:16]}", not progress.is_progress(line))

@@ -13,12 +13,12 @@ from __future__ import annotations
 import json
 import os
 import re
-from functools import partial
 import subprocess
 import sys
 import threading
 import time
 import traceback
+from functools import partial
 from pathlib import Path
 
 from . import (
@@ -50,6 +50,7 @@ def _sanitize(line: str) -> str:
 
 
 # ---- 日志摘要:日志只留决策与结果,长字段压成摘要(理由见 utils 日志段注释) ----
+
 
 def _fmt_body(body) -> str:
     """POST 请求体压成一行 `k=v`:多行转 ⏎、超长值只记字数、容器记条数。"""
@@ -85,7 +86,7 @@ def _fmt_req(req) -> dict:
                 elif f.default_factory is not dataclasses.MISSING:  # type: ignore[misc]
                     try:
                         defaults[f.name] = f.default_factory()  # type: ignore[misc]
-                    except Exception:  # noqa: BLE001
+                    except Exception:  # noqa: BLE001, S110
                         pass
         except TypeError:  # 不是 dataclass(单测里的替身)
             defaults = {}
@@ -108,7 +109,7 @@ def _fmt_argv(cmd: list[str]) -> str:
         args.pop(0)
     for i, a in enumerate(args):
         if a == "-m" and i + 1 < len(args) and args[i + 1] == "jpsub.cli":
-            args = args[i + 2:]
+            args = args[i + 2 :]
             break
     return " ".join(a if len(a) <= 60 else f"<{len(a)}字>" for a in args)
 
@@ -126,7 +127,7 @@ def _kill_tree(proc: subprocess.Popen) -> None:
             )
         else:
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, OSError):
+    except ProcessLookupError, PermissionError, OSError:
         pass
     proc.wait(timeout=10)
 
@@ -177,7 +178,9 @@ def _work_of_name(root: Path, name: str) -> Path:
 
 def _glossary_count(text: str) -> int:
     """术语表有效条目数(排除空行与 # 注释)。"""
-    return sum(1 for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#"))
+    return sum(
+        1 for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")
+    )
 
 
 def _glossary_path(root: Path, scope: str, name: str) -> tuple[Path, str]:
@@ -327,9 +330,11 @@ def _routes(home: _Home) -> list[webapp.Route]:
         webapp.Route("POST", "/login-cookie", _h_login_cookie),
         webapp.Route("GET", "/api-config", _h_api_config),
         webapp.Route("GET", "/usage", _h_usage),
-        webapp.Route("GET", "/glossary-candidates", _h_glossary_candidates, prefix=True),
+        webapp.Route(
+            "GET", "/glossary-candidates", _h_glossary_candidates, prefix=True
+        ),
         webapp.Route("GET", "/glossary", _h_glossary, prefix=True),
-            webapp.Route("POST", "/open", _h_open),
+        webapp.Route("POST", "/open", _h_open),
         webapp.Route("POST", "/del", _h_del),
         webapp.Route("POST", "/delvid", _h_delvid),
         webapp.Route("POST", "/kill", _h_kill),
@@ -362,14 +367,18 @@ def _h_boot(req: webapp.Request) -> None:
     主页的页面正文是纯静态的(没有需要服务端注入的文本),这里只提供页面显示
     「在哪里干活」需要的信息,并作为前端拆文件后统一的初始化入口。
     """
-    req.send_json({
-        "ok": True,
-        "page": "home",
-        "root": str(req.app.root),
-        "cwd": str(Path.cwd()),
-        # 主页「识别」下拉的初始值:.env 里配置的默认工作流
-        "workflow": settings.WORKFLOW if settings.WORKFLOW in ("auto", "ocr", "vision") else "auto",
-    })
+    req.send_json(
+        {
+            "ok": True,
+            "page": "home",
+            "root": str(req.app.root),
+            "cwd": str(Path.cwd()),
+            # 主页「识别」下拉的初始值:.env 里配置的默认工作流
+            "workflow": settings.WORKFLOW
+            if settings.WORKFLOW in ("auto", "ocr", "vision")
+            else "auto",
+        }
+    )
 
 
 def _h_list(req: webapp.Request) -> None:
@@ -429,7 +438,8 @@ def _h_crop_meta(req: webapp.Request) -> None:
     except Exception as e:  # noqa: BLE001
         req.send_json({"ok": False, "err": f"读取视频信息失败:{e}"})
         return
-    req.send_json({
+    req.send_json(
+        {
             "ok": True,
             "vw": vw,
             "vh": vh,
@@ -506,9 +516,7 @@ def _h_tags(req: webapp.Request) -> None:
         for ln in fp.read_text(encoding="utf-8").splitlines():
             if ln.startswith("标签:"):
                 tags = [
-                    t.strip()
-                    for t in ln.partition("标签:")[2].split(",")
-                    if t.strip()
+                    t.strip() for t in ln.partition("标签:")[2].split(",") if t.strip()
                 ]
     req.send_json({"ok": True, "tags": tags})
 
@@ -519,12 +527,10 @@ def _h_upload_meta(req: webapp.Request) -> None:
     name = req.q("name")
     work = _work_of_name(req.app.root, name)
     if not name or not work.is_dir():
-        req.send_json({"ok": False, "err": "工作目录不存在,先跑完流水线"}
-        )
+        req.send_json({"ok": False, "err": "工作目录不存在,先跑完流水线"})
         return
     if (work / "upload.json").is_file():
-        req.send_json({"ok": False, "err": "该条目已投稿过(upload.json 存在)"}
-        )
+        req.send_json({"ok": False, "err": "该条目已投稿过(upload.json 存在)"})
         return
     from .upload import build_meta, default_video, list_videos, load_prefix
 
@@ -539,11 +545,15 @@ def _h_upload_meta(req: webapp.Request) -> None:
     except Exception as e:  # noqa: BLE001
         req.send_json({"ok": False, "err": webapp.short_err(e)})
         return
-    req.send_json({
-        "ok": True, "prefix": load_prefix(),
-        "videos": videos, "video": video,
-        **meta,
-    })
+    req.send_json(
+        {
+            "ok": True,
+            "prefix": load_prefix(),
+            "videos": videos,
+            "video": video,
+            **meta,
+        }
+    )
 
 
 def _env_source() -> tuple[str, dict]:
@@ -558,11 +568,13 @@ def _h_bili_cookie(req: webapp.Request) -> None:
     # 登录弹窗预填:登录态只有一个量,存在程序目录 .env 的 BILI_COOKIE
     from . import upload
 
-    req.send_json({
-        "ok": True,
-        "cookie": upload.cookie_text(),
-        "path": str(settings.env_path()),
-    })
+    req.send_json(
+        {
+            "ok": True,
+            "cookie": upload.cookie_text(),
+            "path": str(settings.env_path()),
+        }
+    )
 
 
 def _h_login_cookie(req: webapp.Request) -> None:
@@ -586,22 +598,25 @@ def _h_api_config(req: webapp.Request) -> None:
     # 三组 AI 配置:全部存在程序目录 .env,AI_PROFILE 记当前组
     source, eff = _env_source()
     path = settings.env_path()
-    req.send_json({
-        "ok": True,
-        "profiles": settings.env_profiles(),
-        "current": settings.current_profile(),
-        "effective_base": eff["api_base"],
-        "effective_model": eff["model"],
-        "source": source,
-        "path": str(path) if path.is_file() else "",
-    })
+    req.send_json(
+        {
+            "ok": True,
+            "profiles": settings.env_profiles(),
+            "current": settings.current_profile(),
+            "effective_base": eff["api_base"],
+            "effective_model": eff["model"],
+            "source": source,
+            "path": str(path) if path.is_file() else "",
+        }
+    )
 
 
 def _h_usage(req: webapp.Request) -> None:
     # 翻译用量统计(持久化在 data/usage.json)
     from . import aiassist
 
-    req.send_json({"ok": True, "text": aiassist.usage_summary()},
+    req.send_json(
+        {"ok": True, "text": aiassist.usage_summary()},
     )
 
 
@@ -623,14 +638,13 @@ def _h_glossary_candidates(req: webapp.Request) -> None:
 def _h_glossary(req: webapp.Request) -> None:
     # 读取术语表(原文<Tab>译文 文本)
 
-    fp, err = _glossary_path(
-        req.app.root, req.q("scope", "global"), req.q("name")
-    )
+    fp, err = _glossary_path(req.app.root, req.q("scope", "global"), req.q("name"))
     if err:
         req.send_json({"ok": False, "err": err})
         return
     text = fp.read_text(encoding="utf-8") if fp.is_file() else ""
-    req.send_json({
+    req.send_json(
+        {
             "ok": True,
             "path": str(fp),
             "text": text,
@@ -646,11 +660,7 @@ def jobs_snapshot(app) -> dict:
     测试与前端都只认这一份数据结构。
     """
     for j in app.jobs:
-        if (
-            j["proc"] is not None
-            and j["st"] == "run"
-            and j["proc"].poll() is not None
-        ):
+        if j["proc"] is not None and j["st"] == "run" and j["proc"].poll() is not None:
             j["st"] = "done" if j["proc"].returncode == 0 else "fail"
             kv = {
                 "st": j["st"],
@@ -666,20 +676,18 @@ def jobs_snapshot(app) -> dict:
                 **kv,
             )
     return {
-            "n": len(app.jobs),
-            "jobs": [
-                {
-                    "idx": i,
-                    "st": j["st"],
-                    "label": j["label"],
-                    "line": j["line"],
-                    "lines": j.get("lines", [])
-                    if j.get("show")
-                    else [],
-                }
-                for i, j in enumerate(app.jobs)
-            ],
-        }
+        "n": len(app.jobs),
+        "jobs": [
+            {
+                "idx": i,
+                "st": j["st"],
+                "label": j["label"],
+                "line": j["line"],
+                "lines": j.get("lines", []) if j.get("show") else [],
+            }
+            for i, j in enumerate(app.jobs)
+        ],
+    }
 
 
 def _h_open(req: webapp.Request) -> None:
@@ -869,8 +877,7 @@ def _h_subtool(req: webapp.Request) -> None:
     if op == "import":
         work = _work_of_name(req.app.root, str(body.get("name", "")).strip())
         if not work.is_dir():
-            req.send_json({"ok": False, "err": "请先在 ② 选中条目"}
-            )
+            req.send_json({"ok": False, "err": "请先在 ② 选中条目"})
             return
         argv = ["import", str(f), "--work", str(work), *extra()]
     elif op in ("submerge", "layout", "convert"):
@@ -899,29 +906,35 @@ def _h_api_config_post(req: webapp.Request) -> None:
                 continue
             try:
                 slot = int(item.get("slot") or 0)
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 continue
             if 1 <= slot <= settings.AI_PROFILE_COUNT:
-                profiles.append({
-                    "slot": slot,
-                    "api_base": str(item.get("api_base", "")).strip(),
-                    "api_key": str(item.get("api_key", "")).strip(),
-                    "model": str(item.get("model", "")).strip(),
-                    "keep": bool(item.get("keep")),  # 页面没改密钥时回填原值
-                })
+                profiles.append(
+                    {
+                        "slot": slot,
+                        "api_base": str(item.get("api_base", "")).strip(),
+                        "api_key": str(item.get("api_key", "")).strip(),
+                        "model": str(item.get("model", "")).strip(),
+                        "keep": bool(item.get("keep")),  # 页面没改密钥时回填原值
+                    }
+                )
     if not profiles:
         req.send_json({"ok": False, "err": "至少要有 1 组配置"})
         return
     try:
         current = int(current)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         current = 1
     if not 1 <= current <= settings.AI_PROFILE_COUNT:
-        req.send_json({"ok": False, "err": f"当前组必须是 1~{settings.AI_PROFILE_COUNT}"})
+        req.send_json(
+            {"ok": False, "err": f"当前组必须是 1~{settings.AI_PROFILE_COUNT}"}
+        )
         return
     chosen = next((p for p in profiles if p["slot"] == current), None)
     if chosen is not None and not (chosen["api_base"] and chosen["model"]):
-        req.send_json({"ok": False, "err": f"第 {current} 组(当前组)的端点与模型不能为空"})
+        req.send_json(
+            {"ok": False, "err": f"第 {current} 组(当前组)的端点与模型不能为空"}
+        )
         return
     try:
         settings.save_env_profiles(profiles, current)
@@ -1016,9 +1029,7 @@ def _need_work(req: webapp.Request, body: dict) -> tuple[Path, str]:
     name = field(body, "name", 200)
     work = _work_of_name(req.app.root, name)
     if not work.is_dir():
-        raise ValueError(
-            "请先在 ② 选中一个有工作目录的条目(先点「OCR」或「翻译」生成)"
-        )
+        raise ValueError("请先在 ② 选中一个有工作目录的条目(先点「OCR」或「翻译」生成)")
     return work, name
 
 
@@ -1069,8 +1080,16 @@ def _job_video(req: webapp.Request, body, exe, extra, sub: str) -> JobSpec:
         raise ValueError("请先在 ① 选择视频,或在 ② 选中条目")
     op = op_label(body, sub, _OP)
     argv = cli.prepare_run(
-        [sub, str(p), *workflow_flag(body), *flag(body, "force"), *flag(body, "notrans"),
-         *flag(body, "burn"), *debug_flag(body), *extra()]
+        [
+            sub,
+            str(p),
+            *workflow_flag(body),
+            *flag(body, "force"),
+            *flag(body, "notrans"),
+            *flag(body, "burn"),
+            *debug_flag(body),
+            *extra(),
+        ]
     )
     # inline 任务名由 _spawn_inline 拼成 "<视频/目录名> <op>",这里只传 op 文本
     return JobSpec(argv, desc=f"{name or p.name} {op}", label=op, mode="inline")
@@ -1109,13 +1128,21 @@ def _job_mask(req: webapp.Request, body, exe, extra, sub: str) -> JobSpec:
 _JOBS: dict[str, object] = {
     "download": _job_download,
     "run": lambda req, body, exe, extra: _job_video(req, body, exe, extra, "run"),
-    "extract": lambda req, body, exe, extra: _job_video(req, body, exe, extra, "extract"),
-    "translate": lambda req, body, exe, extra: _job_work(req, body, exe, extra, "translate"),
+    "extract": lambda req, body, exe, extra: _job_video(
+        req, body, exe, extra, "extract"
+    ),
+    "translate": lambda req, body, exe, extra: _job_work(
+        req, body, exe, extra, "translate"
+    ),
     "render": lambda req, body, exe, extra: _job_work(req, body, exe, extra, "render"),
     "edit": lambda req, body, exe, extra: _job_work(req, body, exe, extra, "edit"),
-    "proofread": lambda req, body, exe, extra: _job_work(req, body, exe, extra, "proofread"),
+    "proofread": lambda req, body, exe, extra: _job_work(
+        req, body, exe, extra, "proofread"
+    ),
     "mask": lambda req, body, exe, extra: _job_mask(req, body, exe, extra, "mask"),
-    "maskapply": lambda req, body, exe, extra: _job_mask(req, body, exe, extra, "maskapply"),
+    "maskapply": lambda req, body, exe, extra: _job_mask(
+        req, body, exe, extra, "maskapply"
+    ),
     "burn": lambda req, body, exe, extra: _job_mask(req, body, exe, extra, "burn"),
 }
 
@@ -1212,13 +1239,13 @@ class _Home:
                             progress.LineCapture(
                                 lambda ln, j=j: _on_line(j, ln),
                                 echo=sys.stdout,
-                                guard=lambda: not j.get("cancel"),
+                                guard=lambda j=j: not j.get("cancel"),
                             )
                         ),
                         contextlib.redirect_stderr(
                             progress.LineCapture(
                                 lambda ln, j=j: _on_line(j, ln),
-                                guard=lambda: not j.get("cancel"),
+                                guard=lambda j=j: not j.get("cancel"),
                             )
                         ),  # tqdm 走 stderr
                     ):
@@ -1247,7 +1274,9 @@ class _Home:
                     j["line"] = f"{e}"
                     # 只记首末帧,否则事后无从定位抛出点
                     tb = traceback.extract_tb(e.__traceback__)
-                    where = f"{Path(tb[-1].filename).name}:{tb[-1].lineno}" if tb else ""
+                    where = (
+                        f"{Path(tb[-1].filename).name}:{tb[-1].lineno}" if tb else ""
+                    )
                     _log(
                         "ERROR",
                         j.get("label"),
@@ -1330,7 +1359,12 @@ class _Home:
                         del lines[:-200]
                     if progress.is_progress(line) or progress.is_noise(line):
                         continue  # 中间态进度/第三方噪音:只刷状态行
-                    _log("INFO", j.get("label") or j.get("desc") or "子进程", "out", msg=line)
+                    _log(
+                        "INFO",
+                        j.get("label") or j.get("desc") or "子进程",
+                        "out",
+                        msg=line,
+                    )
 
         # ---- 关闭主页页面不影响程序:仅网页「退出程序」按钮才终止 ----
 
@@ -1413,7 +1447,7 @@ def home_page(root: Path | None = None) -> None:
             if proc and proc.poll() is None:
                 try:
                     _kill_tree(proc)
-                except Exception:  # noqa: BLE001
+                except Exception:  # noqa: BLE001, S110
                     pass
 
     webapp.serve(

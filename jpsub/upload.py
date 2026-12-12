@@ -46,7 +46,9 @@ def save_login(text: str) -> str:
 
     _, uname = bili_login.check(text)
     settings.set_bili_cookie(text)
-    print(f"登录成功{(':' + uname) if uname else ''} -> {settings.env_path()}", flush=True)
+    print(
+        f"登录成功{(':' + uname) if uname else ''} -> {settings.env_path()}", flush=True
+    )
     return uname
 
 
@@ -105,7 +107,9 @@ def save_prefix(text: str) -> Path:
     p = settings.save_env_values(
         {"UPLOAD_PREFIX": one_line},
         order=["UPLOAD_PREFIX"],
-        hints={"UPLOAD_PREFIX": '  # 投稿标题前缀(如 "[搬运] "),主页「保存前缀」写入这里'},
+        hints={
+            "UPLOAD_PREFIX": '  # 投稿标题前缀(如 "[搬运] "),主页「保存前缀」写入这里'
+        },
     )
     settings.UPLOAD_PREFIX = one_line
     return p
@@ -114,6 +118,7 @@ def save_prefix(text: str) -> Path:
 # B 站 定时发布可选范围(创作中心稿件编辑页原文:最早 ≥5 分钟 / 最晚 ≤15 天)
 DELAY_MIN = 5 * 60
 DELAY_MAX = 15 * 86400
+
 
 def apply_delay(data: Data, delay: int) -> int:
     """把「从现在起延迟 delay 秒」写进稿件(`data.dtime`),返回 10 位时间戳;0 = 立即发布。
@@ -286,9 +291,7 @@ def list_videos(work: Path) -> list[dict]:
     if not work.is_dir():
         return []
     found = [
-        p
-        for p in work.iterdir()
-        if p.is_file() and p.suffix.lower() in utils.VID_EXTS
+        p for p in work.iterdir() if p.is_file() and p.suffix.lower() in utils.VID_EXTS
     ]
     rows = [
         {"name": p.name, "label": _video_label(p), "size": p.stat().st_size}
@@ -378,11 +381,9 @@ def upload(
     if rec.is_file():
         try:
             old = json.loads(rec.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+        except json.JSONDecodeError, OSError:
             old = {}
-        raise SystemExit(
-            f"该条目已投稿过:{old.get('bvid', '?')}(如需重投请删除 {rec})"
-        )
+        raise SystemExit(f"该条目已投稿过:{old.get('bvid', '?')}(如需重投请删除 {rec})")
 
     doc = cookie_doc()
     if doc is None:
@@ -438,8 +439,11 @@ def upload(
         # 没有 bvid 就无法定位稿件;写进 upload.json 会让该条目之后一律被
         # 「已投稿」拦截,等于永久卡住。按失败处理,不落盘。
         raise SystemExit(f"投稿返回缺少 bvid,按失败处理:{ret}")
-    out = {"bvid": d["bvid"], "aid": d.get("aid", ""),
-           "time": time.strftime("%Y-%m-%d %H:%M:%S")}
+    out = {
+        "bvid": d["bvid"],
+        "aid": d.get("aid", ""),
+        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
     rec.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"投稿成功:{out['bvid']} https://www.bilibili.com/video/{out['bvid']}")
     if dtime:

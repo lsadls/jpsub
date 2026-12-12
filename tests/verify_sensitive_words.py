@@ -55,7 +55,15 @@ def check_no_builtin() -> None:
     check("A1 模块无 DEFAULT_WORDS 属性", not hasattr(sensitive, "DEFAULT_WORDS"))
 
     # 旧内置表里的词条不得残留在代码中(它们只在 sensitive.txt 里)
-    for word in ("エロ", "ホモ", "デカマラ", "ケツの穴", "ケツマンコ", "雄堕ち", "肛問"):
+    for word in (
+        "エロ",
+        "ホモ",
+        "デカマラ",
+        "ケツの穴",
+        "ケツマンコ",
+        "雄堕ち",
+        "肛問",
+    ):
         check(f"A1 源码不含词条 {word}", word not in stext)
 
     # 词条只能来自文件:删掉词后不再命中
@@ -63,7 +71,9 @@ def check_no_builtin() -> None:
     try:
         wf = tmp / "sensitive.txt"
         wf.write_text("# 注释\n虐待\n調教\n", encoding="utf-8")
-        check("A1 词表文件内容即全部词条", sensitive.load_words(tmp) == ["虐待", "調教"])
+        check(
+            "A1 词表文件内容即全部词条", sensitive.load_words(tmp) == ["虐待", "調教"]
+        )
         wf.write_text("# 注释\n調教\n", encoding="utf-8")
         check("A1 删词后该词不再生效", sensitive.load_words(tmp) == ["調教"])
     finally:
@@ -128,7 +138,9 @@ def check_words_checked_before_ocr() -> None:
         real_engine = ocr_mod.make_engine
         real_segments = sensitive._segments_from_frames
         ocr_mod.make_engine = lambda: calls.append("make_engine")
-        sensitive._segments_from_frames = lambda *a, **k: calls.append("_segments_from_frames") or []
+        sensitive._segments_from_frames = lambda *a, **k: (
+            calls.append("_segments_from_frames") or []
+        )
         sensitive.program_words_file = lambda: tmp / "没有程序词表.txt"
         try:
             sensitive.detect(video, tmp / "条目", words_file_path=tmp / "没有.txt")
@@ -158,15 +170,19 @@ def check_format_and_priority() -> None:
         )
         words = sensitive.load_words(work)
         check("A3 工作目录词表生效", words == ["虐待", "調教", "肛門"], str(words))
-        check("A3 注释与空行被跳过", all(not w.startswith("#") for w in words), str(words))
+        check(
+            "A3 注释与空行被跳过", all(not w.startswith("#") for w in words), str(words)
+        )
         check("A3 行首尾空白被去掉", "虐待" in words, str(words))
 
         # 工作目录优先于程序目录
         prog = sensitive.program_words_file()
         check("A3 程序目录词表存在(入库前提)", prog.is_file(), str(prog))
-        check("A3 工作目录优先于程序目录",
-              sensitive.load_words(work) != sensitive.load_words(tmp),
-              "两处结果相同,无法证明优先级")
+        check(
+            "A3 工作目录优先于程序目录",
+            sensitive.load_words(work) != sensitive.load_words(tmp),
+            "两处结果相同,无法证明优先级",
+        )
 
         # 显式路径优先于两者
         other = tmp / "other.txt"
@@ -195,7 +211,9 @@ def check_docs() -> None:
 def check_tracked() -> None:
     r = subprocess.run(
         ["git", "ls-files", "--error-unmatch", "sensitive.txt"],
-        cwd=str(ROOT), capture_output=True, text=True,
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
     )
     tracked = r.returncode == 0
     if not tracked:
@@ -360,7 +378,9 @@ def check_split_box_follows_ink() -> None:
         unit_font = sensitive.FONT_RATIO * box[3]
         unit_true = (truth_r - truth_l) / 2
         if unit_font <= unit_true + 1:
-            ok(f"A8 该字体行框无额外留白({unit_font:.1f} ≤ 真字宽 {unit_true:.1f}),跳过切框用例")
+            ok(
+                f"A8 该字体行框无额外留白({unit_font:.1f} ≤ 真字宽 {unit_true:.1f}),跳过切框用例"
+            )
             return
         code = sensitive._split_box(box, "雄膣山太郎の野望", 0, 2, mask)
         drift = (code[0] + code[2] / 2) - (truth_l + truth_r) / 2
@@ -442,27 +462,44 @@ def check_long_screen_window() -> None:
         return tuple(round(v, 2) for v in sensitive._hit_window(seg, sp, dur, margin))
 
     # 区间两端必须外扩:段边界来自 OCR 抽帧,夹到边界就会「正好从文字出现那一帧开始」
-    check("A9 长句模式取整屏区间并两端外扩", win(segs[1], spans) == (14.5, 54.0), str(win(segs[1], spans)))
+    check(
+        "A9 长句模式取整屏区间并两端外扩",
+        win(segs[1], spans) == (14.5, 54.0),
+        str(win(segs[1], spans)),
+    )
     check(
         "A9 同屏的相邻句得到同一区间",
         win(segs[0], spans) == win(segs[1], spans) == win(segs[2], spans),
         f"{win(segs[0], spans)} / {win(segs[1], spans)} / {win(segs[2], spans)}",
     )
-    check("A9 非长句模式按段边界两端外扩", win(segs[1], None) == (31.5, 38.2), str(win(segs[1], None)))
+    check(
+        "A9 非长句模式按段边界两端外扩",
+        win(segs[1], None) == (31.5, 38.2),
+        str(win(segs[1], None)),
+    )
     check(
         "A9 余量取一个抽帧间隔时外扩更宽",
         win(segs[1], spans, margin=1.0) == (14.0, 54.5),
         str(win(segs[1], spans, margin=1.0)),
     )
-    check("A9 区间夹在片长内", win(Segment(0.2, 1299.9, "x"), None, margin=1.0) == (0.0, 1300.0))
+    check(
+        "A9 区间夹在片长内",
+        win(Segment(0.2, 1299.9, "x"), None, margin=1.0) == (0.0, 1300.0),
+    )
     lone = Segment(200.0, 210.0, "x")  # 段与整屏表无重叠 → 不套用整屏区间
-    check("A9 段与整屏无重叠时退回段边界", win(lone, spans) == (199.5, 210.5), str(win(lone, spans)))
+    check(
+        "A9 段与整屏无重叠时退回段边界",
+        win(lone, spans) == (199.5, 210.5),
+        str(win(lone, spans)),
+    )
 
     tmp = Path(tempfile.mkdtemp(prefix="senslong-"))
     try:
         wd = workdir.WorkDir.at(tmp)
         handoff.write_segments(segs, wd.segments, long=True)
-        handoff.write_segments([Segment(15.0, 53.5, "一二三")], wd.segments_orig, comment=None)
+        handoff.write_segments(
+            [Segment(15.0, 53.5, "一二三")], wd.segments_orig, comment=None
+        )
         check(
             "A9 没有 OCR 缓存时余量退回 settings.FPS",
             abs(sensitive._ocr_frame_dur(tmp) - 1.0 / sensitive.settings.FPS) < 1e-9,
@@ -501,7 +538,10 @@ def check_long_screen_window() -> None:
         spans_got = sensitive._screen_spans(tmp, wd.segments, segs)
         check("A9 长句模式读到整屏区间", spans_got == [(15.0, 53.5)], str(spans_got))
         handoff.write_segments(segs, wd.segments, long=None)
-        check("A9 非长句模式不启用整屏区间", sensitive._screen_spans(tmp, wd.segments, segs) is None)
+        check(
+            "A9 非长句模式不启用整屏区间",
+            sensitive._screen_spans(tmp, wd.segments, segs) is None,
+        )
         handoff.write_segments(segs, wd.segments, long=True)
         handoff.write_segments(segs, wd.segments_orig, comment=None)
         check(
@@ -524,16 +564,23 @@ def check_anchor_rejects_stale() -> None:
 
     words = ["股間", "媚薬", "性欲"]
     rows = [("拓也は22世紀からやってきたネコ型ロボットドラえもん。", (9, 27, 507, 22))]
-    check("A7 词不在画面行时锚定失败", sensitive._anchor(rows, words, "のび太は股間に手をやる。") == [])
+    check(
+        "A7 词不在画面行时锚定失败",
+        sensitive._anchor(rows, words, "のび太は股間に手をやる。") == [],
+    )
     rows = [("のび太は股間に手をやる。", (12, 18, 216, 20))]
     got = sensitive._anchor(rows, words, "のび太は股間に手をやる。")
-    check("A7 词与原文一致时锚定成功", len(got) == 1 and got[0][0] == rows[0][0], str(got))
+    check(
+        "A7 词与原文一致时锚定成功", len(got) == 1 and got[0][0] == rows[0][0], str(got)
+    )
     # 同屏更长的行中含该词(词后还接正文)照常锚定:切框按字符位置计算,词在长行中同样准确
     got = sensitive._anchor([("性欲増進剤", (19, 234, 108, 21))], words, "性欲増進剤")
     check("A7 长行里的词可锚定", len(got) == 1, str(got))
     # 词条式短行(行首符号/词后括号说明)同样可锚定
     for line in ("●拓也特製媚薬", "拓也特製媚薬", "特製媚薬（ピンク）"):
-        got = sensitive._anchor([(line, (19, 99, 200, 20))], words, "・拓也特製媚薬拓也が作った。")
+        got = sensitive._anchor(
+            [(line, (19, 99, 200, 20))], words, "・拓也特製媚薬拓也が作った。"
+        )
         check(f"A7 词条短行可锚定 {line}", len(got) == 1, str(got))
 
 
@@ -546,15 +593,27 @@ def check_anchor_keeps_all_lines() -> None:
     from jpsub import sensitive
 
     words = ["雄膣", "精液", "肛門"]
-    row2 = ("いずれ後悔するよ雄膣の穴から精液らした俺に会っちゃったこと。", (153, 37, 400, 24))
-    row4 = ("ドチャーオは愛想笑いをして、拓也の肛門から聞こえてくる異音をかき消す。", (10, 132, 590, 24))
+    row2 = (
+        "いずれ後悔するよ雄膣の穴から精液らした俺に会っちゃったこと。",
+        (153, 37, 400, 24),
+    )
+    row4 = (
+        "ドチャーオは愛想笑いをして、拓也の肛門から聞こえてくる異音をかき消す。",
+        (10, 132, 590, 24),
+    )
     text = row2[0] + "\n" + row4[0]
-    got = sensitive._anchor([row4, row2], words, text)  # 下方行放前面,验证不只取第一条/最靠上一行
+    got = sensitive._anchor(
+        [row4, row2], words, text
+    )  # 下方行放前面,验证不只取第一条/最靠上一行
     check("A7 含位置版保留所有命中行", len(got) == 2, str(got))
     check("A7 含位置版不只取最靠上一行", any("肛門" in ln for ln, _ in got), str(got))
     boxes = sensitive._word_boxes(got, words, None)
     check("A7 多行命中逐行切框", len(boxes) >= 3, str(boxes))
-    check("A7 下方行的词框落在该行 y 上", any(b[1] == row4[1][1] for b in boxes), str(boxes))
+    check(
+        "A7 下方行的词框落在该行 y 上",
+        any(b[1] == row4[1][1] for b in boxes),
+        str(boxes),
+    )
     # 旧屏核对仍生效:段原文不含「肛門」时该行必须被拒
     check("A7 多行锚定仍拒绝旧屏行", sensitive._anchor([row4], words, "别的内容") == [])
 
@@ -601,14 +660,22 @@ def check_pure_ratio() -> None:
 
 def check_regression() -> None:
     r = subprocess.run(
-        [sys.executable, "-m", "py_compile", *map(str, sorted((ROOT / "jpsub").glob("*.py")))],
-        capture_output=True, text=True,
+        [
+            sys.executable,
+            "-m",
+            "py_compile",
+            *map(str, sorted((ROOT / "jpsub").glob("*.py"))),
+        ],
+        capture_output=True,
+        text=True,
     )
     check("A6 py_compile 全部模块", r.returncode == 0, r.stderr[-300:])
     for script in ("verify_port_tools.py", "verify_deman_split.py"):
         r = subprocess.run(
             [sys.executable, str(ROOT / "tests" / script)],
-            capture_output=True, text=True, cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            cwd=str(ROOT),
         )
         check(f"A6 {script} 通过", r.returncode == 0, (r.stdout + r.stderr)[-300:])
 

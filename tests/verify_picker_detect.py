@@ -19,7 +19,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import webkit  # noqa: E402
+import webkit
+
 sys.path.insert(0, str(ROOT))
 
 passed = 0
@@ -62,7 +63,9 @@ def fetch(addr: str, path: str, body: bytes | None = None) -> tuple[int, bytes]:
 
 
 def fetch_json(addr: str, path: str, body: dict | None = None) -> dict:
-    _status, data = fetch(addr, path, json.dumps(body).encode() if body is not None else None)
+    _status, data = fetch(
+        addr, path, json.dumps(body).encode() if body is not None else None
+    )
     return json.loads(data)
 
 
@@ -130,7 +133,9 @@ def check_page() -> None:
             check(f"A1 页面含 {token}", token in page_all)
         check(
             "A1 分组位置:效果 < 自动检测 < 保存与应用",
-            page.index("效果(拖框新增") < page.index("自动检测") < page.index("保存与应用"),
+            page.index("效果(拖框新增")
+            < page.index("自动检测")
+            < page.index("保存与应用"),
         )
         check("A1 提示文案", "结果并入列表" in page)
         # 前端轮询逻辑存在
@@ -181,18 +186,32 @@ def check_endpoint() -> None:
         check("A2 文案含检出数", "检出 2 条" in st["msg"], st["msg"])
         check("A2 检出 2 条", len(st["items"]) == 2, str(st["items"]))
         keys = {"start", "end", "x", "y", "w", "h", "effect", "vol"}
-        check("A2 条目字段与 masks.json 同构", all(set(it) == keys for it in st["items"]),
-              str([sorted(it) for it in st["items"]]))
-        check("A2 条目值正确", st["items"][0]["x"] == 10 and st["items"][1]["x"] == 50,
-              str(st["items"]))
+        check(
+            "A2 条目字段与 masks.json 同构",
+            all(set(it) == keys for it in st["items"]),
+            str([sorted(it) for it in st["items"]]),
+        )
+        check(
+            "A2 条目值正确",
+            st["items"][0]["x"] == 10 and st["items"][1]["x"] == 50,
+            str(st["items"]),
+        )
         check("A2 检测调用参数", calls == [(pk.video, 1.0, False)], str(calls))
         # 与直接调用 deman 的结果一致
-        pk.mod.deman.detect_masks = lambda *a, **k: [mask_entry(1.0), mask_entry(3.0, x=50)]
-        direct = [m.__dict__ for m in pk.mod.deman.detect_masks(pk.video, show_progress=False)]
+        pk.mod.deman.detect_masks = lambda *a, **k: [
+            mask_entry(1.0),
+            mask_entry(3.0, x=50),
+        ]
+        direct = [
+            m.__dict__ for m in pk.mod.deman.detect_masks(pk.video, show_progress=False)
+        ]
         fetch_json(pk.addr, "/detect", {"mode": "auto"})
         st = pk.wait_done()
-        check("A2 与直接调用一致", [dict(it) for it in st["items"]] == direct,
-              f"{st['items']} != {direct}")
+        check(
+            "A2 与直接调用一致",
+            [dict(it) for it in st["items"]] == direct,
+            f"{st['items']} != {direct}",
+        )
 
         # 非法 JSON 不再断开连接
         status, data = fetch(pk.addr, "/detect", b"{not json")
@@ -234,9 +253,16 @@ def check_sensitive_mode() -> None:
         r = fetch_json(pk.addr, "/detect", {"mode": "sensitive"})
         check("A2 sensitive 端点启动", r.get("ok") is True, str(r))
         st = pk.wait_done()
-        check("A2 sensitive 检出并入", len(st["items"]) == 1 and st["items"][0]["x"] == 33,
-              str(st["items"]))
-        check("A2 sensitive 文案", "敏感词打码" in st["msg"] or "检出 1 条" in st["msg"], st["msg"])
+        check(
+            "A2 sensitive 检出并入",
+            len(st["items"]) == 1 and st["items"][0]["x"] == 33,
+            str(st["items"]),
+        )
+        check(
+            "A2 sensitive 文案",
+            "敏感词打码" in st["msg"] or "检出 1 条" in st["msg"],
+            st["msg"],
+        )
         check("A2 sensitive 不写 masks.json", not pk.masks.exists())
     finally:
         sens.detect = real
@@ -257,17 +283,31 @@ def check_incremental() -> None:
     try:
         before = pk.masks.read_bytes()
         boot = fetch_json(pk.addr, "/api/boot")
-        check("A3 初始条目由 /api/boot 提供",
-              any(m.get("x") == 99 for m in boot.get("masks", [])), str(boot.get("masks"))[:200])
+        check(
+            "A3 初始条目由 /api/boot 提供",
+            any(m.get("x") == 99 for m in boot.get("masks", [])),
+            str(boot.get("masks"))[:200],
+        )
         fetch_json(pk.addr, "/detect", {"mode": "auto"})
         st = pk.wait_done()
-        check("A3 items 只含本次检出", len(st["items"]) == 1 and st["items"][0]["x"] == 7,
-              str(st["items"]))
-        check("A3 items 不含已有条目", all(it["x"] != 99 for it in st["items"]), str(st["items"]))
+        check(
+            "A3 items 只含本次检出",
+            len(st["items"]) == 1 and st["items"][0]["x"] == 7,
+            str(st["items"]),
+        )
+        check(
+            "A3 items 不含已有条目",
+            all(it["x"] != 99 for it in st["items"]),
+            str(st["items"]),
+        )
         merged = [dict(m.__dict__) for m in pk.mod.parse_masks(pk.masks)]
         merged.extend(st["items"])  # 前端等价逻辑:masks.push(it)
         check("A3 合并后长度 = 已有 + 检出", len(merged) == 2, str(merged))
-        check("A3 合并后顺序:已有在前", merged[0]["x"] == 99 and merged[1]["x"] == 7, str(merged))
+        check(
+            "A3 合并后顺序:已有在前",
+            merged[0]["x"] == 99 and merged[1]["x"] == 7,
+            str(merged),
+        )
         check("A3 检测不写盘", pk.masks.read_bytes() == before)
         check("A3 masks.json 仍只有 1 条", len(pk.mod.parse_masks(pk.masks)) == 1)
         # 页面把 items 追加到 masks 末尾(等价逻辑)
@@ -287,6 +327,7 @@ def check_failure() -> None:
     pk = Picker(tmp)
     real_auto = pk.mod.deman.detect_masks
     try:
+
         def boom(*a, **k):
             raise RuntimeError("肤色检测炸了")
 
@@ -304,6 +345,7 @@ def check_failure() -> None:
 
         real_sens = sens.detect
         try:
+
             def sexit(*a, **k):
                 raise SystemExit("错误:找不到敏感词表。")
 
@@ -366,14 +408,22 @@ def check_regression() -> None:
     import subprocess
 
     r = subprocess.run(
-        [sys.executable, "-m", "py_compile", *map(str, sorted((ROOT / "jpsub").glob("*.py")))],
-        capture_output=True, text=True,
+        [
+            sys.executable,
+            "-m",
+            "py_compile",
+            *map(str, sorted((ROOT / "jpsub").glob("*.py"))),
+        ],
+        capture_output=True,
+        text=True,
     )
     check("A6 py_compile 全模块", r.returncode == 0, r.stderr[-300:])
     for script in ("verify_webapp.py", "verify_port_tools.py", "verify_deman_split.py"):
         r = subprocess.run(
             [sys.executable, str(ROOT / "tests" / script)],
-            capture_output=True, text=True, cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            cwd=str(ROOT),
         )
         check(f"A6 {script} 通过", r.returncode == 0, (r.stdout + r.stderr)[-300:])
     # 命令行 --auto / --sensitive 分支未改:仍走原函数
@@ -389,14 +439,21 @@ def check_docs() -> None:
     md = (ROOT / "docs" / "mask.md").read_text(encoding="utf-8")
     for token in ("自动检测", "自动去人", "敏感词打码"):
         check(f"A7 docs/mask.md 含 {token}", token in md)
-    check("A7 docs/mask.md 措辞:不写 masks.json 而非不写盘",
-          "不写 `masks.json`" in md and "检测**不写盘**" not in md)
-    check("A7 docs/mask.md 说明敏感词分支会留 masks.sensitive.json",
-          "masks.sensitive.json" in md)
+    check(
+        "A7 docs/mask.md 措辞:不写 masks.json 而非不写盘",
+        "不写 `masks.json`" in md and "检测**不写盘**" not in md,
+    )
+    check(
+        "A7 docs/mask.md 说明敏感词分支会留 masks.sensitive.json",
+        "masks.sensitive.json" in md,
+    )
     cl = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     check("A7 CHANGELOG 记录自动检测", "自动检测" in cl)
-    check("A7 CHANGELOG 只有一个 Unreleased 块", cl.count("## [Unreleased]") == 1,
-          str(cl.count("## [Unreleased]")))
+    check(
+        "A7 CHANGELOG 只有一个 Unreleased 块",
+        cl.count("## [Unreleased]") == 1,
+        str(cl.count("## [Unreleased]")),
+    )
 
 
 def main() -> int:

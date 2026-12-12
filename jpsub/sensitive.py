@@ -477,10 +477,15 @@ def _segments_from_frames(video: Path, work: Path, engine, quiet: bool) -> list:
         texts = engine.run_many(paths, lines=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    return [Segment(i / FPS, (i + 1) / FPS, (t or "").strip(), "") for i, t in enumerate(texts)]
+    return [
+        Segment(i / FPS, (i + 1) / FPS, (t or "").strip(), "")
+        for i, t in enumerate(texts)
+    ]
 
 
-def _screen_spans(work: Path, seg_file: Path, segs: list) -> list[tuple[float, float]] | None:
+def _screen_spans(
+    work: Path, seg_file: Path, segs: list
+) -> list[tuple[float, float]] | None:
     """长句模式下每屏的可见区间(拆句前的 OCR 原始段),非长句模式返回 None。
 
     长文模式会按句长比例把一屏文字拆成多段(`pipeline.expand_long_segments`),拆出来的
@@ -497,7 +502,7 @@ def _screen_spans(work: Path, seg_file: Path, segs: list) -> list[tuple[float, f
         return None
     try:
         hosts = handoff.read_segments(orig)
-    except (OSError, ValueError, KeyError, TypeError):  # 备份损坏:退回段边界,不影响打码
+    except OSError, ValueError, KeyError, TypeError:  # 备份损坏:退回段边界,不影响打码
         return None
     if len(hosts) >= len(segs):
         return None
@@ -515,7 +520,9 @@ def _screen_spans(work: Path, seg_file: Path, segs: list) -> list[tuple[float, f
     return [(s.start, s.end) for s in hosts]
 
 
-def _screen_index(spans: list[tuple[float, float]], start: float, end: float) -> int | None:
+def _screen_index(
+    spans: list[tuple[float, float]], start: float, end: float
+) -> int | None:
     """与 [start,end) 重叠最长的那一屏;完全无重叠返回 None(时间轴对不上就不用它)。"""
     best, best_ov = None, 0.0
     for i, (s, e) in enumerate(spans):
@@ -535,12 +542,12 @@ def _ocr_frame_dur(work: Path) -> float:
         meta = json.loads(path.read_text(encoding="utf-8")).get("__meta__") or {}
         geom = meta.get("geom") or {}
         fps = float(geom.get("fps") or 0) if isinstance(geom, dict) else 0.0
-    except (OSError, ValueError, TypeError, AttributeError):
+    except OSError, ValueError, TypeError, AttributeError:
         fps = 0.0
     if fps <= 0:
         try:
             fps = float(settings.FPS)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             fps = 0.0
     return 1.0 / fps if fps > 0 else 0.5
 
@@ -552,7 +559,7 @@ def _margin(work: Path, pad: float | None) -> float:
     崩掉,取不到数就按 0 处理——下面的抽帧间隔会兜住。"""
     try:
         base = float(settings.SENSITIVE_PAD if pad is None else pad)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         base = 0.0
     return max(base, _ocr_frame_dur(work))
 
@@ -635,7 +642,9 @@ def detect(
         engine = engine or ocr.make_engine()
         use_pos = isinstance(engine, ocr.BaiduOcrEngine)
     if locate == "ocr" and not use_pos:
-        raise SystemExit("错误:--sensitive-locate ocr 需要百度 OCR 引擎(含位置版接口)。")
+        raise SystemExit(
+            "错误:--sensitive-locate ocr 需要百度 OCR 引擎(含位置版接口)。"
+        )
 
     vw, vh = video_size(video)
     duration = video_duration(video)
@@ -690,7 +699,9 @@ def detect(
                         lb = _line_boxes(im)
                     guard = _short_line_guard(seg.text or "", words, lb)
                     pairs = guard or _algo_pairs(lb, seg.text or "")
-                    per_frame.append([(ln, bx) for ln, bx in pairs if find_words(ln, words)])
+                    per_frame.append(
+                        [(ln, bx) for ln, bx in pairs if find_words(ln, words)]
+                    )
                 stamps.extend(_vote_lines(per_frame, words))  # 多行各自含词时逐行保留
             boxes: list[tuple[int, int, int, int]] = []
             if stamps:
@@ -698,7 +709,9 @@ def detect(
                 with Image.open(frame) as im:
                     boxes = _word_boxes(stamps, words, _mask_of(im))
             if boxes and end_t <= start_t and not quiet:
-                print(f"[sensitive] 段 {seg.start:.1f}~{seg.end:.1f} 区间退化(超出片长?),跳过")
+                print(
+                    f"[sensitive] 段 {seg.start:.1f}~{seg.end:.1f} 区间退化(超出片长?),跳过"
+                )
             for x, y, w, h in boxes if end_t > start_t else ():
                 x = max(0, min(x, vw - 3))
                 y = max(0, min(y, vh - 3))
@@ -706,7 +719,9 @@ def detect(
                 h = max(3, min(h, vh - y))
                 entries.append(MaskEntry(start_t, end_t, x, y, w, h, EFFECT, VOL))
             if not quiet:
-                print(f"[sensitive] {n}/{len(hits)} 段 {seg.start:g}~{seg.end:g}s 框 {len(boxes)}")
+                print(
+                    f"[sensitive] {n}/{len(hits)} 段 {seg.start:g}~{seg.end:g}s 框 {len(boxes)}"
+                )
 
     merged = _merge(entries)
     if not merged:

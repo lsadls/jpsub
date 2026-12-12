@@ -126,9 +126,19 @@ def check_mask_state_channels(js: str) -> None:
     这两条钉住两个真实故障:共用 lastSrv 时 select/apply 通道互相吞消息;
     丢弃 save() 返回值时,校验失败会用磁盘上的旧清单出成品。
     """
-    check("mask 状态通道各自序号", "lastSrv={apply:-1,detect:-1}" in js, "缺少双通道序号")
-    check("mask apply 轮询用 apply 通道", "showSrv(j,'apply')" in js, "apply 未走 apply 通道")
-    check("mask detect 轮询用 detect 通道", "showSrv(j,'detect')" in js, "detect 未走 detect 通道")
+    check(
+        "mask 状态通道各自序号", "lastSrv={apply:-1,detect:-1}" in js, "缺少双通道序号"
+    )
+    check(
+        "mask apply 轮询用 apply 通道",
+        "showSrv(j,'apply')" in js,
+        "apply 未走 apply 通道",
+    )
+    check(
+        "mask detect 轮询用 detect 通道",
+        "showSrv(j,'detect')" in js,
+        "detect 未走 detect 通道",
+    )
     check(
         "mask 应用前先确认保存成功",
         js.count("if(!await save())return;") >= 2,
@@ -145,7 +155,11 @@ def check_home_upload_prefill() -> None:
     """
     js = scripts()["home"]
     html = templates()["home"]
-    check("home 投稿预填不再无条件覆盖标题", "t.value=j.title" not in js, "仍有 t.value=j.title")
+    check(
+        "home 投稿预填不再无条件覆盖标题",
+        "t.value=j.title" not in js,
+        "仍有 t.value=j.title",
+    )
     check("home 投稿加载中禁用表单", "upLoading=true" in js, "缺少 upLoading")
     check("home 投稿提交前拦加载中", "if(upLoading)return" in js, "提交未拦 upLoading")
     check("home 投稿标题只在空框里填", "fill(t,j.title)" in js, "标题未走 fill()")
@@ -154,7 +168,11 @@ def check_home_upload_prefill() -> None:
         "ctl.forEach(el=>el.value='')" in js,
         "未清空:上一条目的标题/简介/分区会残留",
     )
-    check("home 投稿弹窗有最终标题预览", "uppreview" in html and "upPreview()" in js, "缺少预览")
+    check(
+        "home 投稿弹窗有最终标题预览",
+        "uppreview" in html and "upPreview()" in js,
+        "缺少预览",
+    )
 
 
 # ---------------------------------------------------------------- 渲染级检查
@@ -288,7 +306,10 @@ def check_rendered() -> None:
                 fp = Path(tempfile.mkdtemp(prefix="pagejs-src-")) / f"{name}.js"
                 fp.write_text(body, encoding="utf-8")
                 r = subprocess.run(
-                    [node, "--check", str(fp)], capture_output=True, text=True, check=False
+                    [node, "--check", str(fp)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
                 )
                 detail = r.stderr.strip().splitlines()
                 check(

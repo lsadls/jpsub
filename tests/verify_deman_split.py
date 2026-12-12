@@ -73,7 +73,10 @@ def check_boundary() -> None:
     from jpsub import deman, masks
 
     check("A1 deman 公开 detect_masks", callable(getattr(deman, "detect_masks", None)))
-    check("A1 deman 公开 auto_masks_path", callable(getattr(deman, "auto_masks_path", None)))
+    check(
+        "A1 deman 公开 auto_masks_path",
+        callable(getattr(deman, "auto_masks_path", None)),
+    )
 
     mtext = src("jpsub/mask.py")
     for token in (
@@ -93,8 +96,15 @@ def check_boundary() -> None:
     # 依赖方向:mask(选取器)可以调用 deman(自动去人),但 deman 不得反向依赖 UI。
     # 单向即无环 —— picker-auto-detect 的「自动去人」按钮需要选取器直接触发检测。
     dimp = _imports("jpsub/deman.py")
-    check("A1 deman.py 不依赖 mask/webapp", not {"mask", ".mask", "webapp", ".webapp"} & set(dimp), str(dimp))
-    check("A1 mask.py 单向依赖 deman", {"deman", ".deman"} & set(_imports("jpsub/mask.py")) != set())
+    check(
+        "A1 deman.py 不依赖 mask/webapp",
+        not {"mask", ".mask", "webapp", ".webapp"} & set(dimp),
+        str(dimp),
+    )
+    check(
+        "A1 mask.py 单向依赖 deman",
+        {"deman", ".deman"} & set(_imports("jpsub/mask.py")) != set(),
+    )
     check("A1 mask.py 不再含 video_size 定义", "def video_size(" not in mtext)
     check("A1 mask.py 不再含 video_duration 定义", "def video_duration(" not in mtext)
 
@@ -108,12 +118,23 @@ def check_boundary() -> None:
     from jpsub import frames
 
     check("A1 frames 提供 video_size", callable(getattr(frames, "video_size", None)))
-    check("A1 frames 提供 video_duration", callable(getattr(frames, "video_duration", None)))
+    check(
+        "A1 frames 提供 video_duration",
+        callable(getattr(frames, "video_duration", None)),
+    )
 
     # 依赖方向:deman 不依赖 mask / webapp(按 AST 判,避免文档字符串误伤)
     dimports = _imports("jpsub/deman.py")
-    check("A1 deman 不 import mask", not any(m in ("mask", ".mask") for m in dimports), str(dimports))
-    check("A1 deman 不 import webapp", not any(m.endswith("webapp") for m in dimports), str(dimports))
+    check(
+        "A1 deman 不 import mask",
+        not any(m in ("mask", ".mask") for m in dimports),
+        str(dimports),
+    )
+    check(
+        "A1 deman 不 import webapp",
+        not any(m.endswith("webapp") for m in dimports),
+        str(dimports),
+    )
 
 
 # ---- A2:导入隔离 ----
@@ -121,28 +142,40 @@ def check_boundary() -> None:
 
 def check_isolation() -> None:
     code = (
-        "import sys; sys.path.insert(0, %r);"
+        f"import sys; sys.path.insert(0, {str(ROOT)!r});"
         "import jpsub.deman;"
         "print('numpy' in sys.modules, 'jpsub.webapp' in sys.modules,"
-        "'jpsub.mask' in sys.modules, 'jpsub.masks' in sys.modules)" % str(ROOT)
+        "'jpsub.mask' in sys.modules, 'jpsub.masks' in sys.modules)"
     )
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
-    check("A2 import jpsub.deman 不触发 numpy", r.stdout.split()[:1] == ["False"], r.stdout.strip())
-    check("A2 import jpsub.deman 不拉起 webapp", r.stdout.split()[1:2] == ["False"], r.stdout.strip())
-    check("A2 import jpsub.deman 不拉起打码 UI", r.stdout.split()[2:3] == ["False"], r.stdout.strip())
+    check(
+        "A2 import jpsub.deman 不触发 numpy",
+        r.stdout.split()[:1] == ["False"],
+        r.stdout.strip(),
+    )
+    check(
+        "A2 import jpsub.deman 不拉起 webapp",
+        r.stdout.split()[1:2] == ["False"],
+        r.stdout.strip(),
+    )
+    check(
+        "A2 import jpsub.deman 不拉起打码 UI",
+        r.stdout.split()[2:3] == ["False"],
+        r.stdout.strip(),
+    )
 
     # numpy 只在 detect_masks 入口校验:伪造缺失 numpy,断言 SystemExit 文案逐字不变
     code2 = (
-        "import sys; sys.path.insert(0, %r); sys.modules['numpy'] = None;"
+        f"import sys; sys.path.insert(0, {str(ROOT)!r}); sys.modules['numpy'] = None;"
         "from jpsub import deman;"
         "\ntry:\n deman._require_numpy()\n"
-        "except SystemExit as e:\n print(str(e))" % str(ROOT)
+        "except SystemExit as e:\n print(str(e))"
     )
     r2 = subprocess.run([sys.executable, "-c", code2], capture_output=True, text=True)
-    want = (
-        '自动去人需要 numpy(可选依赖)。安装:`pip install "jpsub[auto]"` 或 `pip install numpy`'
+    want = '自动去人需要 numpy(可选依赖)。安装:`pip install "jpsub[auto]"` 或 `pip install numpy`'
+    check(
+        "A2 缺 numpy 的报错文案逐字不变", r2.stdout.strip() == want, r2.stdout.strip()
     )
-    check("A2 缺 numpy 的报错文案逐字不变", r2.stdout.strip() == want, r2.stdout.strip())
 
 
 # ---- A3:数值等价 ----
@@ -196,9 +229,17 @@ def check_numeric() -> None:
             "skin_sha": hashlib.sha256(np.packbits(skin).tobytes()).hexdigest()[:16],
             "regions": [list(map(int, r)) for r in deman._skin_regions(rgb)],
         }
-    check("A3 肤色掩膜与区域逐项等于改动前", got == golden["frames"],
-          str({k: (v, golden["frames"].get(k)) for k, v in got.items()
-               if golden["frames"].get(k) != v})[:400])
+    check(
+        "A3 肤色掩膜与区域逐项等于改动前",
+        got == golden["frames"],
+        str(
+            {
+                k: (v, golden["frames"].get(k))
+                for k, v in got.items()
+                if golden["frames"].get(k) != v
+            }
+        )[:400],
+    )
 
     boxes, edges, prev = [], [], []
     for sec in range(3):
@@ -209,7 +250,15 @@ def check_numeric() -> None:
         prev = cur
     boxes.append((3, (90, 40, 20, 20)))
     merged = [
-        {"start": e.start, "end": e.end, "x": e.x, "y": e.y, "w": e.w, "h": e.h, "effect": e.effect}
+        {
+            "start": e.start,
+            "end": e.end,
+            "x": e.x,
+            "y": e.y,
+            "w": e.w,
+            "h": e.h,
+            "effect": e.effect,
+        }
         for e in deman._merge_tracks(boxes, edges, 1.0, (128, 72))
     ]
     check("A3 跟踪合并结果等于改动前", merged == golden["merge"], str(merged)[:300])
@@ -222,9 +271,19 @@ def check_numeric() -> None:
         video.write_bytes(b"")
         auto = deman.auto_masks_path(video)
         default = WorkDir.of(video).masks
-        check("A3 masks.auto.json 与 masks.json 同目录", auto.parent == default.parent, str(auto))
-        check("A3 masks.auto.json 文件名不变", auto.name == "masks.auto.json", auto.name)
-        check("A3 masks.auto.json 在 .jpsub 下", auto.parent.name == ".jpsub", str(auto.parent))
+        check(
+            "A3 masks.auto.json 与 masks.json 同目录",
+            auto.parent == default.parent,
+            str(auto),
+        )
+        check(
+            "A3 masks.auto.json 文件名不变", auto.name == "masks.auto.json", auto.name
+        )
+        check(
+            "A3 masks.auto.json 在 .jpsub 下",
+            auto.parent.name == ".jpsub",
+            str(auto.parent),
+        )
     finally:
         import shutil
 
@@ -244,12 +303,18 @@ def check_cli() -> None:
 
     ctext = src("jpsub/cli.py")
     check("A4 cli 的 --auto 从 deman 取 detect_masks", "from .deman import" in ctext)
-    check("A4 cli 不再从 mask 取 detect_masks", "from .mask import auto_masks_path" not in ctext)
+    check(
+        "A4 cli 不再从 mask 取 detect_masks",
+        "from .mask import auto_masks_path" not in ctext,
+    )
 
     # maskapply 仍走 mask.apply_masks + masks.default_masks_path
     mtext = src("jpsub/mask.py")
     check("A4 apply_masks 仍在 mask.py", "def apply_masks(" in mtext)
-    check("A4 default_masks_path 在 masks.py", "def default_masks_path(" in src("jpsub/masks.py"))
+    check(
+        "A4 default_masks_path 在 masks.py",
+        "def default_masks_path(" in src("jpsub/masks.py"),
+    )
 
     _check_cli_auto_run()
 
@@ -264,8 +329,13 @@ def _check_cli_auto_run() -> None:
         video.parent.mkdir(parents=True)
         r = subprocess.run(
             [
-                "ffmpeg", "-v", "error", "-y",
-                "-f", "lavfi", "-i",
+                "ffmpeg",
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
                 "color=c=0x202020:s=128x72:d=3:r=1,drawbox=x=20:y=10:w=40:h=30:color=0xC89678:t=fill",
                 str(video),
             ],
@@ -278,28 +348,65 @@ def _check_cli_auto_run() -> None:
         out = tmp / "masks.auto.json"
         env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT)}
         r = subprocess.run(
-            [sys.executable, "-m", "jpsub.cli", "mask", str(video), "--auto", "--masks", str(out)],
+            [
+                sys.executable,
+                "-m",
+                "jpsub.cli",
+                "mask",
+                str(video),
+                "--auto",
+                "--masks",
+                str(out),
+            ],
             capture_output=True,
             text=True,
             cwd=str(tmp),
             env=env,
         )
-        check("A4 真跑 mask --auto 退出码 0", r.returncode == 0, (r.stderr or r.stdout)[-300:])
+        check(
+            "A4 真跑 mask --auto 退出码 0",
+            r.returncode == 0,
+            (r.stderr or r.stdout)[-300:],
+        )
         check("A4 --masks 指定的落盘位置生效", out.exists(), str(out))
         if out.exists():
             items = json.loads(out.read_text(encoding="utf-8"))
-            check("A4 落盘条目字段与改动前一致",
-                  all(set(i) == {"start", "end", "x", "y", "w", "h", "effect", "vol"}
-                      for i in items) and bool(items), str(items)[:200])
-            check("A4 效果固定 color:000000",
-                  all(i["effect"] == "color:000000" for i in items), str(items)[:200])
-        check("A4 输出文案保留「自动去人:检出」", "自动去人:检出" in r.stdout, r.stdout[-200:])
+            check(
+                "A4 落盘条目字段与改动前一致",
+                all(
+                    set(i) == {"start", "end", "x", "y", "w", "h", "effect", "vol"}
+                    for i in items
+                )
+                and bool(items),
+                str(items)[:200],
+            )
+            check(
+                "A4 效果固定 color:000000",
+                all(i["effect"] == "color:000000" for i in items),
+                str(items)[:200],
+            )
+        check(
+            "A4 输出文案保留「自动去人:检出」",
+            "自动去人:检出" in r.stdout,
+            r.stdout[-200:],
+        )
 
         # 缺 numpy:同一命令在 sys.modules['numpy']=None 下必须给出安装提示并非零退出
         sitecustomize = tmp / "sitecustomize.py"
-        sitecustomize.write_text("import sys; sys.modules['numpy'] = None\n", encoding="utf-8")
+        sitecustomize.write_text(
+            "import sys; sys.modules['numpy'] = None\n", encoding="utf-8"
+        )
         r = subprocess.run(
-            [sys.executable, "-m", "jpsub.cli", "mask", str(video), "--auto", "--masks", str(out)],
+            [
+                sys.executable,
+                "-m",
+                "jpsub.cli",
+                "mask",
+                str(video),
+                "--auto",
+                "--masks",
+                str(out),
+            ],
             capture_output=True,
             text=True,
             cwd=str(tmp),
@@ -307,7 +414,11 @@ def _check_cli_auto_run() -> None:
         )
         want = '自动去人需要 numpy(可选依赖)。安装:`pip install "jpsub[auto]"` 或 `pip install numpy`'
         check("A4 缺 numpy 时非零退出", r.returncode != 0, str(r.returncode))
-        check("A4 缺 numpy 的 CLI 文案逐字不变", want in (r.stdout + r.stderr), (r.stdout + r.stderr)[-300:])
+        check(
+            "A4 缺 numpy 的 CLI 文案逐字不变",
+            want in (r.stdout + r.stderr),
+            (r.stdout + r.stderr)[-300:],
+        )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -326,7 +437,12 @@ def check_docs() -> None:
 
 def check_regression() -> None:
     r = subprocess.run(
-        [sys.executable, "-m", "py_compile", *map(str, sorted((ROOT / "jpsub").glob("*.py")))],
+        [
+            sys.executable,
+            "-m",
+            "py_compile",
+            *map(str, sorted((ROOT / "jpsub").glob("*.py"))),
+        ],
         capture_output=True,
         text=True,
     )

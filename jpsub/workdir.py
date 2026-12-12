@@ -32,6 +32,7 @@ def is_product(path: Path) -> bool:
     """是否派生产物(如 `xxx.masked.mp4`),而非原视频。"""
     return Path(path).stem.lower().endswith(PRODUCT_SUFFIXES)
 
+
 # 条目名尾部的视频 id(如 `_sm29889006`):ASS/产物命名时去掉,保持可读
 _VIDEO_ID_RE = re.compile(r"_[a-z]{2}\d+$")
 
@@ -72,7 +73,9 @@ class WorkDir:
         p = Path(video).parent.resolve()
         if (
             (p / HIDDEN_DIR).is_dir()
-            or (p / "info.txt").is_file()  # download 新布局 <标题>_<id>/ 内必有 info.txt
+            or (
+                p / "info.txt"
+            ).is_file()  # download 新布局 <标题>_<id>/ 内必有 info.txt
             or (p / "segments.json").is_file()
         ):
             return cls(p)
@@ -244,9 +247,7 @@ class WorkDir:
         # comment/long 属于「视频级元信息」,不在 segments.orig.json 里(它是纯 OCR
         # 结果),还原时必须从当前 segments.json 继承,否则还原后长文开关与视频描述
         # 一起丢掉,edit 页面与续翻策略会静默改变
-        meta = (
-            handoff.read_meta(self.segments) if self.segments.exists() else {}
-        )
+        meta = handoff.read_meta(self.segments) if self.segments.exists() else {}
         handoff.write_segments(
             segs,
             self.segments,
@@ -322,13 +323,15 @@ class WorkDir:
         if not self.backups.is_dir():
             return []
         out = []
-        for p in sorted(self.backups.iterdir(), key=lambda q: q.stat().st_mtime, reverse=True):
+        for p in sorted(
+            self.backups.iterdir(), key=lambda q: q.stat().st_mtime, reverse=True
+        ):
             if p.is_file() and p.name.endswith(".tar.gz"):
                 try:
                     with tarfile.open(p, "r:gz") as tf:
                         if fname in tf.getnames():
                             out.append(p.name)
-                except (tarfile.TarError, OSError):
+                except tarfile.TarError, OSError:
                     continue
             elif p.is_dir() and (p / fname).is_file():
                 out.append(p.name)

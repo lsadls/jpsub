@@ -12,10 +12,8 @@ sha256 = 437aa496...,与 jpsub/bili.py 顶部记录的 vendored 基线一致)。
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import importlib.util
-import io
 import json
 import pathlib
 import sys
@@ -33,7 +31,12 @@ UPSTREAM_CANDIDATES = [
 ]
 
 COOKIES = {
-    "cookie_info": {"cookies": [{"name": "SESSDATA", "value": "s"}, {"name": "bili_jct", "value": "JCT"}]},
+    "cookie_info": {
+        "cookies": [
+            {"name": "SESSDATA", "value": "s"},
+            {"name": "bili_jct", "value": "JCT"},
+        ]
+    },
     "token_info": {"access_token": "at", "refresh_token": "rt"},
 }
 
@@ -80,13 +83,15 @@ class RecorderSession:
             if frag in url:
                 payload = resp
                 break
-        self._log.append({
-            "method": method.upper(),
-            "url": url,
-            "params": kw.get("params"),
-            "data": kw.get("data"),
-            "json": kw.get("json"),
-        })
+        self._log.append(
+            {
+                "method": method.upper(),
+                "url": url,
+                "params": kw.get("params"),
+                "data": kw.get("data"),
+                "json": kw.get("json"),
+            }
+        )
         return FakeResponse(payload if payload is not None else {"code": -1})
 
     def get(self, url, **kw):
@@ -107,7 +112,14 @@ class FakeAiohttpSession:
         return False
 
     def put(self, url, params=None, data=None, headers=None, **kw):
-        self._log.append({"method": "PUT", "url": url, "params": params, "data_len": len(data or b"")})
+        self._log.append(
+            {
+                "method": "PUT",
+                "url": url,
+                "params": params,
+                "data_len": len(data or b""),
+            }
+        )
         outer = self
 
         class _Ctx:
@@ -124,7 +136,9 @@ class FakeAiohttpSession:
 def load_upstream():
     for p in UPSTREAM_CANDIDATES:
         if p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest() == BASELINE_SHA:
-            sys.modules.setdefault("rsa", types.ModuleType("rsa"))  # 仅密码登录用,桩掉顶层 import
+            sys.modules.setdefault(
+                "rsa", types.ModuleType("rsa")
+            )  # 仅密码登录用,桩掉顶层 import
             spec = importlib.util.spec_from_file_location("_up_bili_webup", p)
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
@@ -222,7 +236,9 @@ class ParityTest(unittest.TestCase):
         up_log, up_aio = run_flow(UPSTREAM, payload)
         lo_log, lo_aio = run_flow(self._local(), payload)
 
-        self.assertEqual(len(up_log), len(lo_log), f"请求数不同:\n上={up_log}\n下={lo_log}")
+        self.assertEqual(
+            len(up_log), len(lo_log), f"请求数不同:\n上={up_log}\n下={lo_log}"
+        )
         for i, (u, l) in enumerate(zip(up_log, lo_log)):
             self.assertEqual(normalize(u), normalize(l), f"第 {i} 个请求不一致")
 
@@ -246,8 +262,8 @@ class ParityTest(unittest.TestCase):
     def test_chunk_boundaries(self):
         """chunk_size=4:0 字节 / 整除 / 末尾残片三种边界的分片数一致。"""
         for payload in (b"", b"1234", b"12345678", b"1234567"):
-            up_log, up_aio = run_flow(UPSTREAM, payload)
-            lo_log, lo_aio = run_flow(self._local(), payload)
+            _up_log, up_aio = run_flow(UPSTREAM, payload)
+            _lo_log, lo_aio = run_flow(self._local(), payload)
             up_puts = [e for e in up_aio if e["method"] == "PUT"]
             lo_puts = [e for e in lo_aio if e["method"] == "PUT"]
             self.assertEqual(

@@ -21,13 +21,18 @@ def _output_dir() -> Path:
         return ROOT / "output"
     common = subprocess.run(
         ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        cwd=ROOT, capture_output=True, text=True, check=True,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout.strip()
     return Path(common).parent / "output"
 
 
 OUTPUT_DIR = _output_dir()
-REF_VIDEO = OUTPUT_DIR / "TAKUYA -タイト- 4話(終)_sm38156190" / "TAKUYA -タイト- 4話(終).mp4"
+REF_VIDEO = (
+    OUTPUT_DIR / "TAKUYA -タイト- 4話(終)_sm38156190" / "TAKUYA -タイト- 4話(終).mp4"
+)
 W, H = 640, 360
 POS_TIMES = (16, 56, 1172)  # 人工基线覆盖、含实拍真人
 NEG_TIMES = (1200, 600)  # 无肤色内容
@@ -57,18 +62,45 @@ def frame_rgb(path: Path, t: float):
     import numpy as np
 
     out = subprocess.run(
-        ["ffmpeg", "-v", "error", "-ss", str(t), "-i", str(path), "-frames:v", "1",
-         "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-        capture_output=True, check=True,
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-ss",
+            str(t),
+            "-i",
+            str(path),
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
     ).stdout
     return np.frombuffer(out, dtype=np.uint8)[: W * H * 3].reshape(H, W, 3)
 
 
 def probe(path: Path, entries: str) -> str:
     r = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0",
-         "-show_entries", entries, "-of", "csv=p=0", str(path)],
-        capture_output=True, text=True, check=True,
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            entries,
+            "-of",
+            "csv=p=0",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
     )
     return r.stdout.strip()
 
@@ -97,7 +129,8 @@ def reference_cases():
     for mf in sorted(OUTPUT_DIR.glob("*/.jpsub/masks.json")):
         d = mf.parent.parent
         vids = [
-            p for p in d.glob("*.mp4")
+            p
+            for p in d.glob("*.mp4")
             if not p.name.endswith(".masked.mp4")
             and not p.name.startswith("old")
             and ".cut" not in p.name
@@ -167,8 +200,15 @@ def main() -> int:
                 tot_hit += 1
                 c_hit += 1
             best = max(
-                (min(1.0, sum(overlap(e, (b.x, b.y, b.w, b.h)) for e in cov) / (b.w * b.h))
-                 for b in boxes if b.w * b.h > 0),
+                (
+                    min(
+                        1.0,
+                        sum(overlap(e, (b.x, b.y, b.w, b.h)) for e in cov)
+                        / (b.w * b.h),
+                    )
+                    for b in boxes
+                    if b.w * b.h > 0
+                ),
                 default=0.0,
             )
             if best >= 0.5:
@@ -183,15 +223,32 @@ def main() -> int:
 
     recall = tot_hit / tot_sec if tot_sec else 0.0
     half = tot_half / tot_sec if tot_sec else 0.0
-    check("A1", "对照集 mask --auto 全部产出可解析 auto 文件", parse_ok, f"共 {len(cases)} 部")
-    check("A2/A13", f"对照集相交召回 {recall:.0%} >= {RECALL_MIN:.0%}",
-          recall >= RECALL_MIN, f"{tot_hit}/{tot_sec}")
-    check("A3/A13", f"≥50% 面积命中 {half:.0%} >= {HALF_MIN:.0%}",
-          half >= HALF_MIN, f"{tot_half}/{tot_sec}")
-    check("A4/A15", f"单条最大面积 {max_entry:.0%} < {ENTRY_MAX:.0%}",
-          max_entry < ENTRY_MAX)
+    check(
+        "A1",
+        "对照集 mask --auto 全部产出可解析 auto 文件",
+        parse_ok,
+        f"共 {len(cases)} 部",
+    )
+    check(
+        "A2/A13",
+        f"对照集相交召回 {recall:.0%} >= {RECALL_MIN:.0%}",
+        recall >= RECALL_MIN,
+        f"{tot_hit}/{tot_sec}",
+    )
+    check(
+        "A3/A13",
+        f"≥50% 面积命中 {half:.0%} >= {HALF_MIN:.0%}",
+        half >= HALF_MIN,
+        f"{tot_half}/{tot_sec}",
+    )
+    check(
+        "A4/A15",
+        f"单条最大面积 {max_entry:.0%} < {ENTRY_MAX:.0%}",
+        max_entry < ENTRY_MAX,
+    )
     unchanged = all(
-        hashlib.sha256(default_masks_path(v).read_bytes()).hexdigest() == manual_before[str(default_masks_path(v))]
+        hashlib.sha256(default_masks_path(v).read_bytes()).hexdigest()
+        == manual_before[str(default_masks_path(v))]
         for _, v, _, _ in cases
     )
     check("A5/A16", "对照集手工 masks.json 未被修改", unchanged)
@@ -212,28 +269,41 @@ def main() -> int:
         cov = covering(auto, t)
         boxes = [m for m in manual if m.start <= t < m.end]
         hit = any(overlap(e, (b.x, b.y, b.w, b.h)) > 0 for e in cov for b in boxes)
-        check("A7/A12", f"{t}s 有覆盖且与基线框相交",
-              bool(cov) and hit, f"覆盖={len(cov)} 基线框={len(boxes)}")
+        check(
+            "A7/A12",
+            f"{t}s 有覆盖且与基线框相交",
+            bool(cov) and hit,
+            f"覆盖={len(cov)} 基线框={len(boxes)}",
+        )
 
     for t in NEG_TIMES:
         area = sum(e.w * e.h for e in covering(auto, t))
-        check("A8/A14", f"{t}s 覆盖 < 整帧 5%",
-              area < 0.05 * fa, f"占比={area / fa:.1%}")
+        check(
+            "A8/A14", f"{t}s 覆盖 < 整帧 5%", area < 0.05 * fa, f"占比={area / fa:.1%}"
+        )
 
     ref_max = max((e.w * e.h / fa for e in auto), default=0.0)
-    check("A9", f"参考片单条最大面积 {ref_max:.0%} < {ENTRY_MAX:.0%}",
-          ref_max < ENTRY_MAX)
+    check(
+        "A9", f"参考片单条最大面积 {ref_max:.0%} < {ENTRY_MAX:.0%}", ref_max < ENTRY_MAX
+    )
 
     ones = [e for e in auto if abs((e.end - e.start) - 1.0) < 1e-6]
-    check("A17", "连续命中已合并为区间条目",
-          bool(auto) and len(ones) < len(auto),
-          f"总条目={len(auto)} 单秒条目={len(ones)}")
+    check(
+        "A17",
+        "连续命中已合并为区间条目",
+        bool(auto) and len(ones) < len(auto),
+        f"总条目={len(auto)} 单秒条目={len(ones)}",
+    )
 
     # A10/A11/A18:maskapply 后基线框内纯黑,时长/帧率一致
     masked = Path(str(ref) + ".auto.masked.mp4")
     proc = run_cli("maskapply", str(ref), str(auto_path), "-o", str(masked))
-    check("A18", "jpsub maskapply 正常退出且产出 .masked.mp4",
-          proc.returncode == 0 and masked.exists(), proc.stderr[-200:])
+    check(
+        "A18",
+        "jpsub maskapply 正常退出且产出 .masked.mp4",
+        proc.returncode == 0 and masked.exists(),
+        proc.stderr[-200:],
+    )
     if masked.exists():
         for t in POS_TIMES:
             img = frame_rgb(masked, t)
@@ -244,19 +314,40 @@ def main() -> int:
                 total += sub.shape[0] * sub.shape[1]
                 black += int((sub.max(axis=2) <= 8).sum())
             ratio = black / total if total else 0.0
-            check("A10/A18", f"{t}s 基线框内 ≥80% 为纯黑",
-                  ratio >= 0.8, f"纯黑={ratio:.1%}")
+            check(
+                "A10/A18",
+                f"{t}s 基线框内 ≥80% 为纯黑",
+                ratio >= 0.8,
+                f"纯黑={ratio:.1%}",
+            )
         dur_src, dur_out = video_duration(ref), video_duration(masked)
-        fps_src, fps_out = probe(ref, "stream=r_frame_rate"), probe(masked, "stream=r_frame_rate")
-        check("A11/A18", "输出时长与原片一致(±0.5s)",
-              abs(dur_out - dur_src) <= 0.5, f"{dur_src:.2f}s -> {dur_out:.2f}s")
-        check("A11/A18", "输出帧率与原片一致", fps_src == fps_out, f"{fps_src} -> {fps_out}")
+        fps_src, fps_out = (
+            probe(ref, "stream=r_frame_rate"),
+            probe(masked, "stream=r_frame_rate"),
+        )
+        check(
+            "A11/A18",
+            "输出时长与原片一致(±0.5s)",
+            abs(dur_out - dur_src) <= 0.5,
+            f"{dur_src:.2f}s -> {dur_out:.2f}s",
+        )
+        check(
+            "A11/A18",
+            "输出帧率与原片一致",
+            fps_src == fps_out,
+            f"{fps_src} -> {fps_out}",
+        )
         masked.unlink(missing_ok=True)
 
     failed = [r for r in results if not r[2]]
     for ids, name, ok, detail in results:
-        print(f"[{'PASS' if ok else 'FAIL'}] {ids} {name}" + (f" — {detail}" if detail else ""))
-    print(f"\n合计 {len(results)} 项,通过 {len(results) - len(failed)},失败 {len(failed)}")
+        print(
+            f"[{'PASS' if ok else 'FAIL'}] {ids} {name}"
+            + (f" — {detail}" if detail else "")
+        )
+    print(
+        f"\n合计 {len(results)} 项,通过 {len(results) - len(failed)},失败 {len(failed)}"
+    )
     return 1 if failed else 0
 
 

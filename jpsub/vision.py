@@ -26,6 +26,7 @@
   见 https://help.aliyun.com/zh/model-studio/vision
 默认值取各家交集里偏保守的一档,按实际模型在 .env 里调大即可。
 """
+
 from __future__ import annotations
 
 import base64
@@ -41,15 +42,30 @@ from PIL import Image
 from . import ai, settings, utils
 
 # 一帧一张图:超过单帧上限才重编码(多数帧原字节直送,零损耗零耗时)
-_SRC_FIELD = re.compile(r"^\s*(?:原|原文|src|ja|jp)\s*[:：]\s*(.*)$", re.I)
-_TR_FIELD = re.compile(r"^\s*(?:译|译文|中文|tr|zh)\s*[:：]\s*(.*)$", re.I)
+_SRC_FIELD = re.compile(r"^\s*(?:原|原文|src|ja|jp)\s*[:：]\s*(.*)$", re.IGNORECASE)
+_TR_FIELD = re.compile(r"^\s*(?:译|译文|中文|tr|zh)\s*[:：]\s*(.*)$", re.IGNORECASE)
 # 「这一帧没有字幕」:单行占位,块数与帧数对齐全靠它
-_EMPTY_LINE = re.compile(r"^\s*(?:空|空帧|无字幕|\(空\)|（空）|\(无字幕\)|（无字幕）)\s*$")
+_EMPTY_LINE = re.compile(
+    r"^\s*(?:空|空帧|无字幕|\(空\)|（空）|\(无字幕\)|（无字幕）)\s*$"
+)
 # 模型偶尔把帧号/序号单独写一行(第 3 帧、#3、3.)。它不是字幕内容,当正文接进
 # 上一块会把原文/译文污染,直接丢掉(对齐本来就只靠块数,不靠帧号)
 _NOISE_LINE = re.compile(r"^\s*(?:#?\s*第?\s*\d+\s*帧|#\s*\d+|\d+\s*[.、)])\s*$")
 # 译文栏里写这些,模型的意思是「跟上一条一样」,不是「没有字幕」(实测同一个字幕持续多帧时会这么写)
-_DUP_TR = {"空", "同上", "(同上)", "（同上）", "↑", "〃", "-", "—", "…", "……", "同前", "（同前）"}
+_DUP_TR = {
+    "空",
+    "同上",
+    "(同上)",
+    "（同上）",
+    "↑",
+    "〃",
+    "-",
+    "—",
+    "…",
+    "……",
+    "同前",
+    "（同前）",
+}
 
 
 @dataclass(frozen=True)
@@ -83,12 +99,18 @@ def load_frame(
     raw = path.read_bytes()
     with Image.open(io.BytesIO(raw)) as im0:
         w, h = im0.size
-        if path.suffix.lower() in (".jpg", ".jpeg") and max(w, h) <= max_side and len(raw) <= max_bytes:
+        if (
+            path.suffix.lower() in (".jpg", ".jpeg")
+            and max(w, h) <= max_side
+            and len(raw) <= max_bytes
+        ):
             return Frame(path, raw, w, h, False)
         im = im0.convert("RGB")
         scale = min(1.0, max_side / max(w, h))
         if scale < 1.0:
-            im = im.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.LANCZOS)
+            im = im.resize(
+                (max(1, round(w * scale)), max(1, round(h * scale))), Image.LANCZOS
+            )
         q = quality
         while True:
             buf = io.BytesIO()
@@ -98,7 +120,10 @@ def load_frame(
                 break
             q -= 10
         if len(data) > max_bytes:  # 降质量到 60 仍超:缩画布再试(极端情况)
-            im = im.resize((max(1, int(im.width * 0.8)), max(1, int(im.height * 0.8))), Image.LANCZOS)
+            im = im.resize(
+                (max(1, int(im.width * 0.8)), max(1, int(im.height * 0.8))),
+                Image.LANCZOS,
+            )
             buf = io.BytesIO()
             im.save(buf, "JPEG", quality=q, optimize=True)
             data = buf.getvalue()
@@ -110,7 +135,9 @@ def load_frame(
 
 def _vision_prompt_path(prompt_file: str | None = None) -> Path:
     """读图提示词文件:settings.VISION_PROMPT_FILE,相对程序根解析。"""
-    p = Path(prompt_file or settings.VISION_PROMPT_FILE or "prompts/vision.txt").expanduser()
+    p = Path(
+        prompt_file or settings.VISION_PROMPT_FILE or "prompts/vision.txt"
+    ).expanduser()
     return p if p.is_absolute() else settings.program_root() / p
 
 
@@ -143,9 +170,14 @@ def system_prompt(
     """
     src = settings.lang_name(src_lang or settings.SOURCE_LANG)
     tgt = to_lang or settings.TARGET_LANG
-    parts = [ai.system_prompt(src_lang, to_lang, prompt_file), _vision_prompt_text(src, tgt)]
+    parts = [
+        ai.system_prompt(src_lang, to_lang, prompt_file),
+        _vision_prompt_text(src, tgt),
+    ]
     if comment:
-        parts.append(f"# 视频背景\n{comment}\n用词与语气据此贴近背景,但不改变上面的输出契约。")
+        parts.append(
+            f"# 视频背景\n{comment}\n用词与语气据此贴近背景,但不改变上面的输出契约。"
+        )
     if tags:
         parts.append(ai.tag_note(tags).strip())
     if glossary:
@@ -265,8 +297,7 @@ def _drop_old_images(messages: list[dict], keep: int) -> None:
         messages[i]["content"] = [
             {
                 "type": "text",
-                "text": (texts[0] if texts else "")
-                + "\n(这一批的图片已省略,顺序不变)",
+                "text": (texts[0] if texts else "") + "\n(这一批的图片已省略,顺序不变)",
             }
         ]
 
@@ -282,7 +313,9 @@ class _Reader:
         self.zh_out = zh_out
         self.messages: list[dict] = [{"role": "system", "content": system}]
 
-    def read(self, paths: list[Path], first: int, total: int) -> dict[int, tuple[str, str]]:
+    def read(
+        self, paths: list[Path], first: int, total: int
+    ) -> dict[int, tuple[str, str]]:
         """返回 {paths 下标: (原文, 译文)};没有字幕的帧不出现在结果里。"""
         out: dict[int, tuple[str, str]] = {}
         per = max(1, settings.VISION_FRAMES_PER_REQUEST)
@@ -317,7 +350,9 @@ class _Reader:
         content: list[dict] = [
             {"type": "text", "text": _batch_note(len(frames), first, total)}
         ]
-        content += [{"type": "image_url", "image_url": {"url": f.data_url()}} for f in frames]
+        content += [
+            {"type": "image_url", "image_url": {"url": f.data_url()}} for f in frames
+        ]
         parsed = parse_blocks(self._ask(content), len(frames))
         if parsed is None:
             # 重问:同一批图不再重发,只在对话里点名块数不对
@@ -326,7 +361,9 @@ class _Reader:
                 f"请重新输出恰好 {len(frames)} 个块(每张图一个:两行「原: / 译:」或一行「空」),"
                 "顺序与图片一致,不要解释。"
             )
-            parsed = parse_blocks(self._ask([{"type": "text", "text": fix}]), len(frames))
+            parsed = parse_blocks(
+                self._ask([{"type": "text", "text": fix}]), len(frames)
+            )
         if parsed is None:
             if len(chunk) == 1:
                 if not self.quiet:
@@ -334,7 +371,9 @@ class _Reader:
                 return {}
             mid = len(chunk) // 2
             if not self.quiet:
-                print(f"  视觉整读:第 {first}–{first + len(chunk) - 1} 帧块数对不上,拆半重读")
+                print(
+                    f"  视觉整读:第 {first}–{first + len(chunk) - 1} 帧块数对不上,拆半重读"
+                )
             left = self._read_chunk(chunk[:mid], first, total)
             right = self._read_chunk(chunk[mid:], first + mid, total)
             return {**left, **{k + mid: v for k, v in right.items()}}
@@ -400,7 +439,7 @@ def read_translate(
             if not quiet:
                 print(
                     f"  视觉整读 对话{idx + 1}/{n_conv}:"
-                    f"第 {first + s + 1}–{first + s + len(part[s:s+per])} 帧,"
+                    f"第 {first + s + 1}–{first + s + len(part[s : s + per])} 帧,"
                     f"{len(batch)} 帧有字幕"
                 )
 
@@ -408,7 +447,9 @@ def read_translate(
         run(0, paths)
     else:
         threads = [
-            threading.Thread(target=run, args=(i, paths[i * size : (i + 1) * size]), daemon=True)
+            threading.Thread(
+                target=run, args=(i, paths[i * size : (i + 1) * size]), daemon=True
+            )
             for i in range(n_conv)
         ]
         for t in threads:
@@ -446,13 +487,17 @@ def load_cache(path: Path | None, force: bool, meta: dict) -> dict[str, list[str
         return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except json.JSONDecodeError, OSError:
         return {}
     if not isinstance(data, dict):
         return {}
     got = data.pop("__meta__", None)
     want = {k: v for k, v in meta.items() if k != "v"}
-    have = {k: v for k, v in (got or {}).items() if k != "v"} if isinstance(got, dict) else None
+    have = (
+        {k: v for k, v in (got or {}).items() if k != "v"}
+        if isinstance(got, dict)
+        else None
+    )
     if have != want:
         return {}
     out: dict[str, list[str]] = {}

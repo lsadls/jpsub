@@ -25,9 +25,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import webkit  # noqa: E402
-
-import verify_webapp as V  # noqa: E402
+import verify_webapp as V
+import webkit
 
 PASSES = 0
 FAILS: list[str] = []
@@ -115,7 +114,11 @@ def check_boot() -> None:
             {"w", "h", "dur", "masks", "title"} <= set(data),
             str(sorted(data)),
         )
-        check("A2 mask boot 尺寸为正", data.get("w", 0) > 0 and data.get("h", 0) > 0, str(data))
+        check(
+            "A2 mask boot 尺寸为正",
+            data.get("w", 0) > 0 and data.get("h", 0) > 0,
+            str(data),
+        )
 
     with Server(V.build_edit, "bootedit") as s:
         import json
@@ -133,8 +136,11 @@ def check_boot() -> None:
         import json
 
         data = json.loads(_get(s.addr, "/api/boot")[2])
-        check("A2 home boot ok", data.get("ok") is True and data.get("page") == "home", str(data))
-
+        check(
+            "A2 home boot ok",
+            data.get("ok") is True and data.get("page") == "home",
+            str(data),
+        )
 
 
 def check_boot_broken() -> None:
@@ -146,15 +152,26 @@ def check_boot_broken() -> None:
         data = json.loads(_get(s.addr, "/api/boot")[2])
         err = data.get("err", "")
         check("A4 坏数据 boot 返回 ok:false", data.get("ok") is False, str(data)[:120])
-        check("A4 坏数据 boot 文案是中文引导", "masks.json" in err and "读取失败" in err, err)
+        check(
+            "A4 坏数据 boot 文案是中文引导",
+            "masks.json" in err and "读取失败" in err,
+            err,
+        )
         check("A4 坏数据 boot 不含绝对路径", str(s.tmp) not in err, err)
-        check("A4 坏数据 首页仍给恢复页", "怎么恢复" in _get(s.addr, "/")[2].decode("utf-8"))
+        check(
+            "A4 坏数据 首页仍给恢复页",
+            "怎么恢复" in _get(s.addr, "/")[2].decode("utf-8"),
+        )
 
     with Server(V.build_edit, "bootbad2") as s:
         s.tool.work.segments.write_text("{坏掉的 JSON", encoding="utf-8")
         data = json.loads(_get(s.addr, "/api/boot")[2])
         err = data.get("err", "")
-        check("A4 坏 segments boot 文案是中文引导", "segments.json" in err and "读取失败" in err, err)
+        check(
+            "A4 坏 segments boot 文案是中文引导",
+            "segments.json" in err and "读取失败" in err,
+            err,
+        )
 
 
 # ---------------------------------------------------------------- 显式端点
@@ -164,24 +181,45 @@ def check_jobs() -> None:
     with Server(V.build_home, "jobs") as s:
         import json
 
-        status, _, body = _post(s.addr, "/job/run", {})
+        _status, _, body = _post(s.addr, "/job/run", {})
         got = json.loads(body)
-        check("A3 /job/run 缺视频给中文原因", got.get("ok") is False and "①" in got.get("err", ""), str(got))
+        check(
+            "A3 /job/run 缺视频给中文原因",
+            got.get("ok") is False and "①" in got.get("err", ""),
+            str(got),
+        )
 
         got = json.loads(_post(s.addr, "/job/download", {})[2])
         check("A3 /job/download 缺 URL 给中文原因", got.get("ok") is False, str(got))
 
         got = json.loads(_post(s.addr, "/job/translate", {"name": "../../etc"})[2])
-        check("A3 /job/translate 目录不存在给引导", got.get("ok") is False and "②" in got.get("err", ""), str(got))
+        check(
+            "A3 /job/translate 目录不存在给引导",
+            got.get("ok") is False and "②" in got.get("err", ""),
+            str(got),
+        )
 
-        got = json.loads(_post(s.addr, "/job/download", {"url": "sm1", "only": "bogus"})[2])
-        check("A3 未知下载方式被拒", got.get("ok") is False and "未知" in got.get("err", ""), str(got))
+        got = json.loads(
+            _post(s.addr, "/job/download", {"url": "sm1", "only": "bogus"})[2]
+        )
+        check(
+            "A3 未知下载方式被拒",
+            got.get("ok") is False and "未知" in got.get("err", ""),
+            str(got),
+        )
 
-        check("A3 /cmd 已删除", _post(s.addr, "/cmd", {"sub": "run", "flags": []})[0] == 404)
+        check(
+            "A3 /cmd 已删除",
+            _post(s.addr, "/cmd", {"sub": "run", "flags": []})[0] == 404,
+        )
         check("A3 未知 action 404", _post(s.addr, "/job/nope", {})[0] == 404)
         # 错误响应不得泄露 traceback
         _, _, body = _post(s.addr, "/job/run", {})
-        check("A4 错误响应不含 traceback", b"Traceback" not in body, body[:120].decode("utf-8", "replace"))
+        check(
+            "A4 错误响应不含 traceback",
+            b"Traceback" not in body,
+            body[:120].decode("utf-8", "replace"),
+        )
 
 
 def _post(addr: str, path: str, payload: dict) -> tuple[int, str, bytes]:
@@ -189,14 +227,16 @@ def _post(addr: str, path: str, payload: dict) -> tuple[int, str, bytes]:
 
     data = json.dumps(payload).encode()
     req = urllib.request.Request(
-        addr + path, data=data, method="POST", headers={"Content-Type": "application/json"}
+        addr + path,
+        data=data,
+        method="POST",
+        headers={"Content-Type": "application/json"},
     )
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
             return r.status, r.headers.get("Content-Type", ""), r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.headers.get("Content-Type", ""), e.read()
-
 
 
 def check_names_with_ideographic_space() -> None:
@@ -221,8 +261,14 @@ def check_names_with_ideographic_space() -> None:
         check("A3 全角空格目录真的启动了任务", bool(spawned), str(spawned))
         # 名字被改写(半角空格)时必须仍然报"没有工作目录",不能静默跑到别的目录
         broken = name.replace("\u3000", " ")
-        got2 = json.loads(_post(s.addr, "/job/edit", {"name": broken, "label": "编辑"})[2])
-        check("A3 半角空格名字被当成不存在的目录", got2.get("ok") is False, str(got2)[:160])
+        got2 = json.loads(
+            _post(s.addr, "/job/edit", {"name": broken, "label": "编辑"})[2]
+        )
+        check(
+            "A3 半角空格名字被当成不存在的目录",
+            got2.get("ok") is False,
+            str(got2)[:160],
+        )
 
 
 def check_query_policy() -> None:
@@ -236,17 +282,15 @@ def check_query_policy() -> None:
     import pathlib
     import re as _re
 
+    from jpsub import edit as edit_mod
     from jpsub import home as home_mod
     from jpsub import mask as mask_mod
-    from jpsub import edit as edit_mod
 
     allowed = {"/upload-video"}
     prefix_posts: set[str] = set()
     for mod in (home_mod, edit_mod, mask_mod):
         src = pathlib.Path(mod.__file__).read_text(encoding="utf-8")
-        for path, rest in _re.findall(
-            r'Route\("POST", "([^"]+)"([^)]*)\)', src
-        ):
+        for path, rest in _re.findall(r'Route\("POST", "([^"]+)"([^)]*)\)', src):
             if "prefix=True" in rest:
                 prefix_posts.add(path)
     check(
@@ -274,16 +318,23 @@ def check_query_policy() -> None:
     with Server(V.build_home, "query-policy") as s:
         got = json.loads(_post(s.addr, "/upload-video?name=a.txt", {})[2])
         err = str(got.get("err", ""))
-        check("A3 /upload-video 从 query 取文件名", "a.txt" in err and "缺少文件名" not in err, str(got)[:120])
+        check(
+            "A3 /upload-video 从 query 取文件名",
+            "a.txt" in err and "缺少文件名" not in err,
+            str(got)[:120],
+        )
         got2 = json.loads(_post(s.addr, "/upload-video", {})[2])
-        check("A3 /upload-video 缺 name 时才报缺少文件名", "缺少文件名" in str(got2.get("err", "")), str(got2)[:120])
+        check(
+            "A3 /upload-video 缺 name 时才报缺少文件名",
+            "缺少文件名" in str(got2.get("err", "")),
+            str(got2)[:120],
+        )
 
 
 # ---------------------------------------------------------------- SSE
 
 
 def check_sse() -> None:
-    import json
 
     with Server(V.build_mask, "sse") as s:
         first = webkit.sse_frame(s.addr, "apply")
@@ -352,10 +403,14 @@ def check_frontend_paths() -> None:
     for name, build in pages:
         with Server(build, f"paths-{name}") as s:
             # 路由里的 '/crop-meta?' 表示"路径前缀,后面可带 query"
-            routes = [(r.path.rstrip("?"), r.prefix, r.method) for r in s.tool.app.routes]
+            routes = [
+                (r.path.rstrip("?"), r.prefix, r.method) for r in s.tool.app.routes
+            ]
             html = _get(s.addr, "/")[2].decode("utf-8", "replace")
             refs = re.findall(r'<script src="/web/([^"]+)"', html)
-            js = "\n".join(_get(s.addr, f"/web/{r}")[2].decode("utf-8", "replace") for r in refs)
+            js = "\n".join(
+                _get(s.addr, f"/web/{r}")[2].decode("utf-8", "replace") for r in refs
+            )
             used = set()
             for pat in (
                 r"""(?:post|getJSON)\(\s*['"]([^'"]+)['"]""",
@@ -366,15 +421,19 @@ def check_frontend_paths() -> None:
                     used.add(m.group(1) if m.groups() else "/job/")
             # EventSource 的地址必须是**精确**注册的端点:路由大多是前缀匹配,
             # 用前缀规则比对会让 '/eventsX' 这种拼错也蒙过去
-            exact = {m.group(1).split("?")[0] for m in re.finditer(
-                r"""EventSource\(\s*['"]([^'"?]+)""", js)}
+            exact = {
+                m.group(1).split("?")[0]
+                for m in re.finditer(r"""EventSource\(\s*['"]([^'"?]+)""", js)
+            }
             check(f"A5 {name} 前端有请求路径", bool(used), str(sorted(used))[:200])
             missing = []
             for path in sorted(used):
                 base = path.split("?")[0]
                 if base.endswith("/"):  # 动态拼接,如 '/job/' + action
                     hit = any(rp.startswith(base) for rp, _p, _m in routes)
-                    hit = hit or any(base.startswith(rp) for rp, pfx, _m in routes if pfx)
+                    hit = hit or any(
+                        base.startswith(rp) for rp, pfx, _m in routes if pfx
+                    )
                 else:
                     hit = any(
                         (pfx and base.startswith(rp)) or (not pfx and base == rp)
@@ -436,7 +495,6 @@ def check_stream_lifecycle() -> None:
         check("A8 /quit 后服务停止", stopped)
 
 
-
 def check_error_text() -> None:
     """给用户看的文案不出现绝对路径(POSIX/Windows)、traceback。"""
     from jpsub import webapp
@@ -450,11 +508,12 @@ def check_error_text() -> None:
         got = webapp.clean_text(Exception(text))
         check(f"A4 {label}被抹掉", "/" not in got and "C:" not in got, got)
     joined = webapp.data_error("masks.json", Exception("bad json at /tmp/a/masks.json"))
-    check("A4 数据错误文案是中文引导", joined.startswith("masks.json 读取失败("), joined)
+    check(
+        "A4 数据错误文案是中文引导", joined.startswith("masks.json 读取失败("), joined
+    )
     check("A4 数据错误文案不含绝对路径", "/tmp/a" not in joined, joined)
     long = webapp.clean_text(Exception("x" * 500))
     check("A4 过长文案被截断", len(long) <= 201 and long.endswith("…"), str(len(long)))
-
 
 
 def check_error_fallback() -> None:
@@ -545,7 +604,9 @@ def check_quit_semantics() -> None:
             str(got)[:120],
         )
         got2 = json.loads(_post(s.addr, "/quit", {"from": "bogus"})[2])
-        check("A8 /quit 非法 from 返回中文原因", got2.get("ok") is False, str(got2)[:120])
+        check(
+            "A8 /quit 非法 from 返回中文原因", got2.get("ok") is False, str(got2)[:120]
+        )
         time.sleep(2.5)
         alive = False
         try:
@@ -617,14 +678,22 @@ def check_packaging() -> None:
     import zipfile
 
     text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    check("A7 pyproject 声明前端资源", "web/*.js" in text and "web/*.html" in text, text[-200:])
+    check(
+        "A7 pyproject 声明前端资源",
+        "web/*.js" in text and "web/*.html" in text,
+        text[-200:],
+    )
 
     wheel, why = _build_wheel()
     check("A7 能构建 wheel", wheel is not None, why)
     if wheel is not None:
         with zipfile.ZipFile(wheel) as z:
             names = {n for n in z.namelist() if "/web/" in n}
-        want = {f"jpsub/web/{p.name}" for p in (ROOT / "jpsub" / "web").iterdir() if p.is_file()}
+        want = {
+            f"jpsub/web/{p.name}"
+            for p in (ROOT / "jpsub" / "web").iterdir()
+            if p.is_file()
+        }
         check("A7 wheel 含全部前端资源", names == want, f"缺:{sorted(want - names)}")
         # 从解包目录(非源码树、非 cwd)导入并读资源
         extract = Path(tempfile.mkdtemp(prefix="wheelx-"))
@@ -633,18 +702,26 @@ def check_packaging() -> None:
         elsewhere = Path(tempfile.mkdtemp(prefix="wheelcwd-"))
         env = {**__import__("os").environ, "PYTHONPATH": str(extract)}
         r = subprocess.run(
-            [sys.executable, "-c",
-             "from jpsub import webassets;"
-             "print(len(webassets.read_bytes('home.js')));"
-             "print(len(webassets.page('mask.html')))"],
+            [
+                sys.executable,
+                "-c",
+                (
+                    "from jpsub import webassets;"
+                    "print(len(webassets.read_bytes('home.js')));"
+                    "print(len(webassets.page('mask.html')))"
+                ),
+            ],
             cwd=elsewhere,
             env=env,
             capture_output=True,
             text=True,
             timeout=120,
         )
-        check("A7 安装目录下能读资源", r.returncode == 0 and r.stdout.count("\n") >= 2,
-              (r.stderr or r.stdout).strip()[-300:])
+        check(
+            "A7 安装目录下能读资源",
+            r.returncode == 0 and r.stdout.count("\n") >= 2,
+            (r.stderr or r.stdout).strip()[-300:],
+        )
         for d in (extract, elsewhere):
             shutil.rmtree(d, ignore_errors=True)
     # 资源定位不依赖当前工作目录(安装后 cwd 不是源码树)

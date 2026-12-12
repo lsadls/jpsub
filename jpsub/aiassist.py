@@ -61,7 +61,7 @@ def load_usage() -> dict:
     if p.is_file():
         try:
             data.update(json.loads(p.read_text(encoding="utf-8")))
-        except (OSError, ValueError):
+        except OSError, ValueError:
             pass
     return data
 

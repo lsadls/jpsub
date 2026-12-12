@@ -10,6 +10,7 @@ numpy 是可选依赖(`jpsub[auto]`),只在 `detect_masks` 入口处校验,impor
 依赖方向:`deman` → `masks`(条目类型)、`frames`(ffprobe/抽帧)、`workdir`
 (masks.auto.json 落点);不依赖 `mask`(打码 UI)与 `webapp`。
 """
+
 from __future__ import annotations
 
 import subprocess
@@ -33,7 +34,9 @@ AUTO_NAME = "masks.auto.json"  # 与手工 masks.json、masks.sensitive.json 相
 
 
 _SKIN_BLOCK = 8  # 连通性判定用的网格块边长(像素)
-_SKIN_BLOCK_FRAC = 0.35  # 网格块被判为肤色的最低肤色像素占比(单块 .any() 会把零星噪点连成整屏)
+_SKIN_BLOCK_FRAC = (
+    0.35  # 网格块被判为肤色的最低肤色像素占比(单块 .any() 会把零星噪点连成整屏)
+)
 _SKIN_MIN_AREA_FRAC = 0.003  # 连通组最低肤色像素占比
 _SKIN_MAX_BOX_FRAC = 0.58  # 连通组外接矩形占整帧面积上限(站立真人等大面积肤色区域可达半屏;保留 <60% 不整屏底线)
 _SKIN_MAX_ENTRY_FRAC = 0.58  # 合并后区间条目占整帧面积上限(保留 <60% 不整屏底线)
@@ -60,7 +63,7 @@ def _require_numpy():
         import numpy as np
     except ImportError:
         raise SystemExit(
-            "自动去人需要 numpy(可选依赖)。安装:`pip install \"jpsub[auto]\"` 或 `pip install numpy`"
+            '自动去人需要 numpy(可选依赖)。安装:`pip install "jpsub[auto]"` 或 `pip install numpy`'
         ) from None
     return np
 
@@ -85,13 +88,7 @@ def _skin_mask(rgb) -> np.ndarray:
     y = 0.299 * r + 0.587 * g + 0.114 * b
     cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b
     cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b
-    ycc = (
-        (cr >= 130)
-        & (cr <= 180)
-        & (cb >= _SKIN_CB_MIN)
-        & (cb <= 135)
-        & (y > 35)
-    )
+    ycc = (cr >= 130) & (cr <= 180) & (cb >= _SKIN_CB_MIN) & (cb <= 135) & (y > 35)
     return rgb_rule | ycc
 
 
@@ -131,7 +128,12 @@ def _skin_regions(rgb) -> list[tuple[int, int, int, int]]:
                 cy, cx = stack.pop()
                 cells.append((cy, cx))
                 for ny, nx in ((cy + 1, cx), (cy - 1, cx), (cy, cx + 1), (cy, cx - 1)):
-                    if 0 <= ny < gh and 0 <= nx < gw and grid[ny, nx] and not seen[ny, nx]:
+                    if (
+                        0 <= ny < gh
+                        and 0 <= nx < gw
+                        and grid[ny, nx]
+                        and not seen[ny, nx]
+                    ):
                         seen[ny, nx] = True
                         stack.append((ny, nx))
             y0 = min(c[0] for c in cells) * b
@@ -223,9 +225,14 @@ def _sample_frames(video: Path, w: int, h: int, fps: float):
             buf = proc.stdout.read(n)
             if len(buf) < n:
                 break
-            yield idx, np.frombuffer(buf, dtype=np.uint8).reshape(h, w, 3).astype(np.int16)
+            yield (
+                idx,
+                np.frombuffer(buf, dtype=np.uint8).reshape(h, w, 3).astype(np.int16),
+            )
             idx += 1
-        err = proc.stderr.read().decode("utf-8", "replace").strip() if proc.stderr else ""
+        err = (
+            proc.stderr.read().decode("utf-8", "replace").strip() if proc.stderr else ""
+        )
         if idx == 0:
             raise SystemExit(f"错误:无法解码视频 {video}\n{err}")
     finally:
@@ -235,7 +242,9 @@ def _sample_frames(video: Path, w: int, h: int, fps: float):
         proc.wait()
 
 
-def detect_masks(video: Path, fps: float = 1.0, show_progress: bool = True) -> list[MaskEntry]:
+def detect_masks(
+    video: Path, fps: float = 1.0, show_progress: bool = True
+) -> list[MaskEntry]:
     """抽样检测肤色区域:连续命中的采样秒按空间邻接合并为区间条目(与 masks.json 同构)。"""
     if not video.exists():
         raise SystemExit(f"错误:视频不存在:{video}")
@@ -336,4 +345,3 @@ def _merge_tracks(
                 )
             )
     return sorted(entries, key=lambda m: (m.start, m.x, m.y))
-

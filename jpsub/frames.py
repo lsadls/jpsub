@@ -1,8 +1,9 @@
 """ffmpeg 抽帧与帧间差异检测(布局感知)。"""
+
 from __future__ import annotations
 
-import multiprocessing
 import json
+import multiprocessing
 import subprocess
 import sys
 from array import array
@@ -174,11 +175,11 @@ def extract_frames(
     # 流式读 stderr:非 quiet 时把 ffmpeg 的 -stats 进度实时转出,
     # 同时缓存尾部若干行,失败时连同完整命令写入 logs/debug-<日期>.log(--debug)。
     try:
-        proc = subprocess.Popen(
-            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
-        )
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     except OSError as e:  # ffmpeg 不存在等
-        utils.dbg({"stage": "extract", "evt": "ffmpeg_oserror", "cmd": cmd, "err": str(e)})
+        utils.dbg(
+            {"stage": "extract", "evt": "ffmpeg_oserror", "cmd": cmd, "err": str(e)}
+        )
         raise
     tail: collections.deque[str] = collections.deque(maxlen=400)
     buf = b""
@@ -196,7 +197,11 @@ def extract_frames(
             tail.append(line)
             if not quiet:
                 # ffmpeg -stats 的进度行用 \r 原位刷新,错误行用换行单独显示
-                print(line, end="\r" if line.startswith("frame=") else "\n", file=sys.stderr)
+                print(
+                    line,
+                    end="\r" if line.startswith("frame=") else "\n",
+                    file=sys.stderr,
+                )
     if buf.strip():
         tail.append(buf.decode("utf-8", "replace").strip())
     rc = proc.wait()
@@ -218,9 +223,9 @@ def _binary_mask(image: Image.Image, *, bright_th: int = 170) -> Image.Image:
     """全分辨率二值文字掩膜(0/255),text_mask 用。"""
     rgb = image.convert("RGB")
     r, g, b = rgb.split()
-    vivid = ImageChops.lighter(ImageChops.lighter(r, g), b)   # 每像素 max(R,G,B)
+    vivid = ImageChops.lighter(ImageChops.lighter(r, g), b)  # 每像素 max(R,G,B)
     blurred = vivid.filter(ImageFilter.GaussianBlur(radius=6))
-    local = ImageChops.subtract(vivid, blurred)               # 局部对比度(文字为正)
+    local = ImageChops.subtract(vivid, blurred)  # 局部对比度(文字为正)
     # 阈值 25:文字笔画局部对比远高于半透明框透出的条纹纹理(实测两者差一个
     # 数量级),单独该条件即可分离文字与背景,暗文字(混光后 vivid≈160)也不漏
     binary = local.point(lambda p: 255 if p >= 25 else 0)
@@ -254,7 +259,7 @@ def _binary_mask(image: Image.Image, *, bright_th: int = 170) -> Image.Image:
     # 中值滤波去掉孤立噪点,笔画(2px 以上)保留
     binary = binary.filter(ImageFilter.MedianFilter(3))
     # 膨胀一格:桥接文字上掠过的扫描线暗纹、把滚动的虚线边框连成实线
-    #(实线恒在→被 strip_static 剔除),静止区的差异信号随之归零
+    # (实线恒在→被 strip_static 剔除),静止区的差异信号随之归零
     binary = binary.filter(ImageFilter.MaxFilter(3))
     if ImageStat.Stat(binary).mean[0] < 0.5:
         if bright_th >= 210:
@@ -378,7 +383,7 @@ def _pixel_hits(masks: list[Image.Image]) -> array:
     size = masks[0].size
     if any(m.size != size for m in masks):
         raise ValueError("strip_static: 掩膜尺寸不一致")
-    one = bytes([0] * 255 + [1])          # 0/255 -> 0/1;纯二值输入,中间值会被忽略
+    one = bytes([0] * 255 + [1])  # 0/255 -> 0/1;纯二值输入,中间值会被忽略
     n_px = size[0] * size[1]
     total = array("I", bytes(n_px * 4))
     pending = 0
@@ -386,7 +391,7 @@ def _pixel_hits(masks: list[Image.Image]) -> array:
     for m in masks:
         pending += int.from_bytes(m.tobytes().translate(one), "little")
         count += 1
-        if count == 255:                  # 单字节槽将满:展开进位后重新计数
+        if count == 255:  # 单字节槽将满:展开进位后重新计数
             flat = pending.to_bytes(n_px, "little")
             total = array("I", (a + b for a, b in zip(total, flat)))
             pending, count = 0, 0
@@ -405,7 +410,7 @@ def strip_static(masks: list[Image.Image], ratio: float = 0.8) -> list[Image.Ima
     """
     if len(masks) < 2:
         return masks
-    thr = ratio * len(masks)              # 命中帧数阈值(mean > ratio*255 的等价式)
+    thr = ratio * len(masks)  # 命中帧数阈值(mean > ratio*255 的等价式)
     static = bytes(255 if c > thr else 0 for c in _pixel_hits(masks))
     if not any(static):
         return masks

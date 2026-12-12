@@ -30,3 +30,23 @@ packages = ["jpsub"]
 # 漏了这一行,源码树里能跑、装完就 404(webassets 会明确报缺哪个文件)。
 [tool.setuptools.package-data]
 jpsub = ["web/*.html", "web/*.css", "web/*.js", "web/*.json", "web/*.png", "web/*.svg"]
+
+# 本仓库的 lint/format 以 ruff 为准；显式写死 target/line-length，
+# 免得 ruff 版本升级改默认值时，pre-commit 闸门的行为跟着漂。
+[tool.ruff]
+target-version = "py314"
+line-length = 88
+# jpsub/bili.py 是 vendored 上游裁剪（R12）：AST 必须与 fixture 逐字一致，
+# 任何 ruff 自动修复（异常别名、类型注解写法）都会让 verify_bili_vendor 判定行为漂移，
+# 所以整文件排除在 lint/format 之外。
+extend-exclude = ["archive", "tests/fixtures", "jpsub/bili.py"]
+
+[tool.ruff.lint]
+# 本仓库的子进程调用普遍自己判 returncode / 解析 stdout，check= 恒为 False；
+# 逐处写 check=False 只是噪音，规则在此关掉。
+ignore = ["PLW1510"]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.7",
+]

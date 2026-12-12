@@ -44,7 +44,10 @@ def main() -> int:
 
         p = subprocess.run(
             [sys.executable, "-m", "jpsub.cli", "upload", str(work)],
-            capture_output=True, text=True, env=env, timeout=120,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=120,
         )
         out = p.stdout + p.stderr
         print("--- 输出 ---")
@@ -52,7 +55,12 @@ def main() -> int:
         print("--- 退出码:", p.returncode, "---")
 
         fails = []
-        for bad in ("Traceback", "ImportError", "ModuleNotFoundError", "AttributeError"):
+        for bad in (
+            "Traceback",
+            "ImportError",
+            "ModuleNotFoundError",
+            "AttributeError",
+        ):
             if bad in out:
                 fails.append(f"输出出现 {bad}")
         if "未登录" not in out:

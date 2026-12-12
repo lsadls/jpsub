@@ -18,11 +18,11 @@ import time
 import urllib.parse
 import webbrowser
 from collections.abc import Callable, Iterable, Sequence
-
-from . import sse, webassets
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from . import sse, webassets
 
 # 请求体上限:本地工具最大的是 /upload-video 整段上传(浏览器一次发完),
 # 给 512MB 足够覆盖单个视频;同时防止伪造的超大 Content-Length 让服务端阻塞读
@@ -78,7 +78,9 @@ def short_err(exc, limit: int = 240) -> str:
         text = _ABS_PATH.sub("<路径>", text)
     if len(text) > limit:
         # ffmpeg/HTTP 的结论通常在末尾,只截前 N 字会把 "No such file" / 401 丢掉
-        text = f"{text[:80]} … {text[-limit + 80:]}…(详见 logs/ 下按日期命名的 home 日志)"
+        text = (
+            f"{text[:80]} … {text[-limit + 80 :]}…(详见 logs/ 下按日期命名的 home 日志)"
+        )
     return text
 
 
@@ -119,7 +121,7 @@ def broken_page(path, err: Exception, *, kind: str) -> str:
     用户不知道哪个文件坏了、怎么恢复。
     """
     esc = html_escape
-    retry = "<p><a href=\"/\" style=\"color:#8cf\">已修好,重试</a></p>"
+    retry = '<p><a href="/" style="color:#8cf">已修好,重试</a></p>'
     if kind == "segments":
         help_html = """<ol>
 <li>把 <code>.jpsub/backup/</code> 里日期最新的一份 <code>segments.json</code>
@@ -250,7 +252,7 @@ class Request:
         path: str,
         query: dict,
         body: bytes | None = None,
-        server: "App | None" = None,
+        server: App | None = None,
     ):
         self.app = app  # 所属工具的状态对象(home/mask/edit 的实例)
         self.server = server  # 骨架本身(App):SSE 频道、空闲退出等挂在它上面
@@ -269,7 +271,7 @@ class Request:
             # 逃出路由、连接被直接掐断;负数会让 read() 读走全部剩余数据
             try:
                 n = int(self.http.headers.get("Content-Length") or 0)
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 n = 0
             if n < 0 or n > MAX_BODY:
                 # 负数会让 read() 读走全部剩余数据;超过上限的声明长度不该静默截断
@@ -350,25 +352,25 @@ class Request:
                 left -= len(chunk)
 
 
-def handle_static(req: "Request") -> None:
+def handle_static(req: Request) -> None:
     """``GET /web/<file>``:前端静态资源(限定在 ``jpsub/web/`` 目录内)。
 
     白名单交给 :mod:`jpsub.webassets`:非法名字/未知扩展名 404,读不到文件也 404,
     不回退内联副本。每次请求都重新读盘,改前端后刷新即生效,无需重启程序。
     """
-    name = req.path[len("/web/"):]
+    name = req.path[len("/web/") :]
     if not webassets.serveable(name):  # 模板(.html)不直接对外
         req.error(404)
         return
     try:
         data = webassets.read_bytes(name)
-    except (ValueError, FileNotFoundError):
+    except ValueError, FileNotFoundError:
         req.error(404)
         return
     req.bytes(data, webassets.ctype(name))
 
 
-def handle_events(req: "Request") -> None:
+def handle_events(req: Request) -> None:
     """``GET /events?ch=<channel>``:SSE 状态推送。
 
     连接建立后先发一帧当前快照(``Channel.subscribe`` 会补发),之后由业务代码在
@@ -405,23 +407,23 @@ def handle_events(req: "Request") -> None:
                 continue
             wfile.write(f"data: {data}\n\n".encode())
             wfile.flush()
-    except (BrokenPipeError, ConnectionResetError, OSError):
+    except BrokenPipeError, ConnectionResetError, OSError:
         pass
     finally:
         ch.unsubscribe(q)
 
 
-def _peer_gone(req: "Request") -> bool:
+def _peer_gone(req: Request) -> bool:
     """客户端是否已断开:有可读数据时读到 EOF 就是断开。"""
     try:
         r, _, _ = select.select([req.http.rfile], [], [], 0)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return True
     if not r:
         return False
     try:
         return not req.http.rfile.read(1)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return True
 
 
@@ -517,16 +519,17 @@ class App:
             http.send_error(403, "forbidden host")
             return False
         if http.command == "POST":
-            if (http.headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site":
+            if (
+                http.headers.get("Sec-Fetch-Site") or ""
+            ).strip().lower() == "cross-site":
                 http.send_error(403, "cross-site request")
                 return False
             origin = (http.headers.get("Origin") or "").strip().lower()
-            if origin:
-                # 必须与本服务的 Host 完全同源(协议+主机+端口):只比主机名时,
-                # 本机别的前端(dev server 等)托管的页面照样能驱动 GUI
-                if not host or origin != f"http://{host}":
-                    http.send_error(403, "forbidden origin")
-                    return False
+            # 必须与本服务的 Host 完全同源(协议+主机+端口):只比主机名时,
+            # 本机别的前端(dev server 等)托管的页面照样能驱动 GUI
+            if origin and (not host or origin != f"http://{host}"):
+                http.send_error(403, "forbidden origin")
+                return False
         return True
 
     def handle(self, http: BaseHTTPRequestHandler) -> None:
@@ -556,7 +559,7 @@ class App:
             if matched:
                 try:
                     route.handler(req)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - 路由异常统一转成 {ok: false} 响应
                     self._report(req, exc)
                 return
         req.error(404)

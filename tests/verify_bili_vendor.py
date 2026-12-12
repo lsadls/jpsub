@@ -24,8 +24,6 @@ RETAINED = [
     "BiliBili.load",
     "BiliBili.store",
     "BiliBili.login_by_cookies",
-    "BiliBili.probe",
-    "BiliBili.upload_file",
     "BiliBili.upos",
     "BiliBili._upload",
     "BiliBili.submit_web",
@@ -61,7 +59,15 @@ REMOVED = [
     "BiliBili.sort_season_episodes",
 ]
 
-MODIFIED = ["BiliBili.__init__", "BiliBili.login", "BiliBili.submit"]
+MODIFIED = [
+    "BiliBili.__init__",
+    "BiliBili.login",
+    "BiliBili.submit",
+    # probe: 单条线路失败改成换下一条（上游直接 return），全线路失败抛错而不是返回 None
+    "BiliBili.probe",
+    # upload_file: 线路未确定时提前抛错（上游会对 None 下标）
+    "BiliBili.upload_file",
+]
 
 
 def collect(path: pathlib.Path) -> dict[str, str]:
@@ -125,7 +131,9 @@ def run(upstream: pathlib.Path) -> list[str]:
         if name not in up or name not in lo:
             fails.append(f"[MODIFIED] {name} 缺失(上游或本地)")
         elif up[name] == lo[name]:
-            fails.append(f"[MODIFIED] {name} 与上游相同 —— 若已无需改造,请移入 RETAINED")
+            fails.append(
+                f"[MODIFIED] {name} 与上游相同 —— 若已无需改造,请移入 RETAINED"
+            )
         else:
             ok += 1
 

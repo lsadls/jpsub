@@ -13,9 +13,14 @@ from pathlib import Path
 
 from . import settings, utils, workdir
 
-WATCH_RE = re.compile(r"(?:https?://(?:www\.)?nicovideo\.jp/watch/)?(sm\d+)", re.I)
+WATCH_RE = re.compile(
+    r"(?:https?://(?:www\.)?nicovideo\.jp/watch/)?(sm\d+)", re.IGNORECASE
+)
 
-_YT_RE = re.compile(r"(?:https?://)?(?:www\.|m\.)?(?:youtube\.com/(?:watch|shorts|live)|youtu\.be/)", re.I)
+_YT_RE = re.compile(
+    r"(?:https?://)?(?:www\.|m\.)?(?:youtube\.com/(?:watch|shorts|live)|youtu\.be/)",
+    re.IGNORECASE,
+)
 
 
 def is_youtube(url: str) -> bool:
@@ -31,7 +36,7 @@ _NETDISK_RE = re.compile(
     r"|0x0\.st|gigafile\.nu|firestorage|getuploader|fastlist"
     r"|disk\.yandex|transfer\.sh|wetransfer|send\.space|file\.io|anonfiles"
     r"|krakenfiles|bagi\.co\.in|tmpfiles\.org|litterbox|pomf\.se|uguu\.se)",
-    re.I,
+    re.IGNORECASE,
 )
 
 
@@ -81,8 +86,10 @@ def _net_args() -> list[str]:
     aria2 = shutil.which("aria2c")
     if aria2:
         args += [
-            "--downloader", aria2,
-            "--downloader-args", "aria2c:-x 32 -s 32 -k 1M --file-allocation=none",
+            "--downloader",
+            aria2,
+            "--downloader-args",
+            "aria2c:-x 32 -s 32 -k 1M --file-allocation=none",
         ]
     return args
 
@@ -104,7 +111,14 @@ def _run_ytdlp(
     按当前目标文件名区分视频/音频流,回调形如 progress("视频 43%")。
     失败时把 stderr 抛出。
     """
-    cmd = [settings.binary("yt-dlp"), *_ffmpeg_args(), *_net_args(), *_cookies_args(), *_proxy_args(), *args]
+    cmd = [
+        settings.binary("yt-dlp"),
+        *_ffmpeg_args(),
+        *_net_args(),
+        *_cookies_args(),
+        *_proxy_args(),
+        *args,
+    ]
     if not quiet:
         return subprocess.run(cmd, check=check)
     if progress:
@@ -171,10 +185,14 @@ def glossary_sub_info(text: str) -> str:
         eol = ln[len(body) :]
         if body.startswith(INFO_TAGS_KEY):
             in_desc = False
-            out.append(INFO_TAGS_KEY + glossary_sub(body[len(INFO_TAGS_KEY) :], gloss) + eol)
+            out.append(
+                INFO_TAGS_KEY + glossary_sub(body[len(INFO_TAGS_KEY) :], gloss) + eol
+            )
         elif body.startswith(INFO_DESC_KEY):
             in_desc = True
-            out.append(INFO_DESC_KEY + glossary_sub(body[len(INFO_DESC_KEY) :], gloss) + eol)
+            out.append(
+                INFO_DESC_KEY + glossary_sub(body[len(INFO_DESC_KEY) :], gloss) + eol
+            )
         elif in_desc:
             out.append(glossary_sub(body, gloss) + eol)
         else:
@@ -228,7 +246,14 @@ def render_info(info: dict, *, vid: str, url: str) -> str:
 
 def _extract_info(url: str) -> dict:
     """用 yt-dlp -J 获取视频信息(不下载)。"""
-    cmd = [settings.binary("yt-dlp"), "-J", "--no-warnings", *_cookies_args(), *_proxy_args(), url]
+    cmd = [
+        settings.binary("yt-dlp"),
+        "-J",
+        "--no-warnings",
+        *_cookies_args(),
+        *_proxy_args(),
+        url,
+    ]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         raise SystemExit(f"yt-dlp 获取视频信息失败:\n{r.stderr.strip()}")
@@ -243,14 +268,15 @@ def _pick_formats(info: dict) -> tuple[dict | None, dict | None]:
     """
     fmts = info.get("formats", [])
     vid_fmts = [
-        f for f in fmts
-        if f.get("vcodec") not in (None, "none")
-        and f.get("acodec") in (None, "none")
+        f
+        for f in fmts
+        if f.get("vcodec") not in (None, "none") and f.get("acodec") in (None, "none")
     ]
     if not vid_fmts:
         vid_fmts = [f for f in fmts if f.get("vcodec") not in (None, "none")]
     if not vid_fmts:
         raise SystemExit("错误:未找到包含视频流的格式")
+
     def size(f: dict) -> float:
         s = f.get("filesize") or f.get("filesize_approx")
         if s:
@@ -260,16 +286,22 @@ def _pick_formats(info: dict) -> tuple[dict | None, dict | None]:
     # 画质设置:"lowest"=最低画质变体,"best"=最高画质,"360p"/"480p"/"720p"=指定分辨率
     q = settings.NICO_VIDEO_QUALITY
     if q == "best":
-        pool = [f for f in vid_fmts if "-lowest" not in (f.get("format_id") or "")] or vid_fmts
+        pool = [
+            f for f in vid_fmts if "-lowest" not in (f.get("format_id") or "")
+        ] or vid_fmts
         video = max(pool, key=size)
     elif q == "lowest":
-        pool = [f for f in vid_fmts if "-lowest" in (f.get("format_id") or "")] or vid_fmts
+        pool = [
+            f for f in vid_fmts if "-lowest" in (f.get("format_id") or "")
+        ] or vid_fmts
         video = min(pool, key=size)
     else:  # "360p"/"480p"/"720p":指定分辨率,优先普通变体
         try:
             h = int(str(q).rstrip("pP"))
         except ValueError:
-            raise SystemExit(f"错误:NICO_VIDEO_QUALITY 无法识别:{q!r}(应为 lowest/best/360p/480p/720p)")
+            raise SystemExit(
+                f"错误:NICO_VIDEO_QUALITY 无法识别:{q!r}(应为 lowest/best/360p/480p/720p)"
+            )
         exact = [f for f in vid_fmts if (f.get("height") or 0) == h]
         normal_exact = [f for f in exact if "-lowest" not in (f.get("format_id") or "")]
         ge = [f for f in vid_fmts if (f.get("height") or 0) >= h]
@@ -278,9 +310,9 @@ def _pick_formats(info: dict) -> tuple[dict | None, dict | None]:
         video = min(pool, key=size)
 
     aud_fmts = [
-        f for f in fmts
-        if f.get("acodec") not in (None, "none")
-        and f.get("vcodec") in (None, "none")
+        f
+        for f in fmts
+        if f.get("acodec") not in (None, "none") and f.get("vcodec") in (None, "none")
     ]
     if aud_fmts:
         if settings.NICO_AUDIO_QUALITY == "best":
@@ -302,7 +334,9 @@ def _yt_fmt_expr() -> str:
     try:
         h = int(str(q).rstrip("pP"))
     except ValueError:
-        raise SystemExit(f"错误:NICO_VIDEO_QUALITY 无法识别:{q!r}(应为 lowest/best/360p/480p/720p)")
+        raise SystemExit(
+            f"错误:NICO_VIDEO_QUALITY 无法识别:{q!r}(应为 lowest/best/360p/480p/720p)"
+        )
     return f"bestvideo*[height<={h}]+bestaudio/best[height<={h}]/best"
 
 
@@ -325,6 +359,7 @@ def download(
     def _say(msg: str):
         if not quiet:
             print(msg)
+
     vid = extract_video_id(url)
     yt = is_youtube(url)
     if vid and not yt and not url.lower().startswith("http"):
@@ -337,7 +372,11 @@ def download(
             if not d.is_dir():
                 continue
             done = next(
-                (p for p in d.iterdir() if p.is_file() and p.suffix.lower() in (".mp4", ".mkv", ".webm")),
+                (
+                    p
+                    for p in d.iterdir()
+                    if p.is_file() and p.suffix.lower() in (".mp4", ".mkv", ".webm")
+                ),
                 None,
             )
             if done and (d / "info.txt").is_file() and (d / "cover.jpg").is_file():
@@ -367,19 +406,34 @@ def download(
     # 标题里的 % 会破坏 -o 占位符模板,模板中需转义为 %%
     # 只匹配文件(排除子目录),优先视频扩展名
     out_file = next(
-        (p for ext in (".mp4", ".mkv", ".webm") for p in sorted(work_dir.glob(f"{name}{ext}"))),
+        (
+            p
+            for ext in (".mp4", ".mkv", ".webm")
+            for p in sorted(work_dir.glob(f"{name}{ext}"))
+        ),
         None,
     )
     if out_file is None:
-        _run_ytdlp([
-            "-f", fmt,
-            "--merge-output-format", "mp4",
-            "-o", str(work_dir / f"{name.replace('%', '%%')}.%(ext)s"),
-            "--no-warnings",
-            url,
-        ], quiet=quiet, progress=progress)
+        _run_ytdlp(
+            [
+                "-f",
+                fmt,
+                "--merge-output-format",
+                "mp4",
+                "-o",
+                str(work_dir / f"{name.replace('%', '%%')}.%(ext)s"),
+                "--no-warnings",
+                url,
+            ],
+            quiet=quiet,
+            progress=progress,
+        )
         out_file = next(
-            (p for ext in (".mp4", ".mkv", ".webm") for p in sorted(work_dir.glob(f"{name}{ext}"))),
+            (
+                p
+                for ext in (".mp4", ".mkv", ".webm")
+                for p in sorted(work_dir.glob(f"{name}{ext}"))
+            ),
             None,
         ) or next((p for p in work_dir.glob(f"{name}.*") if p.is_file()), None)
         if out_file is None:
@@ -398,7 +452,9 @@ def download(
         try:  # 封面下载失败不影响主流程
             import urllib.request
 
-            req = urllib.request.Request(info["thumbnail"], headers={"User-Agent": "Mozilla/5.0"})
+            req = urllib.request.Request(
+                info["thumbnail"], headers={"User-Agent": "Mozilla/5.0"}
+            )
             data = urllib.request.urlopen(req, timeout=30).read()
             cover.write_bytes(data)
             _say(f"封面:{cover}")

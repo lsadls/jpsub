@@ -10,10 +10,16 @@ import os
 import sys
 from pathlib import Path
 
-
 # 系统标准可执行目录:优先于 PATH 解析,避免编辑器/工具链注入的残缺版本
 # (如 Trae 自带的精简 ffmpeg 缺 image2 muxer,会导致抽帧报 "Unable to choose an output format")
-_SYSTEM_BIN_DIRS = ("/usr/local/bin", "/usr/bin", "/bin", "/usr/local/sbin", "/usr/sbin", "/sbin")
+_SYSTEM_BIN_DIRS = (
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/usr/local/sbin",
+    "/usr/sbin",
+    "/sbin",
+)
 
 
 def binary(name: str) -> str:
@@ -76,7 +82,9 @@ OCR_MODEL = ""  # openai 视觉模型名,必填(openai 引擎时)
 VISION_MAX_SIDE = 4096  # 单帧长边上限,超过才缩放(千问建议 8K 内,OpenAI 高清档长边 2000)
 VISION_MAX_BYTES = 8000000  # 单帧字节上限,超过才重编码(千问 base64 单图 ≤10MB)
 VISION_QUALITY = 90  # 需要重编码时的 JPEG 质量
-VISION_FRAMES_PER_REQUEST = 20  # 每次请求带几帧(实测 80 张仍正常;大了单次慢、失败重试贵)
+VISION_FRAMES_PER_REQUEST = (
+    20  # 每次请求带几帧(实测 80 张仍正常;大了单次慢、失败重试贵)
+)
 # 对话数:1=整篇同一个对话(术语/剧情最连贯);>1 把关键帧按顺序切成 N 段并行,各自一个对话,
 # 只提速不改顺序,段与段之间不共享上下文(术语靠术语表与提示词保证)
 VISION_CONCURRENCY = 1
@@ -196,7 +204,7 @@ def is_full_crop(crop: str) -> bool:
     """
     try:
         parts = [float(x) for x in str(crop).replace(":", " ").split()]
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return False
     if len(parts) == 1:
         return parts[0] >= 0.999
@@ -262,7 +270,6 @@ def _parse_env(text: str) -> dict:
     """解析 .env:每行 KEY=VALUE,`#` 起始为注释。
     值按 Python 字面量解析(数字/布尔/元组/字典/集合/引号字符串),
     引号值可带行尾注释与转义,支持三引号跨行;字面量解析失败则按裸字符串。"""
-    import ast
 
     lines = text.splitlines()
     out: dict = {}
@@ -294,7 +301,7 @@ def _env_value(val: str):
 
     try:
         return ast.literal_eval(val)
-    except (ValueError, SyntaxError):
+    except ValueError, SyntaxError:
         pass
     m = re.match(
         r'^("""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\')',
@@ -303,7 +310,7 @@ def _env_value(val: str):
     if m:
         try:
             return ast.literal_eval(m.group(1))
-        except (ValueError, SyntaxError):
+        except ValueError, SyntaxError:
             pass
     return val.split("#", 1)[0].strip()
 
@@ -464,7 +471,9 @@ def set_bili_cookie(text: str) -> Path:
     p = save_env_values(
         {"BILI_COOKIE": one_line},
         order=["BILI_COOKIE"],
-        hints={"BILI_COOKIE": "  # B 站登录 cookie(只放 bilibili 域的 SESSDATA/bili_jct 等)"},
+        hints={
+            "BILI_COOKIE": "  # B 站登录 cookie(只放 bilibili 域的 SESSDATA/bili_jct 等)"
+        },
     )
     globals()["BILI_COOKIE"] = one_line
     return p
@@ -519,7 +528,7 @@ def current_profile() -> int:
     """AI_PROFILE 的合法值 1..3(非法/缺失按 1)。"""
     try:
         slot = int(globals().get("AI_PROFILE") or 1)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return 1
     return slot if 1 <= slot <= AI_PROFILE_COUNT else 1
 

@@ -28,7 +28,6 @@ import io
 import os
 import pathlib
 import sys
-import tempfile
 import urllib.request
 import zipfile
 
@@ -42,17 +41,43 @@ WHEEL_MEMBER = "biliup/plugins/bili_webup.py"
 
 # 与 tests/verify_bili_vendor.py 保持一致的裁剪清单。
 RETAINED = [
-    "BiliBili.load", "BiliBili.store", "BiliBili.login_by_cookies", "BiliBili.probe",
-    "BiliBili.upload_file", "BiliBili.upos", "BiliBili._upload", "BiliBili.submit_web",
-    "BiliBili.cover_up", "BiliBili.__enter__", "BiliBili.__exit__", "BiliBili.close", "Data",
+    "BiliBili.load",
+    "BiliBili.store",
+    "BiliBili.login_by_cookies",
+    "BiliBili.probe",
+    "BiliBili.upload_file",
+    "BiliBili.upos",
+    "BiliBili._upload",
+    "BiliBili.submit_web",
+    "BiliBili.cover_up",
+    "BiliBili.__enter__",
+    "BiliBili.__exit__",
+    "BiliBili.close",
+    "Data",
 ]
 REMOVED = [
-    "FileInfo", "BiliWeb", "BiliBili.check_tag", "BiliBili.get_qrcode", "BiliBili.login_by_qrcode",
-    "BiliBili.tid_archive", "BiliBili.myinfo", "BiliBili.send_sms", "BiliBili.login_by_sms",
-    "BiliBili.login_by_password", "BiliBili.sign", "BiliBili.get_key", "BiliBili.cos",
-    "BiliBili.kodo", "BiliBili.submit_client", "BiliBili.get_tags", "BiliBili.list_seasons",
-    "BiliBili.get_season_section", "BiliBili.get_video_info", "BiliBili.add_to_season",
-    "BiliBili.remove_from_season", "BiliBili.sort_season_episodes",
+    "FileInfo",
+    "BiliWeb",
+    "BiliBili.check_tag",
+    "BiliBili.get_qrcode",
+    "BiliBili.login_by_qrcode",
+    "BiliBili.tid_archive",
+    "BiliBili.myinfo",
+    "BiliBili.send_sms",
+    "BiliBili.login_by_sms",
+    "BiliBili.login_by_password",
+    "BiliBili.sign",
+    "BiliBili.get_key",
+    "BiliBili.cos",
+    "BiliBili.kodo",
+    "BiliBili.submit_client",
+    "BiliBili.get_tags",
+    "BiliBili.list_seasons",
+    "BiliBili.get_season_section",
+    "BiliBili.get_video_info",
+    "BiliBili.add_to_season",
+    "BiliBili.remove_from_season",
+    "BiliBili.sort_season_episodes",
 ]
 MODIFIED = ["BiliBili.__init__", "BiliBili.login", "BiliBili.submit"]
 
@@ -160,8 +185,14 @@ def report(up_src: bytes, up_hash: str, version: str) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="拉取上游 biliup 并与 jpsub/bili.py 比对")
-    ap.add_argument("--version", default=BASELINE_VERSION, help=f"上游版本(默认 {BASELINE_VERSION})")
-    ap.add_argument("--proxy", default=os.environ.get("https_proxy") or None, help="HTTP 代理,如 http://127.0.0.1:1080")
+    ap.add_argument(
+        "--version", default=BASELINE_VERSION, help=f"上游版本(默认 {BASELINE_VERSION})"
+    )
+    ap.add_argument(
+        "--proxy",
+        default=os.environ.get("https_proxy") or None,
+        help="HTTP 代理,如 http://127.0.0.1:1080",
+    )
     ap.add_argument("--local", metavar="PATH", help="直接用本地 bili_webup.py,不联网")
     ap.add_argument("--keep", action="store_true", help="保留下载的 wheel 到 archive/")
     ap.add_argument("--dump", metavar="PATH", help="把上游文件写到指定路径供人工 diff")
@@ -182,8 +213,14 @@ def main(argv: list[str] | None = None) -> int:
     # 供人工 diff 用:整文件 unified diff(截断展示)。
     up_text = src.decode("utf-8").splitlines()
     lo_text = LOCAL.read_text(encoding="utf-8").splitlines()
-    diff = list(difflib.unified_diff(up_text, lo_text, f"upstream-{args.version}", "jpsub/bili.py", lineterm=""))
-    print(f"\n整文件 diff:{len(diff)} 行(裁剪后的正常差异;要看新增改动请用 --dump 后手动 diff)")
+    diff = list(
+        difflib.unified_diff(
+            up_text, lo_text, f"upstream-{args.version}", "jpsub/bili.py", lineterm=""
+        )
+    )
+    print(
+        f"\n整文件 diff:{len(diff)} 行(裁剪后的正常差异;要看新增改动请用 --dump 后手动 diff)"
+    )
     return 0
 
 

@@ -22,8 +22,8 @@ from PIL import Image, ImageDraw
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from jpsub import trigger  # noqa: E402
-from jpsub.frames import _DIFF_SIZE  # noqa: E402
+from jpsub import trigger
+from jpsub.frames import _DIFF_SIZE
 
 _passed = 0
 _failed = 0
@@ -73,10 +73,14 @@ def main() -> int:
     # A 屏:3 行不同笔画;B 屏:2 行不同位置(换屏)
     a = _mask([(0, 10, 18), (1, 20, 14), (2, 30, 10)])
     b = _mask([(0, 60, 12), (1, 90, 20)])
-    pa, pb = _px(a), _px(b)
+    pa, _pb = _px(a), _px(b)
     total = SIZE[0] * SIZE[1]
     check("合成掩膜文字占比 3%~8%", 0.03 <= pa / total <= 0.08, f"{pa}/{total}")
-    check("不同句子的交叠率 < 0.7", trigger._overlap_ratio(a, b) < 0.7, f"{trigger._overlap_ratio(a, b):.3f}")
+    check(
+        "不同句子的交叠率 < 0.7",
+        trigger._overlap_ratio(a, b) < 0.7,
+        f"{trigger._overlap_ratio(a, b):.3f}",
+    )
 
     seq_a = [a] * 3 + [b] * 5
     spans = _run(seq_a, seq_a)
@@ -92,13 +96,21 @@ def main() -> int:
     small_b = _mask([(0, 120, 6), (1, 150, 6)])
     psa = _px(small_a)
     check("稀疏掩膜文字占比 ~1%", 0.008 <= psa / total <= 0.02, f"{psa}/{total}")
-    check("稀疏掩膜换段判定可触发(比例门槛)", psa >= trigger._MIN_TEXT_RATIO * total, f"{psa} vs {trigger._MIN_TEXT_RATIO * total}")
+    check(
+        "稀疏掩膜换段判定可触发(比例门槛)",
+        psa >= trigger._MIN_TEXT_RATIO * total,
+        f"{psa} vs {trigger._MIN_TEXT_RATIO * total}",
+    )
     spans2 = _run([small_a] * 2 + [small_b] * 4, [small_a] * 2 + [small_b] * 4)
     check("稀疏文字换屏仍切成 2 段", len(spans2) == 2, str(spans2))
 
     # 同屏:同一屏的抖动(位移 1px)应合并成 1 段
     jitter = _mask([(0, 11, 18), (1, 21, 14), (2, 31, 10)])
-    check("同屏抖动交叠率 >= 0.7", trigger._overlap_ratio(a, jitter) >= 0.7, f"{trigger._overlap_ratio(a, jitter):.3f}")
+    check(
+        "同屏抖动交叠率 >= 0.7",
+        trigger._overlap_ratio(a, jitter) >= 0.7,
+        f"{trigger._overlap_ratio(a, jitter):.3f}",
+    )
     spans3 = _run([a, jitter] * 3, [a, jitter] * 3)
     check("同屏抖动不切段", len(spans3) == 1, str(spans3))
 

@@ -17,9 +17,8 @@ import json
 import threading
 from pathlib import Path
 
-from . import ass, handoff, pipeline, settings, utils, webapp, workdir, webassets
+from . import ass, handoff, pipeline, settings, webapp, webassets, workdir
 from .frames import video_duration
-
 
 
 def _read_rows(work: Path) -> list[dict]:
@@ -47,8 +46,12 @@ def _read_rows(work: Path) -> list[dict]:
                 "start": s.start,
                 "end": s.end,
                 "src": src,
-                "text": s.tr or "" if s.tr and not handoff.is_untranslated(s.tr) else handoff.UNTRANSLATED_MARK,
-                "bad": bool(s.tr and handoff.is_junk_tr(s.tr)),  # 混入拒绝语:显示原文但标橙,续翻会重翻
+                "text": s.tr or ""
+                if s.tr and not handoff.is_untranslated(s.tr)
+                else handoff.UNTRANSLATED_MARK,
+                "bad": bool(
+                    s.tr and handoff.is_junk_tr(s.tr)
+                ),  # 混入拒绝语:显示原文但标橙,续翻会重翻
                 "sents": sents,
             }
         )
@@ -71,7 +74,7 @@ def _save_rows(
     for idx, r in enumerate(rows, 1):
         try:
             start, end = float(r["start"]), float(r["end"])
-        except (TypeError, ValueError, KeyError):
+        except TypeError, ValueError, KeyError:
             bad += 1
             continue
         if start < 0 or end < 0:
@@ -183,11 +186,13 @@ def _bcc2ass(src: Path, style_conf: dict | None = None) -> Path:
         text = str(ev.get("content", "")).replace("\n", "\\N").strip()
         if not text:
             continue
-        subs.append(pysubs2.SSAEvent(
-            start=int(float(ev.get("from", 0)) * 1000),
-            end=int(float(ev.get("to", 0)) * 1000),
-            text=text,
-        ))
+        subs.append(
+            pysubs2.SSAEvent(
+                start=int(float(ev.get("from", 0)) * 1000),
+                end=int(float(ev.get("to", 0)) * 1000),
+                text=text,
+            )
+        )
     out = src.with_suffix(".ass")
     subs.save(str(out), encoding="utf-8")
     return out
@@ -209,13 +214,24 @@ def _ass2bcc(src: Path) -> Path:
         if not e.is_comment and e.plaintext.strip()
     ]
     out = src.with_suffix(".bcc")
-    out.write_text(json.dumps({
-        "float": 1, "font_size": 0.4, "font_opacity": 70,
-        "spatial_type": 0.6, "line_alignment": 1,
-        "font_border_width": 0, "font_border_opacity": 70,
-        "shadow_width": 0, "font_spacing": 0,
-        "body": body,
-    }, ensure_ascii=False), encoding="utf-8")
+    out.write_text(
+        json.dumps(
+            {
+                "float": 1,
+                "font_size": 0.4,
+                "font_opacity": 70,
+                "spatial_type": 0.6,
+                "line_alignment": 1,
+                "font_border_width": 0,
+                "font_border_opacity": 70,
+                "shadow_width": 0,
+                "font_spacing": 0,
+                "body": body,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
     return out
 
 
@@ -237,6 +253,7 @@ def _resolve_file(editor: _Editor, f: str) -> Path:
 
 # ---- GET ----
 
+
 def _h_ping(req: webapp.Request) -> None:
     req.send_json({})
 
@@ -251,7 +268,8 @@ def _h_boot(req: webapp.Request) -> None:
     p = req.app
     try:
         rows = [
-            {k: r[k] for k in ("start", "end", "src", "text", "sents")} for r in p.rows()
+            {k: r[k] for k in ("start", "end", "src", "text", "sents")}
+            for r in p.rows()
         ]
     except Exception as e:  # noqa: BLE001  segments.json 半截/手改坏
         req.send_json(
@@ -263,18 +281,22 @@ def _h_boot(req: webapp.Request) -> None:
             }
         )
         return
-    req.send_json({
-        "ok": True,
-        "page": "edit",
-        "dur": p.duration if p.video else 1,
-        "hasVid": bool(p.video),
-        "rate": max(0.1, float(getattr(settings, "EDIT_PLAYBACK_RATE", 1.0) or 1.0)),
-        "rows": rows,
-        "style": ass.read_style(p.work.root),
-        "styleDefault": ass.default_style(),
-        "long": bool(handoff.read_meta(p.work.segments).get("long")),
-        "title": p.work.name,
-    })
+    req.send_json(
+        {
+            "ok": True,
+            "page": "edit",
+            "dur": p.duration if p.video else 1,
+            "hasVid": bool(p.video),
+            "rate": max(
+                0.1, float(getattr(settings, "EDIT_PLAYBACK_RATE", 1.0) or 1.0)
+            ),
+            "rows": rows,
+            "style": ass.read_style(p.work.root),
+            "styleDefault": ass.default_style(),
+            "long": bool(handoff.read_meta(p.work.segments).get("long")),
+            "title": p.work.name,
+        }
+    )
 
 
 def _h_backups(req: webapp.Request) -> None:
@@ -299,6 +321,7 @@ def _h_video(req: webapp.Request) -> None:
 
 # ---- POST ----
 
+
 def _h_quit(req: webapp.Request) -> None:
     """POST /quit {from:"button"|"pagehide"}:页面要求退出。
 
@@ -318,14 +341,18 @@ def _h_save(req: webapp.Request) -> None:
         rows = data["rows"]
         # 翻译线程在写同一份 segments.json:此时的保存一定互相覆盖,直接拒绝并说明
         if req.app.tr_busy:
-            req.send_json({
-                "ok": False,
-                "err": "翻译进行中,完成后再保存(期间的编辑不会被保存)",
-            })
+            req.send_json(
+                {
+                    "ok": False,
+                    "err": "翻译进行中,完成后再保存(期间的编辑不会被保存)",
+                }
+            )
             return
         with req.app.save_lock:
             cnt = _save_rows(
-                req.app.work.root, rows, name=str(data.get("name", "") or ""),
+                req.app.work.root,
+                rows,
+                name=str(data.get("name", "") or ""),
                 backup=not data.get("auto"),
             )
         req.send_json({"ok": True, "n": cnt})
@@ -419,10 +446,7 @@ def _h_restore(req: webapp.Request) -> None:
             cur = req.app.work.segments
             req.app.work.backup(cur)  # 还原前备份当前状态
             handoff.write_segments(
-                [
-                    _Seg(s.start, s.end, s.text, s.tr)
-                    for s in segs
-                ],
+                [_Seg(s.start, s.end, s.text, s.tr) for s in segs],
                 cur,
                 comment=handoff.read_meta(cur).get("comment"),
                 long=handoff.read_meta(cur).get("long"),
@@ -535,12 +559,15 @@ class _Editor:
 
 
 def _render_page(p: _Editor) -> str:
-    return webapp.render_page(webassets.page("edit.html"), {
-        # 只剩服务端必须注入的文本/属性;rows、样式、时长等走 GET /api/boot
-        "@@TITLE@@": webapp.html_escape(p.work.name),
-        "@@NOVID@@": "" if p.video else "hidden",
-        "@@BURN@@": ('<button id=burn>烧录进视频</button>' if p.video else ""),
-    })
+    return webapp.render_page(
+        webassets.page("edit.html"),
+        {
+            # 只剩服务端必须注入的文本/属性;rows、样式、时长等走 GET /api/boot
+            "@@TITLE@@": webapp.html_escape(p.work.name),
+            "@@NOVID@@": "" if p.video else "hidden",
+            "@@BURN@@": ("<button id=burn>烧录进视频</button>" if p.video else ""),
+        },
+    )
 
 
 def editor(target: Path) -> None:

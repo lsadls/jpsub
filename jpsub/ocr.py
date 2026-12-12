@@ -11,6 +11,7 @@
 百度按次计费:多帧拼接成一图一次请求,回来后按 y 坐标/编号行拆回各帧,
 单次消耗降为逐帧的约 1/15;4 个免费额度接口轮换,单个用尽自动切下一个。
 """
+
 from __future__ import annotations
 
 import base64
@@ -21,6 +22,7 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from typing import ClassVar
 
 from PIL import Image
 
@@ -59,14 +61,16 @@ def text_boost(im):
             return im  # 无白字/暗底高对比:原图直读
         r, g, b = rgb.split()
         vivid = ImageChops.lighter(ImageChops.lighter(r, g), b)
-        blur = vivid.filter(ImageFilter.GaussianBlur(radius=6))
+        vivid.filter(ImageFilter.GaussianBlur(radius=6))
 
         def soft(ch):
-            return ImageChops.subtract(ch, ch.filter(ImageFilter.GaussianBlur(radius=6))).point(
-                lambda p: min(255, p * 6)
-            )
+            return ImageChops.subtract(
+                ch, ch.filter(ImageFilter.GaussianBlur(radius=6))
+            ).point(lambda p: min(255, p * 6))
 
-        merged = np.maximum(np.asarray(soft(b)), np.asarray(soft(vivid))).astype(np.uint8)
+        merged = np.maximum(np.asarray(soft(b)), np.asarray(soft(vivid))).astype(
+            np.uint8
+        )
         out = Image.fromarray(merged).filter(ImageFilter.MedianFilter(3))
         return out
     except Exception:  # noqa: BLE001  numpy/PIL 不可用:退回原图
@@ -113,22 +117,22 @@ class BaiduOcrEngine:
     )
     _token: str = ""
     _token_expire: float = 0.0
-    _exhausted: set[str] = set()
+    _exhausted: ClassVar[set[str]] = set()
 
     # ---------- 多帧合并识别(按次计费,合并成一张图只算一次) ----------
 
-    _SEP = 44          # 帧间黑色分隔带高度(px,内含白色编号供无位置接口切分)
+    _SEP = 44  # 帧间黑色分隔带高度(px,内含白色编号供无位置接口切分)
     # 拼接图总高上限:官方硬限长边 4096px(超过报 216202 静默回退到按编号切分,编号误读即整批错帧);
     # 内部检测会对长图整体缩小:3438px 起行数虽稳但框精度下降/行合并增多(字符数 -15%),
     # 3056px 以内质量稳定,取 3100(8 帧/批)
     _MAX_H = 3100
-    _MAX_W = 2560      # 拼接图宽度上限(按最小宽度图算缩放比,避免横向超限)
+    _MAX_W = 2560  # 拼接图宽度上限(按最小宽度图算缩放比,避免横向超限)
     # 拼接批量接口:位置版按行 y 坐标切分,无位置版按分隔带编号行切分
     _BATCH_ENDPOINTS = (
-        ("accurate", True),          # 高精度含位置版 500/月
-        ("accurate_basic", False),   # 高精度版 1000/月
-        ("general", True),           # 标准含位置版 1000/月
-        ("general_basic", False),    # 标准版 1000/月
+        ("accurate", True),  # 高精度含位置版 500/月
+        ("accurate_basic", False),  # 高精度版 1000/月
+        ("general", True),  # 标准含位置版 1000/月
+        ("general_basic", False),  # 标准版 1000/月
     )
     # 含位置版接口(按优先级):仅这两个接口返回 location,供敏感词定位使用
     _POS_ENDPOINTS = ("accurate", "general")
@@ -158,7 +162,10 @@ class BaiduOcrEngine:
         f.parent.mkdir(exist_ok=True)
         f.write_text(
             json.dumps(
-                {"month": month or time.strftime("%Y-%m"), "exhausted": sorted(cls._exhausted)}
+                {
+                    "month": month or time.strftime("%Y-%m"),
+                    "exhausted": sorted(cls._exhausted),
+                }
             )
         )
 
@@ -254,7 +261,9 @@ class BaiduOcrEngine:
                     self._exhausted.add(endpoint)
                     self._save_state()
                     print(f"[baidu-ocr] {endpoint} 额度用尽,切换下一个接口")
-                    last_err = RuntimeError(f"{endpoint} 额度用尽:{data.get('error_msg')}")
+                    last_err = RuntimeError(
+                        f"{endpoint} 额度用尽:{data.get('error_msg')}"
+                    )
                     break
                 if code is not None:
                     last_err = RuntimeError(
@@ -302,7 +311,9 @@ class BaiduOcrEngine:
                 if code in (17, 19, 3):  # 额度用尽/接口不支持:标记后换下一个
                     self._exhausted.add(endpoint)
                     self._save_state()
-                    print(f"[baidu-ocr] {endpoint} 不可用({code}),切换下一个含位置版接口")
+                    print(
+                        f"[baidu-ocr] {endpoint} 不可用({code}),切换下一个含位置版接口"
+                    )
                     break
                 if code is not None:
                     time.sleep(2 * (attempt + 1))
@@ -355,7 +366,9 @@ class BaiduOcrEngine:
             step = max(1, min(15, (self._MAX_H - self._SEP) // (h + self._SEP)))
             n = min(step, len(imgs))
             try:
-                canvas = self._stitch(imgs[:n], w, h, [p.name for p in image_paths[i : i + n]])
+                canvas = self._stitch(
+                    imgs[:n], w, h, [p.name for p in image_paths[i : i + n]]
+                )
                 out[i : i + n] = self._run_stitched(
                     canvas, n, h, [p.name for p in image_paths[i : i + n]]
                 )
@@ -385,14 +398,18 @@ class BaiduOcrEngine:
             if j > 0 and font is not None:  # 第 0 帧上方无编号
                 label = str(j)
                 tw = draw.textlength(label, font=font)
-                draw.text(((w - tw) / 2, y0 + 4), label, font=font, fill=(255, 255, 255))
+                draw.text(
+                    ((w - tw) / 2, y0 + 4), label, font=font, fill=(255, 255, 255)
+                )
             canvas.paste(im, (0, y0 + self._SEP))
         if utils.DEBUG:
             d = settings.program_root() / "logs" / "debug"
             d.mkdir(parents=True, exist_ok=True)
             buf = io.BytesIO()
             canvas.save(buf, format="PNG")
-            (d / f"ocr_batch_{names[0] if names else 'x'}.png").write_bytes(buf.getvalue())
+            (d / f"ocr_batch_{names[0] if names else 'x'}.png").write_bytes(
+                buf.getvalue()
+            )
             _dbg(
                 {
                     "evt": "stitch",
@@ -419,7 +436,9 @@ class BaiduOcrEngine:
         import io
 
         buf = io.BytesIO()
-        canvas.save(buf, format="WEBP", quality=90)  # webp 体积比 jpeg 小得多,且百度实测支持
+        canvas.save(
+            buf, format="WEBP", quality=90
+        )  # webp 体积比 jpeg 小得多,且百度实测支持
         b64 = base64.b64encode(buf.getvalue()).decode()
         last_err: Exception | None = None
         for endpoint, has_pos in self._BATCH_ENDPOINTS:
@@ -439,7 +458,9 @@ class BaiduOcrEngine:
                     self._exhausted.add(endpoint)
                     self._save_state()
                     print(f"[baidu-ocr] {endpoint} 不可用({code}),切换下一个接口")
-                    last_err = RuntimeError(f"{endpoint} 不可用:{data.get('error_msg')}")
+                    last_err = RuntimeError(
+                        f"{endpoint} 不可用:{data.get('error_msg')}"
+                    )
                     break
                 if code is not None:
                     last_err = RuntimeError(
@@ -464,11 +485,15 @@ class BaiduOcrEngine:
                             # isdigit:实际识别常带尾点/括号("1."、"(1)"),漏判会把
                             # 编号当正文塞进下一帧,该帧文本多出噪声行 → 分段翻译错位。
                             if _marker_only.match(words.replace(" ", "")):
-                                assigns.append((words, top, idx, local, None, "skip_digit"))
+                                assigns.append(
+                                    (words, top, idx, local, None, "skip_digit")
+                                )
                                 continue
                             idx += 1
                             if idx >= n:
-                                assigns.append((words, top, idx, local, None, "skip_over"))
+                                assigns.append(
+                                    (words, top, idx, local, None, "skip_over")
+                                )
                                 continue
                         if not 0 <= idx < n:
                             # top 落在整张拼接图之外(接口/模型给了越界坐标):
@@ -588,7 +613,10 @@ class ApiOcrEngine:
         req = urllib.request.Request(
             base + "/chat/completions",
             data=json.dumps(body).encode(),
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {key}",
+            },
         )
         last_err: Exception | None = None
         for attempt in range(3):  # 网络/限流类错误重试 3 次

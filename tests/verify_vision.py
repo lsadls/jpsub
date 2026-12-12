@@ -20,9 +20,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from PIL import Image, ImageDraw  # noqa: E402
+from PIL import Image, ImageDraw
 
-from jpsub import pipeline, settings, vision  # noqa: E402
+from jpsub import pipeline, settings, vision
 
 _passed = 0
 _failed = 0
@@ -43,7 +43,9 @@ def make_frames(dir_: Path, n: int, w: int = 640, h: int = 120) -> list[Path]:
     out = []
     for i in range(n):
         im = Image.new("RGB", (w, h), (10, 10, 10))
-        ImageDraw.Draw(im).text((8, h // 3), f"frame {i + 1} text", fill=(240, 240, 240))
+        ImageDraw.Draw(im).text(
+            (8, h // 3), f"frame {i + 1} text", fill=(240, 240, 240)
+        )
         p = dir_ / f"frame_{i + 1:06d}.jpg"
         im.save(p, "JPEG", quality=92)
         out.append(p)
@@ -53,7 +55,11 @@ def make_frames(dir_: Path, n: int, w: int = 640, h: int = 120) -> list[Path]:
 def _img_count(messages: list[dict]) -> int:
     """最近一条消息里带了几张图(历史里的图不算本次发送)。"""
     last = messages[-1]["content"]
-    return sum(1 for c in (last if isinstance(last, list) else []) if c.get("type") == "image_url")
+    return sum(
+        1
+        for c in (last if isinstance(last, list) else [])
+        if c.get("type") == "image_url"
+    )
 
 
 def _texts(messages: list[dict]) -> list[str]:
@@ -67,14 +73,26 @@ def _texts(messages: list[dict]) -> list[str]:
 def test_load_frame(tmp: Path) -> None:
     small = make_frames(tmp, 1, 320, 120)
     f = vision.load_frame(small[0])
-    check("未超上限的帧原字节直送(不重编码)", not f.resized and f.data == small[0].read_bytes())
-    check("帧尺寸取自图片头", (f.width, f.height) == (320, 120), f"{f.width}x{f.height}")
+    check(
+        "未超上限的帧原字节直送(不重编码)",
+        not f.resized and f.data == small[0].read_bytes(),
+    )
+    check(
+        "帧尺寸取自图片头", (f.width, f.height) == (320, 120), f"{f.width}x{f.height}"
+    )
     big = make_frames(tmp, 1, 800, 400)
     f2 = vision.load_frame(big[0], max_side=200, max_bytes=10_000_000)
-    check("超长边才缩放", f2.resized and max(f2.width, f2.height) == 200, f"{f2.width}x{f2.height}")
+    check(
+        "超长边才缩放",
+        f2.resized and max(f2.width, f2.height) == 200,
+        f"{f2.width}x{f2.height}",
+    )
     f3 = vision.load_frame(big[0], max_side=4096, max_bytes=2000)
     check("超字节才重编码", f3.resized and len(f3.data) <= 4000, f"{len(f3.data)}B")
-    check("data_url 是 data:image/jpeg;base64", f.data_url().startswith("data:image/jpeg;base64,"))
+    check(
+        "data_url 是 data:image/jpeg;base64",
+        f.data_url().startswith("data:image/jpeg;base64,"),
+    )
 
 
 def test_parse_blocks() -> None:
@@ -87,7 +105,10 @@ def test_parse_blocks() -> None:
     check("「空」块=无字幕帧", got == [("あ", "啊"), None, ("う", "呜")], str(got))
 
     check("块数与图片数不符返回 None", vision.parse_blocks("原: あ\n译: 啊", 2) is None)
-    check("多给一块也算不符", vision.parse_blocks("原: あ\n译: 啊\n\n原: い\n译: 咦", 1) is None)
+    check(
+        "多给一块也算不符",
+        vision.parse_blocks("原: あ\n译: 啊\n\n原: い\n译: 咦", 1) is None,
+    )
 
     got = vision.parse_blocks("原：あ\n译文：啊", 1)
     check("全角冒号/中文栏名都能认", got == [("あ", "啊")], str(got))
@@ -103,7 +124,11 @@ def test_parse_blocks() -> None:
     check("整批都是无字幕帧", got == [None, None], str(got))
     dup = "原: あ\n译: 啊\n\n原: あ\n译: 空\n\n原: い\n译: 咦"
     got = vision.parse_blocks(dup, 3)
-    check("同字幕的下一帧写「译: 空」按同上处理", got == [("あ", "啊"), ("あ", "啊"), ("い", "咦")], str(got))
+    check(
+        "同字幕的下一帧写「译: 空」按同上处理",
+        got == [("あ", "啊"), ("あ", "啊"), ("い", "咦")],
+        str(got),
+    )
     got = vision.parse_blocks("原: あ\n译: 啊\n\n原: あ", 2)
     check("同字幕但漏了译文也照抄上一块", got == [("あ", "啊"), ("あ", "啊")], str(got))
 
@@ -114,33 +139,55 @@ def test_workflow_pick() -> None:
     try:
         settings.WORKFLOW, settings.CROP_WORKFLOW = "auto", {}
         settings.CROP_PRESETS = {"1": "0.03:0.03:0.02:0.02"}
-        check("crop 1 判为整屏", settings.is_full_crop("1") and settings.is_full_crop("0:0:0:0"))
+        check(
+            "crop 1 判为整屏",
+            settings.is_full_crop("1") and settings.is_full_crop("0:0:0:0"),
+        )
         check("近整屏(拓也预设)算整屏", settings.is_full_crop("0.03:0.02:0.02:0.02"))
         check("裁字幕条不算整屏", not settings.is_full_crop("0.78:0.02:0.01:0.01"))
         check("自动:整屏走视觉", settings.pick_workflow("1") == "vision")
         check("自动:裁条走 OCR", settings.pick_workflow("0.78:0.02:0.01:0.01") == "ocr")
         settings.CROP_WORKFLOW = {"1": "ocr"}
-        check("预设键覆盖自动判定", settings.pick_workflow("0.03:0.03:0.02:0.02") == "ocr")
-        check("拓也预设值命中预设键", settings.pick_workflow("0.03:0.03:0.02:0.02") == "ocr")
+        check(
+            "预设键覆盖自动判定", settings.pick_workflow("0.03:0.03:0.02:0.02") == "ocr"
+        )
+        check(
+            "拓也预设值命中预设键",
+            settings.pick_workflow("0.03:0.03:0.02:0.02") == "ocr",
+        )
         check("预设键不误伤其它 crop", settings.pick_workflow("1") == "ocr")
         settings.CROP_WORKFLOW = {"0.78:0.02:0.01:0.01": "vision"}
-        check("直接写 crop 值也能指定", settings.pick_workflow("0.78:0.02:0.01:0.01") == "vision")
+        check(
+            "直接写 crop 值也能指定",
+            settings.pick_workflow("0.78:0.02:0.01:0.01") == "vision",
+        )
         settings.WORKFLOW = "ocr"
         check("WORKFLOW 覆盖自动判定", settings.pick_workflow("1") == "ocr")
         check("显式指定优先于一切", settings.pick_workflow("1", "vision") == "vision")
-        check("显式 OCR 也能压回", settings.pick_workflow("0.78:0.02:0.01:0.01", "ocr") == "ocr")
+        check(
+            "显式 OCR 也能压回",
+            settings.pick_workflow("0.78:0.02:0.01:0.01", "ocr") == "ocr",
+        )
         settings.WORKFLOW = "vision"
-        check("WORKFLOW=vision 时裁条也走视觉", settings.pick_workflow("0.78:0.02:0.01:0.01") == "vision")
+        check(
+            "WORKFLOW=vision 时裁条也走视觉",
+            settings.pick_workflow("0.78:0.02:0.01:0.01") == "vision",
+        )
     finally:
         settings.WORKFLOW, settings.CROP_WORKFLOW = old[0], old[1]
         settings.CROP_PRESETS = old[2]
 
 
 def test_system_prompt() -> None:
-    p = vision.system_prompt(comment="拓也的日常", glossary={"ホモ": "木毛"}, tags="AI拓也")
+    p = vision.system_prompt(
+        comment="拓也的日常", glossary={"ホモ": "木毛"}, tags="AI拓也"
+    )
     check("含翻译硬规则(不调序)", "不调序" in p or "原文" in p)
     check("含读图契约(每张图一个块)", "块" in p and "空" in p, p[-200:])
-    check("背景/术语/标签都插进去了", "拓也的日常" in p and "ホモ = 木毛" in p and "AI拓也" in p)
+    check(
+        "背景/术语/标签都插进去了",
+        "拓也的日常" in p and "ホモ = 木毛" in p and "AI拓也" in p,
+    )
     check("没有残留占位符 {src}/{tgt}", "{src}" not in p and "{tgt}" not in p)
     try:
         vision._vision_prompt_text("prompts/不存在.txt", "日语", "中文")
@@ -150,7 +197,7 @@ def test_system_prompt() -> None:
         try:
             vision._vision_prompt_path("prompts/不存在.txt").is_file()
             check("提示词路径按程序根解析", True)
-        except Exception:
+        except Exception:  # noqa: BLE001 - 验收脚本要报告失败细节,不让异常冒泡
             check("提示词路径按程序根解析", False)
     except FileNotFoundError as e:
         check("提示词缺失直接报错", "读图提示词" in str(e), str(e))
@@ -169,18 +216,22 @@ def _fake_chat(frames_per_batch: list[int], replies: list[str]):
 
 def test_read_translate_sequential(tmp: Path) -> None:
     paths = make_frames(tmp, 3)
-    chat, calls = _fake_chat(
-        [3], ["原: あ\n译: 啊\n\n空\n\n原: う\n译: 呜"]
-    )
+    chat, calls = _fake_chat([3], ["原: あ\n译: 啊\n\n空\n\n原: う\n译: 呜"])
     old = settings.VISION_FRAMES_PER_REQUEST
     settings.VISION_FRAMES_PER_REQUEST = 10
     try:
         got = vision.read_translate(paths, {}, quiet=True, chat=chat)
     finally:
         settings.VISION_FRAMES_PER_REQUEST = old
-    check("按顺序回填帧下标,无字帧不入结果", got == {0: ("あ", "啊"), 2: ("う", "呜")}, str(got))
+    check(
+        "按顺序回填帧下标,无字帧不入结果",
+        got == {0: ("あ", "啊"), 2: ("う", "呜")},
+        str(got),
+    )
     check("一次请求带 3 张图", calls[0]["images"] == 3, str(calls))
-    check("说明里讲了顺序与块数", "3 张图" in calls[0]["texts"][0], calls[0]["texts"][0])
+    check(
+        "说明里讲了顺序与块数", "3 张图" in calls[0]["texts"][0], calls[0]["texts"][0]
+    )
 
 
 def test_batches_share_one_conversation(tmp: Path) -> None:
@@ -193,9 +244,17 @@ def test_batches_share_one_conversation(tmp: Path) -> None:
     finally:
         settings.VISION_FRAMES_PER_REQUEST = old
     check("跨批仍是一个对话(两次请求)", len(calls) == 2, str(len(calls)))
-    check("每批 2 张图", [c["images"] for c in calls] == [2, 2], str([c["images"] for c in calls]))
+    check(
+        "每批 2 张图",
+        [c["images"] for c in calls] == [2, 2],
+        str([c["images"] for c in calls]),
+    )
     check("四帧都回填", sorted(got) == [0, 1, 2, 3], str(sorted(got)))
-    check("第二批说明里的帧号接着往下数", "第 3–4 帧" in calls[1]["texts"][-1], calls[1]["texts"][-1])
+    check(
+        "第二批说明里的帧号接着往下数",
+        "第 3–4 帧" in calls[1]["texts"][-1],
+        calls[1]["texts"][-1],
+    )
 
 
 def test_split_retry(tmp: Path) -> None:
@@ -211,13 +270,16 @@ def test_split_retry(tmp: Path) -> None:
         settings.VISION_FRAMES_PER_REQUEST = old
     check("块数不符→重问→拆半重读后全齐", sorted(got) == [0, 1, 2, 3], str(got))
     check("重问只发文字不重发图", calls[1]["images"] == 0, str(calls[1]["images"]))
-    check("拆半后各带 2 张图", [c["images"] for c in calls[2:]] == [2, 2],
-          str([c["images"] for c in calls]))
+    check(
+        "拆半后各带 2 张图",
+        [c["images"] for c in calls[2:]] == [2, 2],
+        str([c["images"] for c in calls]),
+    )
 
 
 def test_single_frame_failure(tmp: Path) -> None:
     paths = make_frames(tmp, 1)
-    chat, calls = _fake_chat([1], ["原: あ\n译: 啊\n\n原: い\n译: 咦"])
+    chat, _calls = _fake_chat([1], ["原: あ\n译: 啊\n\n原: い\n译: 咦"])
     old = settings.VISION_FRAMES_PER_REQUEST
     settings.VISION_FRAMES_PER_REQUEST = 1
     try:
@@ -240,10 +302,15 @@ def test_concurrency(tmp: Path) -> None:
     finally:
         settings.VISION_CONCURRENCY = old_c
         settings.VISION_FRAMES_PER_REQUEST = old_p
-    check("两个对话各自只负责一段(共 4 次单图请求)", len(calls) == 4 and
-          all(c["images"] == 1 for c in calls), str([c["images"] for c in calls]))
+    check(
+        "两个对话各自只负责一段(共 4 次单图请求)",
+        len(calls) == 4 and all(c["images"] == 1 for c in calls),
+        str([c["images"] for c in calls]),
+    )
     check("并发后仍按帧序回填", sorted(got) == [0, 1, 2, 3], str(sorted(got)))
-    check("每段从自己的帧号开始说明", any("3" in c["texts"][0] for c in calls), str(calls))
+    check(
+        "每段从自己的帧号开始说明", any("3" in c["texts"][0] for c in calls), str(calls)
+    )
 
 
 def test_history_images_dropped(tmp: Path) -> None:
@@ -257,8 +324,11 @@ def test_history_images_dropped(tmp: Path) -> None:
     finally:
         settings.VISION_FRAMES_PER_REQUEST = old_p
         settings.VISION_HISTORY_IMAGES = old_h
-    check("历史批次的图片被换成占位文本", "(这一批的图片已省略" in calls[-1]["texts"][0],
-          str(calls[-1]["texts"]))
+    check(
+        "历史批次的图片被换成占位文本",
+        "(这一批的图片已省略" in calls[-1]["texts"][0],
+        str(calls[-1]["texts"]),
+    )
 
     # VISION_HISTORY_IMAGES=0 也不能把刚发的这批图删掉:块数不对要同对话重问
     chat, calls = _fake_chat([1], ["原: あ\n译: 啊"] * 4)
@@ -280,13 +350,28 @@ def test_cache(tmp: Path) -> None:
     p = tmp / "vision-cache.json"
     meta = vision.cache_meta({"model": "vl"}, {"fps": 2.0})
     vision.save_cache(p, {"frame_000001.jpg": ["あ", "啊"]}, meta)
-    check("缓存读回", vision.load_cache(p, False, meta).get("frame_000001.jpg") == ["あ", "啊"])
+    check(
+        "缓存读回",
+        vision.load_cache(p, False, meta).get("frame_000001.jpg") == ["あ", "啊"],
+    )
     vision.save_cache(p, {"frame_000002.jpg": ["", ""]}, meta)
     back = vision.load_cache(p, False, meta)
-    check("无字帧也记成「已读」(不重问)", back.get("frame_000002.jpg") == ["", ""], str(back))
+    check(
+        "无字帧也记成「已读」(不重问)",
+        back.get("frame_000002.jpg") == ["", ""],
+        str(back),
+    )
     check("--force 清空缓存", vision.load_cache(p, True, meta) == {})
-    check("换模型缓存失效", vision.load_cache(p, False, vision.cache_meta({"model": "x"}, {"fps": 2.0})) == {})
-    check("换抽帧几何缓存失效", vision.load_cache(p, False, vision.cache_meta({"model": "vl"}, {"fps": 1.0})) == {})
+    check(
+        "换模型缓存失效",
+        vision.load_cache(p, False, vision.cache_meta({"model": "x"}, {"fps": 2.0}))
+        == {},
+    )
+    check(
+        "换抽帧几何缓存失效",
+        vision.load_cache(p, False, vision.cache_meta({"model": "vl"}, {"fps": 1.0}))
+        == {},
+    )
     bad = tmp / "bad.json"
     bad.write_text("{not json", encoding="utf-8")
     check("坏缓存不炸,当空处理", vision.load_cache(bad, False, meta) == {})
@@ -310,14 +395,23 @@ def test_vision_segments_from_cache(tmp: Path) -> None:
     vision.save_cache(
         wd.vision_cache,
         # 第 3 帧模型只给了原文、没给译文:段文本还在,译文留给文本翻译兜底
-        {keys[0].name: ["あ", "啊"], keys[1].name: ["い", "咦"], keys[2].name: ["う", ""]},
+        {
+            keys[0].name: ["あ", "啊"],
+            keys[1].name: ["い", "咦"],
+            keys[2].name: ["う", ""],
+        },
         meta,
     )
     import jpsub.frames as frames_mod
 
     old_sel, old_frame = pipeline.select_keyframes, frames_mod.extract_frames
     pipeline.select_keyframes = lambda req, d, quiet: (
-        [p for p in paths], spans, [None] * 6, [None] * 6, 0.5, 0.0
+        [p for p in paths],
+        spans,
+        [None] * 6,
+        [None] * 6,
+        0.5,
+        0.0,
     )
     frames_mod.extract_frames = lambda *a, **k: [p for p in paths]
 
@@ -325,22 +419,34 @@ def test_vision_segments_from_cache(tmp: Path) -> None:
         raise AssertionError("缓存命中时不该发请求")
 
     import jpsub.ai as ai_mod
+
     old_chat = ai_mod.chat
     ai_mod.chat = boom
     try:
         req = pipeline.ExtractRequest(
-            video=Path("v.mp4"), work=work, crop=settings.CROP, fps=settings.FPS, vision=True
+            video=Path("v.mp4"),
+            work=work,
+            crop=settings.CROP,
+            fps=settings.FPS,
+            vision=True,
         )
         segs = pipeline.vision_segments(req, extract_dir, work)
     finally:
         pipeline.select_keyframes, frames_mod.extract_frames = old_sel, old_frame
         ai_mod.chat = old_chat
     check("缓存命中不出网", True)
-    check("段数与关键帧跨度一致", len(segs) == 3, str([(s.start, s.end, s.text) for s in segs]))
+    check(
+        "段数与关键帧跨度一致",
+        len(segs) == 3,
+        str([(s.start, s.end, s.text) for s in segs]),
+    )
     check("有原文的段贴上译文", segs[0].tr == "啊", str(segs[0].tr))
     check("无缓存帧的段留空交给文本翻译", segs[2].tr in (None, ""), str(segs[2].tr))
-    check("时间轴按帧序", [round(s.start, 2) for s in segs] == [0.0, 1.0, 2.0],
-          str([round(s.start, 2) for s in segs]))
+    check(
+        "时间轴按帧序",
+        [round(s.start, 2) for s in segs] == [0.0, 1.0, 2.0],
+        str([round(s.start, 2) for s in segs]),
+    )
 
 
 def test_attach_tr() -> None:
@@ -348,7 +454,9 @@ def test_attach_tr() -> None:
     seg2 = pipeline.segment.Segment(start=1.0, end=2.0, text="い")
     entries = [(0.0, "あ", "啊"), (1.0, "い", "咦")]
     pipeline._attach_tr([seg, seg2], entries)
-    check("原文一致的段贴到译文", (seg.tr, seg2.tr) == ("啊", "咦"), f"{seg.tr}/{seg2.tr}")
+    check(
+        "原文一致的段贴到译文", (seg.tr, seg2.tr) == ("啊", "咦"), f"{seg.tr}/{seg2.tr}"
+    )
     seg4 = pipeline.segment.Segment(start=0.0, end=1.0, text="「あ?」")
     pipeline._attach_tr([seg4], [(0.0, "「あ？」", "「啊？」")])
     check("段文本被规范化过也能贴上译文", seg4.tr == "「啊？」", str(seg4.tr))

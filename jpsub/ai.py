@@ -43,7 +43,9 @@ def _prompt_path(prompt_file: str | None) -> Path:
     return DEFAULT_PROMPT_FILE
 
 
-def system_prompt(src: str | None = None, tgt: str | None = None, prompt_file: str | None = None) -> str:
+def system_prompt(
+    src: str | None = None, tgt: str | None = None, prompt_file: str | None = None
+) -> str:
     """生成系统提示词:读 --prompt / settings.PROMPT_FILE / 程序根 prompts/bb.txt,
     文件里可用 {src}/{tgt}/{punct} 占位符(缺哪个就原样留白,不报错);文件缺失
     直接抛 FileNotFoundError,不回退到代码内副本(--prompt 打错字时静默换一份
@@ -73,6 +75,7 @@ def system_prompt(src: str | None = None, tgt: str | None = None, prompt_file: s
         tpl = tpl.replace("{punct}", "")
     return tpl.replace("{src}", src).replace("{tgt}", tgt)
 
+
 # 额度/余额耗尽类错误的特征(中英文),命中则不重试、直接终止并提醒用户
 _QUOTA_PATTERNS = (
     "insufficient",
@@ -97,7 +100,9 @@ def _norm_punct(s: str) -> str:
     s = re.sub(r"\.{3,}", "……", s)
     s = re.sub(
         r"(?<=[\u3000-\u9fff\uff00-\uffef「」『』—…·])([,!?;:~])",
-        lambda m: {",": "，", "!": "！", "?": "？", ";": "；", ":": "：", "~": "～"}[m.group()],
+        lambda m: {",": "，", "!": "！", "?": "？", ";": "；", ":": "：", "~": "～"}[
+            m.group()
+        ],
         s,
     )
     return s
@@ -186,12 +191,14 @@ def _chat(
                         flush=True,
                     )
                 return content
-            except (KeyError, IndexError, TypeError):
+            except KeyError, IndexError, TypeError:
                 raise ValueError(f"API 响应格式异常:{data}") from None
         except urllib.error.HTTPError as e:  # 读取响应体里的具体错误信息
             detail = e.read().decode("utf-8", "replace")
             # 非 JSON(尤其整页 HTML)时给出说明真实原因的可读提示
-            e = RuntimeError(aiassist.readable_http_error(e.code, detail, str(e.reason)))
+            e = RuntimeError(
+                aiassist.readable_http_error(e.code, detail, str(e.reason))
+            )
             if _is_quota_error(e):  # 额度/余额耗尽,重试无意义
                 raise RuntimeError(f"API 额度不足,请充值或更换模型:{e}") from None
             if _is_censored_error(e):  # 内容审查,重试同一批无意义
@@ -203,7 +210,7 @@ def _chat(
                         f"  请求失败:{e}\n  {2 * (attempt + 1)}s 后重试...", flush=True
                     )
                 time.sleep(2 * (attempt + 1))
-        except Exception as e:  # 网络抖动/限流/响应异常,退避重试
+        except Exception as e:  # noqa: BLE001 - 重试循环要先抓住再按异常类型分类；网络抖动/限流/响应异常,退避重试
             if _is_quota_error(e):  # 额度/余额耗尽,重试无意义
                 raise RuntimeError(f"API 额度不足,请充值或更换模型:{e}") from None
             if _is_censored_error(e):
@@ -274,9 +281,8 @@ def _parse_reply_lines(reply: str, count: int) -> list[str] | None:
         m = num_re.match(ln)
         if m:
             numbered[int(m.group(1))] = m.group(2)
-    if numbered:
-        if set(numbered) == set(range(1, count + 1)):
-            return [numbered[i] for i in range(1, count + 1)]
+    if numbered and set(numbered) == set(range(1, count + 1)):
+        return [numbered[i] for i in range(1, count + 1)]
     # 兼容另两种返回协议(烤肉界面用):JSON 字符串数组 / %% 分隔。
     # 与编号行同理,只有长度恰好等于 count 才可信,否则整批作废。
     arr = _parse_json_array(reply)
@@ -295,7 +301,9 @@ def _parse_reply_lines(reply: str, count: int) -> list[str] | None:
 # 单句兜底时可能残留的行号前缀:单句批次的唯一行号是 1,只剥行首的 1,
 # 否则合法译文开头的数字会被吃掉(「2 people showed up」→「people showed up」、
 # 「3 年后的故事」→「年后的故事」)。排除小数写法(「1.5 倍速」不是行号)。
-_NUM_PREFIX = re.compile(r"^[ \t]*1(?![.．]\d)[ \t]*(?:[.、。:：)）\]]|[,，\-－–—]|[ \t])+[ \t]*")
+_NUM_PREFIX = re.compile(
+    r"^[ \t]*1(?![.．]\d)[ \t]*(?:[.、。:：)）\]]|[,，\-－–—]|[ \t])+[ \t]*"
+)
 
 
 def _parse_json_array(reply: str) -> list[str] | None:
@@ -306,7 +314,7 @@ def _parse_json_array(reply: str) -> list[str] | None:
         return None
     try:
         data = json.loads(text[start : end + 1])
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return None
     if isinstance(data, list) and all(isinstance(x, str) for x in data):
         return data
@@ -561,7 +569,7 @@ def translate_texts_parallel(
                 if not quiet:
                     print(f"\n警告:{chunk[0][1][:20]}… 翻译失败:{e}", flush=True)
                 got = [UNTRANSLATED_MARK]
-            except Exception:
+            except Exception:  # noqa: BLE001 - 单块翻译失败降级为未译标记,不中断整批
                 got = [UNTRANSLATED_MARK] * len(chunk)
             _finish(chunk, got)
 
@@ -577,7 +585,10 @@ def translate_texts_parallel(
             _run_group(group)
         except Exception as e:  # noqa: BLE001
             if not quiet:
-                print(f"\n警告:一组翻译中断({type(e).__name__}: {e}),该组未完成句标为未译", flush=True)
+                print(
+                    f"\n警告:一组翻译中断({type(e).__name__}: {e}),该组未完成句标为未译",
+                    flush=True,
+                )
             for k, s in group:
                 with lock:
                     if k in results:  # 该句已写回(同组正常完成的部分),不覆盖
@@ -597,7 +608,9 @@ def translate_texts_parallel(
     if not quiet:  # token 消耗与价格估算(单价见 settings.PRICE_*,可在 .env 覆盖)
         us = [u for u in _USAGE[u0:] if u]
         pt = sum(u.get("prompt_tokens", 0) for u in us)
-        hit = sum((u.get("prompt_tokens_details") or {}).get("cached_tokens", 0) for u in us)
+        hit = sum(
+            (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0) for u in us
+        )
         ct = sum(u.get("completion_tokens", 0) for u in us)
         cost = (
             hit * settings.PRICE_HIT
@@ -608,8 +621,7 @@ def translate_texts_parallel(
     if fails and fail_log:  # 失败句落盘,供用户提取关键词加进 glossary
         try:
             with open(fail_log, "a", encoding="utf-8") as f:
-                for s in dict.fromkeys(fails):
-                    f.write(s + "\n")
+                f.writelines(s + "\n" for s in dict.fromkeys(fails))
         except OSError:
             pass
     if state["quota"]:
@@ -637,12 +649,9 @@ def proofread(
     而 glossary 的译名是全篇一致性的基线,校对不能动它。"""
     src_name = settings.lang_name(settings.SOURCE_LANG)
     tgt_name = settings.TARGET_LANG
-    requirement = prompt or "\n".join(
-        (
-            "- 保持原意、人物语气与字幕长度",
-            f"- 修正错译、漏译、不自然表达(含成分先后被调换的句子:原文在前的成分不挪到后面)",
-            "- 不改编号、不改行数、不合并或拆分句子",
-        )
+    requirement = (
+        prompt
+        or "- 保持原意、人物语气与字幕长度\n- 修正错译、漏译、不自然表达(含成分先后被调换的句子:原文在前的成分不挪到后面)\n- 不改编号、不改行数、不合并或拆分句子"
     )
     system = "\n".join(
         (
@@ -671,15 +680,7 @@ def proofread(
             for k, v in glossary.items()
             if k != v and any(k in src for src, _tr in chunk)
         ][:20]
-        note = "\n".join(
-            (
-                "",
-                "",
-                "# 术语硬约束(优先级高于校对要求)",
-                "- 当前译文里的专有名词/例区用语保持原样:禁止回译成原文,禁止换成同义词或别的译法。",
-                "- 原文含已定译名的词而当前译文漏译时,补成该译名。",
-            )
-        )
+        note = "\n\n# 术语硬约束(优先级高于校对要求)\n- 当前译文里的专有名词/例区用语保持原样:禁止回译成原文,禁止换成同义词或别的译法。\n- 原文含已定译名的词而当前译文漏译时,补成该译名。"
         if hits:
             note += "\n- 本批涉及的定稿译名(原文→译文):" + "、".join(hits)
         return note
@@ -695,7 +696,7 @@ def proofread(
         ]
         try:
             reply = _chat(msgs, cfg, temperature=0.0, quiet=True, timeout=timeout)
-        except Exception:
+        except Exception:  # noqa: BLE001 - 探测调用失败按不可用处理
             if not quiet:
                 print(f"  第 {off // batch_size + 1} 批校对失败,保留原译文")
             continue
@@ -749,10 +750,7 @@ def resolve_config(
         or os.environ.get("JPSUB_API_KEY")
         or os.environ.get("OPENAI_API_KEY")
         or settings.API_KEY,
-        "model": model
-        or os.environ.get("JPSUB_MODEL")
-        or settings.MODEL
-        or "",
+        "model": model or os.environ.get("JPSUB_MODEL") or settings.MODEL or "",
     }
     if not cfg["api_base"]:
         raise SystemExit("缺少 API 端点:用 --api-base 或环境变量 JPSUB_API_BASE")

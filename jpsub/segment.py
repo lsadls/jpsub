@@ -2,6 +2,7 @@
 
 本模块还提供两种布局共用的 normalize/similar/Segment。
 """
+
 from __future__ import annotations
 
 import re
@@ -15,7 +16,7 @@ class Segment:
     start: float
     end: float
     text: str
-    tr: str | None = None    # 中文译文(缺省时渲染回退原文)
+    tr: str | None = None  # 中文译文(缺省时渲染回退原文)
 
 
 def _ratio(a: str, b: str) -> float:
@@ -96,7 +97,9 @@ def build_segments(
             cur = segments[-1]
             gap_ok = t <= cur.end + frame_dur * 1.5
             # 相似,或新文本是当前段的逐字扩展(打字中途被识别过一次)
-            if gap_ok and (similar(cur.text, text, threshold) or text.startswith(cur.text)):
+            if gap_ok and (
+                similar(cur.text, text, threshold) or text.startswith(cur.text)
+            ):
                 cur.end = t + frame_dur
                 if len(text) > len(cur.text):
                     cur.text = text
@@ -124,7 +127,11 @@ def merge_quote_continuations(
     """时间相邻且引号不闭合的相邻段合并(打字式逐行出现的同一句台词)。"""
     out: list[Segment] = []
     for seg in segments:
-        if out and _quote_continues(out[-1].text, seg.text) and seg.start <= out[-1].end + frame_dur * 1.5:
+        if (
+            out
+            and _quote_continues(out[-1].text, seg.text)
+            and seg.start <= out[-1].end + frame_dur * 1.5
+        ):
             out[-1].end = max(out[-1].end, seg.end)
             out[-1].text += seg.text
             continue
