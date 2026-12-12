@@ -1,0 +1,70 @@
+/* 三个本地页面共用的样式层:token + 基础控件 + 同构组件。
+   页面 CSS 只写自己的布局差异;共享层不放布局量,也不放只有一页用的规则。
+   token 取自本项目自己的材料:字幕白(--sub)与时间轴青绿(--accent),不引入外部配色。 */
+:root{
+  --bg:#17191c; --surface:#20242a; --surface-2:#181818; --ctl:#2b3138;
+  --line:#333941; --line-soft:#2a3037;
+  --ink:#d8dde3; --ink-dim:#8b95a1; --sub:#f2f5f7;
+  --accent:#4fb3a8; --accent-bg:#25443f; --ok:#7fbf7f; --warn:#e0a355; --danger:#d96a6a;
+  --r:4px; --r-lg:8px;
+  --font:-apple-system,"Segoe UI","Noto Sans SC","Source Han Sans SC","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,"JetBrains Mono",Consolas,"Courier New",monospace;
+}
+*{box-sizing:border-box}
+body{font:13px/1.55 var(--font);margin:12px;background:var(--bg);color:var(--ink)}
+h2{margin:0;font-size:18px;font-weight:600;color:var(--sub)}
+h3{margin:0 0 6px;font-size:15px;font-weight:600;color:var(--sub);border-bottom:1px solid var(--line);padding-bottom:4px}
+code,.mono,pre{font-family:var(--mono)}
+a{color:var(--accent)}
+
+/* 控件:三页统一一份,页面不再各自重写 */
+button,input,textarea,select{font:inherit;color:var(--ink);background:var(--ctl);border:1px solid var(--line);border-radius:var(--r);padding:4px 10px}
+button{cursor:pointer;white-space:nowrap}
+button:hover{background:#353c44;border-color:#49525c}
+button:disabled{opacity:.55;cursor:default}
+button:disabled:hover{background:var(--ctl);border-color:var(--line)}
+input[type=color]{padding:1px;height:26px;width:38px;background:var(--ctl)}
+input[type=checkbox],input[type=radio]{accent-color:var(--accent);cursor:pointer}
+input[type=range]{accent-color:var(--accent);padding:0;background:none;border:none}
+select option{background:var(--ctl);color:var(--ink)}
+textarea{background:var(--surface-2);resize:vertical}
+table{border-collapse:collapse;width:100%}
+th,td{border:1px solid var(--line);padding:4px 8px;text-align:left}
+th{font-weight:600;color:var(--ink-dim)}
+
+/* 键盘可见焦点:默认 UA 描边在深色底上几乎看不见 */
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* 同构组件 */
+.pane{border:1px solid var(--line);border-radius:var(--r-lg);padding:10px;background:var(--surface)}
+.sec{margin-top:10px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px}
+.sec>.btns{flex-basis:100%}
+.st{color:var(--ink-dim);font-size:12px;font-weight:600;white-space:nowrap}
+.grp{display:inline-flex;gap:4px;align-items:center;border:1px solid var(--line);border-radius:6px;padding:4px 6px}
+.btns{display:flex;flex-wrap:wrap;gap:4px}
+.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px}
+.lbl{white-space:nowrap;color:var(--ink-dim)}
+.hint{color:var(--ink-dim);font-size:12px}
+.msg{color:var(--warn);font-size:12px}
+.badge{display:inline-block;padding:0 6px;border-radius:8px;font-size:12px;margin-left:4px}
+.badge.ok{background:var(--accent-bg);color:#cfeae6}
+.badge.warn{background:#4a3517;color:#f6dcae}
+
+/* 弹层:三页的遮罩 + 卡片同构。JS 仍用 style.display 开关,
+   display:block 时靠 .dialog 的 margin:auto 居中(与原来的内联写法等价) */
+.overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.78);overflow:auto;z-index:100}
+.dialog{margin:40px auto;width:min(720px,94vw);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:14px;box-shadow:0 18px 48px rgba(0,0,0,.5)}
+.dialog.wide{width:min(760px,96vw)}
+.dialog.narrow{width:min(620px,92vw)}
+.dialog .foot{margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.dialog textarea{width:100%;box-sizing:border-box}
+
+/* 轻提示:替代 alert 的错误通道(不可逆操作仍用 confirm) */
+#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);display:flex;flex-direction:column;gap:6px;z-index:9999;pointer-events:none;max-width:70vw}
+#toast .t{background:var(--ctl);border:1px solid var(--line);border-left:3px solid var(--danger);border-radius:var(--r);padding:6px 14px;box-shadow:0 8px 22px rgba(0,0,0,.5);animation:tin .16s ease-out}
+#toast .t.ok{border-left-color:var(--accent)}
+@keyframes tin{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+
+@media (prefers-reduced-motion:reduce){
+  *{animation:none!important;transition:none!important}
+}

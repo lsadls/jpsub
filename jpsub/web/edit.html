@@ -1,5 +1,5 @@
 <!doctype html><html lang=zh><meta charset=utf-8>
-<title>译文调整</title><link rel=stylesheet href="/web/edit.css">
+<title>译文调整</title><link rel=stylesheet href="/web/common.css"><link rel=stylesheet href="/web/edit.css">
 <h3>译文调整 - @@TITLE@@</h3>
 <button id=quit title=关闭编辑器>退出</button>
 <div id=main>
@@ -45,7 +45,7 @@
 <button onclick=$('convpick').click() title="选择字幕文件(.bcc/.ass),供转换和烧录使用">选字幕…</button>
 <input id=convf type=hidden value="">
 @@BURN@@</div></div>
-<div id=msg></div>
+<div id=msg role=status aria-live=polite></div>
 <span class=hint>译文留空 = 删除该字幕;保存时未列出/已删的行不写回</span>
 </div>
 <div id=right>

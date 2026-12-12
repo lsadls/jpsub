@@ -569,7 +569,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="投稿哪个视频:工作目录内的文件名(默认打码版 > 原视频;烧录/切片版须显式指定)",
     )
     up.add_argument(
-        "--delay", type=int, help="定时发布:从现在起延迟秒数(默认 settings.UPLOAD_DELAY)"
+        "--delay",
+        type=int,
+        help=(
+            "定时发布:从现在起延迟秒数(默认 settings.UPLOAD_DELAY),0=立即;"
+            "B 站 可选范围 5 分钟 ~ 15 天(投稿后自动回读校验并告警)"
+        ),
     )
     up.add_argument(
         "--login",
@@ -633,7 +638,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         _sp.add_argument(
             "--debug",
             action="store_true",
-            help="记录本次运行的调试日志到 logs/debug.log(含抽帧/筛选/OCR/合并)",
+            help="记录本次运行的调试日志到 logs/debug-<日期>.log(含抽帧/筛选/OCR/合并)",
         )
     args = p.parse_args(argv)
     if not args.command and not args.script:
@@ -1107,22 +1112,11 @@ def _glossary(args) -> None:
 
 def _apply_run_flags(args, argv: list[str] | None = None) -> None:
     """--ocr-boost / --debug:运行前的一次性设置(命令行入口与网页内联任务共用)。"""
-    import sys
-
     if getattr(args, "ocr_boost", False):
         settings.OCR_BOOST = True  # 特殊画面 OCR 文字凸显(默认关)
-    if getattr(args, "debug", False):  # 仅本次运行写 logs/debug.log
+    if getattr(args, "debug", False):  # 仅本次运行写 logs/debug-YYYYMMDD.log
         utils.DEBUG = True
-        utils.dbg(
-            {
-                "stage": "run",
-                "evt": "start",
-                "command": getattr(args, "command", None),
-                "argv": [str(a) for a in argv] if argv else None,
-                "cwd": str(Path.cwd()),
-                "platform": sys.platform,
-            }
-        )
+        utils.set_run_id(argv)  # run_id + meta 事件(argv/cwd/平台)
 
 
 def prepare_run(argv: list[str]) -> pipeline.RunRequest:
@@ -1173,7 +1167,7 @@ def run(argv: list[str] | argparse.Namespace | None = None) -> Path | None:
     except SystemExit:
         raise
     except BaseException as e:
-        # --debug 时把未捕获异常(含 ffmpeg 报错)落 logs/debug.log,便于事后复盘
+        # --debug 时把未捕获异常(含 ffmpeg 报错)落 logs/debug-<日期>.log,便于事后复盘
         import traceback
 
         utils.dbg(

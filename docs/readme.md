@@ -14,7 +14,7 @@ niconico 日语视频 → 中文外挂 ASS 字幕（在线 OCR + AI 翻译 + 烧
 ## 结构
 
 - jpsub/ 核心代码
-- docs/ 文档（见 [index.md](index.md)）
+- docs/ 文档（见根目录 AGENTS.md 的 Docs Index）
 - tools/ 上游同步脚本
 - prompts/ 翻译提示词(程序根目录,可直接编辑)
 - tests/ 端到端验收脚本

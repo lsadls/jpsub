@@ -172,7 +172,7 @@ def extract_frames(
     from . import utils
 
     # 流式读 stderr:非 quiet 时把 ffmpeg 的 -stats 进度实时转出,
-    # 同时缓存尾部若干行,失败时连同完整命令写入 logs/debug.log(--debug)。
+    # 同时缓存尾部若干行,失败时连同完整命令写入 logs/debug-<日期>.log(--debug)。
     try:
         proc = subprocess.Popen(
             cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE

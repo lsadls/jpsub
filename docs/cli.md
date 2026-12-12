@@ -262,26 +262,42 @@ TARGET_LANG = "简体中文"   # 目的语言
 .venv\Scripts\jpsub.exe upload output/sm114514.jpsub --delay 3600
 ```
 
-把工作目录成品（默认打码视频 > 原视频；`--video <文件名>` 指定工作目录内任一视频，含烧录/切片版）上传并提交稿件（上传接口为内置的 `jpsub/bili.py`，自 biliup 裁剪）：标题默认 info.txt 原标题（可 `--title`/`--desc` 覆盖，支持标题前缀）、简介由 info.txt 组装、标签取 info 标签行（兜底 `UPLOAD_TAGS`）、封面 `cover.jpg` 自动上传、转载 URL 自动填、`--delay` 定时发布。登录用 `jpsub upload --login --cookie 'SESSDATA=...; bili_jct=...'`（复用浏览器 cookie，先校验后写 `.env` 的 `BILI_COOKIE`；`--cookie -` 从 stdin 读，投稿时派生成 `data/cookies.json`）。BV 号写回工作目录 `upload.json`，重复投稿先查此文件拦截。直接传**裸条目名**也可以，自动按 output/ 下的条目查找。详见 [upload.md](upload.md)。
+把工作目录成品（默认打码视频 > 原视频；`--video <文件名>` 指定工作目录内任一视频，含烧录/切片版）上传并提交稿件（上传接口为内置的 `jpsub/bili.py`，自 biliup 裁剪）：标题默认 info.txt 原标题（可 `--title`/`--desc` 覆盖，支持标题前缀）、简介由 info.txt 组装、标签取 info 标签行（兜底 `UPLOAD_TAGS`）、封面 `cover.jpg` 自动上传、转载 URL 自动填、`--delay` 定时发布（B 站 可选范围 5 分钟 ~ 15 天，提交后回读 `dtime` 校验是否真的排上）。登录用 `jpsub upload --login --cookie 'SESSDATA=...; bili_jct=...'`（复用浏览器 cookie，先校验后写 `.env` 的 `BILI_COOKIE`；`--cookie -` 从 stdin 读，投稿时派生成 `data/cookies.json`）。BV 号写回工作目录 `upload.json`，重复投稿先查此文件拦截。直接传**裸条目名**也可以，自动按 output/ 下的条目查找。详见 [upload.md](upload.md)。
 
 > `mask` / `maskapply` 的视频参数同样支持直接传工作目录或裸条目名，自动定位其中的视频。
 
 ## 17. 调试日志（`--debug`）
 
-所有子命令都支持 `--debug`，把**本次运行**的全流程事件按行 JSON 追加写到项目根 `logs/debug.log`（日志不会无限涨：每次启动时 `logs/home.log` / `logs/debug.log` 超过 5 MB 就改名成同名 `.1`，只留最近一份；`logs/*.log.1` 与 `logs/debug/` 里的 OCR 拼接图超过 7 天自动删除——运行中不轮转，避免把一次运行的输出劈成两半）：
+所有子命令都支持 `--debug`，把**本次运行**的全流程事件追加写到项目根 `logs/debug-<日期>.log`（**纯 JSONL**：一行一个 JSON 对象，可直接 `jq` 过滤；每条带毫秒时间戳 `ts` 与本次运行的 `run` 标识，同一天多次运行靠 `run` 区分；开头一条 `meta` 记 argv / cwd / 平台）：
 
 ```
 .venv\Scripts\jpsub.exe run "output\sm114431.jpsub\...mp4" --force --debug
 ```
 
-记录内容（含时间戳）：
+体积控制（日志是给人排查用的，不是数据备份）：
 
-- `run start`：子命令、argv、工作目录、平台；
+- 单个字符串超过 200 字压成 `{"len": 长度, "head": 前 40 字, "sha": 指纹}`，列表超过 200 条截断 —— OCR 原文与段落全文以工作目录 `.jpsub/segments.json` 为准，日志不再重复存一份；
+- `traceback` / `stderr` / `error` / `cmd` 上限 4000 字，**截中间留头尾**（ffmpeg / HTTP 的结论通常在末尾）。
+
+日志目录与保留：
+
+- 按天分文件：`logs/home-YYYYMMDD.log`（主页事件流）、`logs/debug-YYYYMMDD.log`（`--debug` 全流程）；
+- 单个文件超过 5 MB 改名 `.1`（只留一份），运行中不轮转，避免把一次运行的输出劈成两半；
+- 超过 7 天的按天日志、`.1` 与 `logs/debug/` 里的 OCR 拼接图在启动时自动删除；
+- 环境变量 `JPSUB_LOG_DIR` 可改日志目录（验收脚本指到临时目录，测试噪音不会混进真实日志）。
+
+```
+.venv\Scripts\jpsub.exe run "output\sm114431.jpsub\...mp4" --force --debug
+```
+
+记录内容（`stage` / `evt` 两级）：
+
+- `meta`：本次运行的 argv、工作目录、平台；
 - `extract params` / `extract frames`：生效的 `--crop/--fps/--start/--end` 与阈值、抽到的帧数、`frame_dur`、`offset`；
 - `trigger spans`：关键帧筛选出的每段起止帧与关键帧文件名；
-- `ocr texts`：每个关键帧的 OCR 文本（帧归属核对）；
-- `ocr stitch` / `run_pos` / `run_nopos`：多帧拼接批次的尺寸、编号字体、逐识别行的 `top`/`divmod` 归属与结果、无位置版接口的编号命中数；
-- `segment merged`：合并后每条字幕的起止时间与文本；
+- `ocr texts`：每个关键帧的 OCR 文本（帧归属核对；超 200 字的段落只留摘要，见上）；
+- `ocr stitch` / `run_pos` / `run_nopos`：多帧拼接批次的尺寸、编号字体、首帧名、逐识别行的 `top`/`divmod` 归属与结果、无位置版接口的编号命中数（帧名列表只在 `run_*` 里出现一次）；
+- `segment merged`：合并后每条字幕的起止时间与文本（超长段落摘要化）；
 - `render done`：输出路径、段数、字体与字号；
 - `ffmpeg_error` / `ffmpeg_oserror` / `fatal`：ffmpeg 失败（返回码 + 完整命令 + stderr 尾部）或未处理异常（类型 + traceback）。
 

@@ -1,7 +1,11 @@
 """跨模块复用的小工具:调试日志、视频扩展名、浏览器编辑器自动保存脚本。"""
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import sys
+import threading
 import time
 from pathlib import Path
 
@@ -60,58 +64,183 @@ def marker_font(size: int):
     return None
 
 
-# ---------- 全流程调试日志(--debug):事件按行写 logs/debug.log ----------
+# ---------- 日志:统一落地 ----------
+# 三种产物,全部由本模块写:
+# - `logs/home-YYYYMMDD.log`:主页的事件流(任务生命周期、用户操作、失败原因),
+#   给人看的一行一条,格式 `时间 级别 [任务] 事件 k=v`;
+# - `logs/debug-YYYYMMDD.log`:`--debug` 的全流程事件,纯 JSONL(每行一个 JSON 对象),
+#   可直接 `jq` 过滤;大字段(OCR 原文、段落全文)只留长度/摘要/指纹,原文以工作目录
+#   的 `.jpsub/segments.json` 为准,日志不再重复存一份;
+# - `logs/debug/`:OCR 多帧拼接图,按保留期清理。
+# 目录可用 `JPSUB_LOG_DIR` 覆盖(验收脚本指到临时目录,测试噪音不进真实日志)。
+
+LOG_DIR_ENV = "JPSUB_LOG_DIR"
+LOG_MAX_BYTES = 5 * 1024 * 1024  # 单个日志文件的兜底阈值,超了改名 .1
+LOG_KEEP_DAYS = 7  # 按天日志、.1 备份与 logs/debug/ 拼接图的保留天数
 
 DEBUG = False  # 由 cli --debug 打开;关闭时 dbg() 零开销
-_DBG_MAX = 4000  # 单个事件的列表类字段截断长度,避免日志爆炸
+RUN_ID = ""  # 本次运行标识,写进每条 debug 事件,便于把一次运行 grep 出来
+_DBG_MAX = 200  # 列表类字段保留的最大条数
+_DBG_STR = 200  # 单个字符串保留的最大字符数
+_DBG_LONG = ("traceback", "stderr", "error", "cmd")  # 排查必需,单独放宽上限
+_DBG_LONG_MAX = 4000  # 上述字段的上限(截中间、留头尾:异常结论在末尾)
+_LOCK = threading.Lock()
 
 
-def _truncate(v):
-    if isinstance(v, list) and len(v) > _DBG_MAX:
-        return v[:_DBG_MAX] + [f"...(+{len(v) - _DBG_MAX})"]
-    return v
+def logs_dir(root: Path | None = None) -> Path:
+    """日志目录:JPSUB_LOG_DIR 优先,其次 root/logs,默认程序根 logs/。"""
+    env = os.environ.get(LOG_DIR_ENV, "").strip()
+    if env:
+        return Path(env)
+    if root is not None:
+        return Path(root) / "logs"
+    from .settings import program_root
+
+    return program_root() / "logs"
 
 
-def dbg(evt: dict) -> None:
-    """追加一条调试事件到 logs/debug.log;DEBUG 为假时直接返回。"""
-    if not DEBUG:
-        return
-    evt = {k: _truncate(v) for k, v in evt.items()}
-    line = json.dumps(evt, ensure_ascii=False, default=str)
-    p = Path(__file__).resolve().parent.parent / "logs" / "debug.log"
+def _daily(name: str) -> Path:
+    """按天分文件:`home-20261212.log`。一天一个文件,事后按日期定位。"""
+    return logs_dir() / f"{name}-{time.strftime('%Y%m%d')}.log"
+
+
+def _now() -> str:
+    """时间戳带毫秒:同一秒内的多条事件也能排定先后。"""
+    t = time.time()
+    return f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(t))}.{int(t % 1 * 1000):03d}"
+
+
+def _append(path: Path, line: str) -> None:
+    """追加一行;任何失败都吞掉——日志绝不能挡住主流程。"""
     try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        with p.open("a", encoding="utf-8") as f:
-            f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {line}\n")
+        with _LOCK:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as f:
+                f.write(line + "\n")
     except OSError:
         pass
 
 
-# ---------- 日志轮转(启动时):按大小留一份 .1,调试图片按保留期清理 ----------
-LOG_MAX_BYTES = 5 * 1024 * 1024  # 单个日志文件的轮转阈值
-LOG_KEEP_DAYS = 7  # .1 备份与 logs/debug/ 拼接图的保留天数
+def _short(v, limit: int = 80) -> str:
+    """把任意值压成一行:换行转 ⏎(否则一条事件被劈成多行),超长记字数。"""
+    s = v if isinstance(v, str) else str(v)
+    s = s.replace("\r", "").replace("\n", "⏎").replace("\t", " ").strip()
+    if len(s) > limit:
+        return f"<{len(s)}字>"
+    return s
+
+
+def home_log(level: str, label: str, event: str = "", **kv) -> None:
+    """写一条主页日志:`时间 级别 [任务] 事件 k=v`。
+
+    level ∈ DEBUG/INFO/WARN/ERROR;DEBUG 级只在 dbg 模式下进 debug 日志,
+    不进 home 日志(如「页面关闭信号」这类每次刷新都会出现的噪音)。
+    """
+    if level == "DEBUG":
+        dbg({"stage": "home", "evt": event or "debug", **kv, "label": label})
+        return
+    tag = _short(label or "主页", 60).replace("[", "(").replace("]", ")")
+    parts = [f"{_now()} {level:<5} [{tag}]", event or "log"]
+    for k, v in kv.items():
+        # 失败原因与末尾输出是排查的主体,放宽上限;其余字段保持一行短摘要
+        limit = 400 if k == "tail" else 240 if k in ("err", "at") else 200
+        parts.append(f"{k}={_short(v, limit)}")
+    _append(_daily("home"), " ".join(parts))
+
+
+def set_run_id(argv=None) -> str:
+    """生成本次运行的 run_id 并写一条 meta 事件(仅 --debug 时落盘)。"""
+    global RUN_ID
+    RUN_ID = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    dbg(
+        {
+            "evt": "meta",
+            "argv": [str(a) for a in argv] if argv else None,
+            "cwd": str(Path.cwd()),
+            "platform": sys.platform,
+            "debug": True,
+        }
+    )
+    return RUN_ID
+
+
+def _truncate_long(text: str) -> str:
+    """长错误文本留头尾:ffmpeg/HTTP 的结论通常在末尾,砍掉末尾等于没记。"""
+    if len(text) <= _DBG_LONG_MAX:
+        return text
+    head = _DBG_LONG_MAX // 4
+    return f"{text[:head]}\n…(省略 {len(text) - _DBG_LONG_MAX} 字)…\n{text[-(_DBG_LONG_MAX - head):]}"
+
+
+def _truncate(v, depth: int = 0):
+    """把事件里的大字段压成摘要:长文本留长度/首段/指纹,长列表留前 N 条。
+
+    OCR 原文与段落全文在工作目录里都有权威副本(`.jpsub/segments.json`),
+    日志再存一遍只会让单行涨到几千字节,排查时反而看不清。
+    """
+    if isinstance(v, str):
+        if len(v) <= _DBG_STR:
+            return v
+        return {
+            "len": len(v),
+            "head": v[:40],
+            "sha": hashlib.sha1(v.encode("utf-8", "replace")).hexdigest()[:8],
+        }
+    if isinstance(v, (list, tuple)):
+        out = [_truncate(x, depth + 1) for x in v[:_DBG_MAX]]
+        if len(v) > _DBG_MAX:
+            out.append(f"...(+{len(v) - _DBG_MAX})")
+        return out
+    if isinstance(v, dict) and depth < 3:
+        return {k: _truncate(x, depth + 1) for k, x in v.items()}
+    return v
+
+
+def dbg(evt) -> None:
+    """追加一条调试事件到 logs/debug-YYYYMMDD.log(纯 JSONL);DEBUG 为假时直接返回。
+
+    兼容传字符串(早期调用点 `dbg("...")`),统一包成 `{"msg": ...}`。
+    """
+    if not DEBUG:
+        return
+    if not isinstance(evt, dict):
+        evt = {"msg": str(evt)}
+    rec = {"ts": _now(), "run": RUN_ID or "-"}
+    rec.update(
+        {
+            k: _truncate_long(v)
+            if k in _DBG_LONG and isinstance(v, str)
+            else _truncate(v)
+            for k, v in evt.items()
+        }
+    )
+    _append(_daily("debug"), json.dumps(rec, ensure_ascii=False, default=str))
 
 
 def rotate_logs(root: Path | None = None) -> None:
     """启动时整理日志目录,避免无限增长。
 
-    - `logs/home.log` / `logs/debug.log` 超过 `LOG_MAX_BYTES` 时改名成同名 `.1`
-      (只留一份,覆盖旧的 `.1`);运行中不轮转,否则一次运行的输出会被劈成两半;
-    - `logs/*.log.1` 与 `logs/debug/` 下的 OCR 拼接图超过 `LOG_KEEP_DAYS` 天就删掉。
+    - 按天文件(`home-YYYYMMDD.log` / `debug-YYYYMMDD.log`)与旧名
+      (`home.log` / `debug.log`)超过 `LOG_MAX_BYTES` 时改名成同名 `.1`;
+      运行中不轮转,否则一次运行的输出会被劈成两半;
+    - `logs/*.log`(过期的按天文件)、`logs/*.log.1` 与 `logs/debug/` 下的
+      OCR 拼接图超过 `LOG_KEEP_DAYS` 天就删掉。
 
     root = 程序根(默认本包的上一级)。失败一律忽略:日志整理绝不能挡住主流程。
     """
-    base = Path(root) if root else Path(__file__).resolve().parent.parent
-    logs = base / "logs"
-    for name in ("home.log", "debug.log"):
-        p = logs / name
+    logs = logs_dir(root)
+    for p in [*logs.glob("home*.log"), *logs.glob("debug*.log")]:
         try:
             if p.stat().st_size > LOG_MAX_BYTES:
-                p.replace(p.with_name(name + ".1"))  # 覆盖上一份,只保留最近一次
+                p.replace(p.with_name(p.name + ".1"))  # 覆盖上一份,只保留最近一次
         except OSError:
             pass
     deadline = time.time() - LOG_KEEP_DAYS * 86400
-    for p in [*logs.glob("*.log.1"), *(logs / "debug").glob("*")]:
+    for p in [
+        *logs.glob("*.log"),
+        *logs.glob("*.log.1"),
+        *(logs / "debug").glob("*"),
+    ]:
         try:
             if p.is_file() and p.stat().st_mtime < deadline:
                 p.unlink()

@@ -3,14 +3,87 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 本项目按构建号（程序内「更新」计数）发布，未发布变更归入 Unreleased。
 
+## 2026-12-12
+
+### Changed
+- **日志瘦身：按天分文件、一行一条、大字段摘要（`logs/home.log` 871 KB → 约 80 KB）**：实测 6104 行
+  871 KB 里只有约 300 行是有效信息——逐帧进度占 22%（`生成掩膜 999/3399` 一个任务就是 3399 行，
+  原先只特判了 OCR 帧进度）、`内联任务开始` 占 16%（`home.py:1135` 直接打整个 `RunRequest` repr，
+  平均 917 字节/行、含 `progress=<function … at 0x…>` 内存地址）、`操作 …` 占 8%（`home.py:236` 打整个
+  body dict，`desc` 含换行时把一条事件劈成 8 行，实测 18 行没有时间戳前缀）、验收脚本噪音占 2%。
+  现改为：`utils.home_log()` 统一输出 `时间(毫秒) 级别 [任务] 事件 k=v`；任务生命周期就是 `start` /
+  `done` / `fail` 三行（带 `dur=` 耗时，失败带 `err=`/`at=`/最后 5 行输出）；`progress.is_progress()`
+  判定逐帧进度（掩膜/OCR 帧/翻译并发/`ffmpeg -stats`）只刷任务状态行、不落盘；`_fmt_req()` 只记非默认
+  字段（一行 103 字符）、`_fmt_body()` 压请求体、`_fmt_argv()` 去掉解释器与长参数；biliup 的
+  `probe_version=` / `MB/s =>` / `使用…上传` 只在 `--debug` 落盘；窗口进程 `code=0` 退出降级到 debug。
+  `--debug` 侧改纯 JSONL（毫秒 `ts` + `run` 标识 + 首条 `meta`），超过 200 字的字符串压成
+  `{"len","head","sha"}`、列表超 200 条截断、`traceback`/`stderr` 保留头尾 4000 字，`ocr stitch` 不再
+  重复 `run_nopos` 的帧名列表。日志改按天命名 `logs/home-YYYYMMDD.log` / `logs/debug-YYYYMMDD.log`，
+  超 5 MB 留一份 `.1`、7 天前清理；新增 `JPSUB_LOG_DIR` 可改目录（验收脚本指到临时目录）。
+  落点 `jpsub/utils.py`、`jpsub/progress.py`、`jpsub/home.py`、`jpsub/pipeline.py`（抽帧/识别/翻译/渲染
+  结论行补用时）、`jpsub/cli.py`（`set_run_id`）、`jpsub/ocr.py`、`jpsub/mask.py`、`jpsub/web/home.html`；
+  文档 [docs/cli.md](docs/cli.md) §17、[docs/home.md](docs/home.md)、[docs/faq.md](docs/faq.md)、
+  [docs/webapp.md](docs/webapp.md)；验收 `tests/verify_logs.py`（32 项：按天命名、目录注入、一条事件
+  一行、长文本摘要、traceback 头尾、进度/噪音判定、轮转与过期清理）
+
+### Fixed
+- **`--debug` 下打码失败会崩在日志调用上，真实原因被顶掉**：`mask.py` 的失败分支写的是
+  `utils.dbg(f"打码 ffmpeg 失败…")`（传字符串），而 `dbg` 按 `evt.items()` 处理 dict，`--debug` 一开
+  就抛 `AttributeError`，ffmpeg 的返回码与 stderr 尾部全丢。现 `dbg` 兼容字符串（包成 `{"msg": …}`）、
+  该调用点改传结构化事件。验收 `tests/verify_logs.py` 的「dbg 接受字符串」
+- **一条事件被多行字段劈成多行日志**：`操作 /upload:{…'desc': '第一行\n第二行'…}` 原样落盘后，从第二行起
+  没有时间戳前缀（实测 18 行），按行过滤会丢数据。现所有值经 `utils._short()` 压成一行（换行转 `⏎`、
+  超长记字数）。验收 `tests/verify_logs.py` 的「多行值转 ⏎ 不劈行」「日志行宽受控」
+- **验收脚本把测试噪音写进真实日志**：`home.py` 的日志路径写死项目根，跑一次 `verify_webapp.py` 就
+  往 `logs/home.log` 里塞 `[ok  ] A6 …`、`验收子进程`、`/tmp/pagejs-home-*`（实测约 150 行）。现
+  日志目录走 `JPSUB_LOG_DIR`，`tests/verify_webapp.py` 与 `tests/verify_home_timeline.py` 指到临时目录
+- **主页投稿弹窗:填好的标题被异步预填覆盖，提交上去的是 info.txt 日文原标题**：`openUpload()` 先显示空表单、再 `await fetch('/upload-meta')`，回来后无条件 `t.value=j.title` —— 用户在等待期间输入的标题/简介/标签会被整块覆盖。实测 2026-12-12 那次投稿：弹窗里填的是中文标题，`/upload` 收到的 `title` 却是 `AIで拓也さんに爆弾魔の尋問を任せた`（`logs/home.log`），B 站 上成了「前缀+日文原文」，只能事后手动改。现改为加载期间禁用弹窗表单（`upLoading`，提交前也拦一次）、填值走 `fill()` 只填空框，并在标题下新增「最终视频标题」实时预览（前缀+标题，截 80 字，与服务端拼接一致），提交时状态行同样带出最终标题。文档 [docs/upload.md](docs/upload.md)；验收 `tests/verify_page_js.py` 新增 `check_home_upload_prefill`（并更新 home 页面 golden 哈希）
+- **投稿「定时发布」填了没用：短延迟被静默丢弃，稿件按立即发布处理**：`upload()` 把 `--delay` 交给 `bili.Data.delay_time`，而它只在 `dtime - now > 7200` 秒时生效、否则什么都不做也不报错（vendored 上游原样逻辑），于是 `--delay 3600`（文档示例就是这个值）等于 0，直接立即发布 —— 实测 2026-12-12 那次投稿 `delay=3600`，B 站 稿件 `ctim末符号按引号外就地拆。合法嵌套（全配对）整段保留，别处漏闭不误伤合法嵌套，拆句后闭引号不二次切出伪短句。原有「漏闭引号」「引号内多句保留」等行为逐项不回归。文档 [docs/cli.md](docs/cli.md) §12；验收 `tests/verify_pipeline.py` A10 新增 7 项
+
 ## [Unreleased]
 
 ### Added
 - **投稿可自选视频，主页弹窗加下拉框**：原先投稿对象写死在工作目录里找 `*masked.{mp4,mkv,webm}`，命中即投、否则回退原视频，用户无法干预 —— 烧录版 `<名>.burned.mp4`、打码+烧录 `<名>.masked.burned.mp4`、切片 `<名>.cut.mp4` 因 glob 要求以 `masked.mp4` 结尾而永远选不到；同目录多个打码产物时取 `sorted` 第一个也不能改。现 `jpsub/upload.py` 新增 `list_videos()`（工作目录本层全部视频 + 中文标签 + 大小，排序 打码版 → 原视频 → 烧录/切片版），`_find_upload_video(work, name)` 支持指定名并只接受候选名单里的文件名（拒绝路径与目录外文件）；命令行加 `upload --video <文件名>`；`GET /upload-meta` 返回 `videos`/`video`，`POST /upload` 收 `video` 转 `--video`；主页投稿弹窗新增「投稿视频」下拉（标签｜文件名｜大小）。**默认选中项与旧行为逐项等价**：纯打码版（`<名>.masked.mp4`）> 原视频（沿用 `WorkDir.video()` 的同名优先），烧录/打码+烧录/切片版一律不参与默认、只在显式选中时才投；只剩这类产物时下拉显示空选项强制选。产物后缀判定复用 `workdir.PRODUCT_SUFFIXES`（`a.masked.cut.mp4` 不再被当成打码版）。文档 [docs/upload.md](docs/upload.md)、[docs/cli.md](docs/cli.md) §16；验收 `tests/verify_upload_local.py` 的 `PickVideoTest`
 
+### Changed
+- **前端共用样式层：token + 基础控件 + 同构弹层收进 `jpsub/web/common.css`**：三页原先各自重写
+  `button,input,select`、`.sec/.grp/.st/.hint`、`th{position:sticky;background:#1e1e1e}`（`home.css`/`mask.css`/
+  `edit.css` 各一份，改一个边框色要改三处）。现三页都先挂 `common.css`，页面 CSS 只留自己的布局；
+  颜色/圆角/字体走 `:root` 的 token（`--bg/--surface/--line/--ink/--accent/--warn/--danger`，配色取自字幕白
+  与时间轴青绿），主页 7 个弹层的遮罩与卡片改用 `.overlay`/`.dialog`，内联 `style=` 大幅减少。
+  `common.js` 同时收拢 `$`/`esc`/`toast`，三页不再各写一份（同名 `const` 在经典脚本里重复声明会直接
+  让整页脚本失效）。
+- **错误不再用 alert 打断**：`common.js` 新增 `toast()`（`aria-live="polite"`，失败 6 秒、成功 2.6 秒自动消失），
+  主页所有「失败:…」「请先…」改走它；不可逆操作仍用 `confirm`，多行文本（翻译用量）仍用 `alert`。
+- **主页按真实流水线重排 + 顶部状态条**：① 操作原先把 22 个按钮平铺（`下载并翻译`/`仅下载`/`翻译`/`OCR`/
+  `重新OCR` 只差参数，看不出先后），现按 1 下载 → 2 识别 → 3 翻译 → 4 编辑与产出 → 5 分享分组，
+  删除区保留红框；顶部新增 sticky 状态条（选中条目 / 运行中任务），滚到 ① 按按钮时也看得见。
+  1500 字的帮助正文收进 `<details>`「完整说明」，默认收起。`#grid` 加 880px 断点，窄窗口改单列。
+- **编辑页时间轴与选中态改用 token**：`#tl .blk` 四态（普通/hover/当前/未译）改用 `--tl-block/--tl-block-hover/--accent/--tl-unt`，
+  播放头用 `--sub`，`.act` 行底色与 `.vrow.unt` 用 `--ok/--warn`；编辑页行表三列宽度改用 `clamp(140px,14vw,200px)`，表头与行体共用同一变量。
+  未译行与时间轴未译色块除颜色外另有标记（行左侧 2px 竖线、色块 45° 斜纹），不单靠颜色区分。
+- **状态区对读屏可见**：`#jobs`（主页任务）与 `#msg`（编辑/打码页状态行）加 `role="status" aria-live="polite"`，
+  与新增的 `#toast`、顶部状态条一致。
+
 ### Fixed
-- **长文拆句：OCR 引号错乱不再切出极短句/大段**：`handoff.split_sents` 原先遇到多余闭引号（OCR 漏开引号，如「馬鹿」死ね」死刑」）也当分句点，把 `死ね`/`死刑` 切成 2~3 字极短句；外层漏闭、内层占用唯一闭引号的嵌套引号又让内层整段不拆，实测 sm46329856 拆出 118 字大段。现改为类型感知的单次栈配对（`「`↔`」`、`『`↔`』`），同源产出两套判据：多余闭引号不计深度也不切句；配不到闭引号的开引号不计深度、其句末符号按引号外就地拆。合法嵌套（全配对）整段保留，别处漏闭不误伤合法嵌套，拆句后闭引号不二次切出伪短句。原有「漏闭引号」「引号内多句保留」等行为逐项不回归。文档 [docs/cli.md](docs/cli.md) §12；验收 `tests/verify_pipeline.py` A10 新增 7 项
+- **`--debug` 下打码失败会崩在日志调用上，真实原因被顶掉**：`mask.py` 的失败分支写的是
+  `utils.dbg(f"打码 ffmpeg 失败…")`（传字符串），而 `dbg` 按 `evt.items()` 处理 dict，`--debug` 一开
+  就抛 `AttributeError`，ffmpeg 的返回码与 stderr 尾部全丢。现 `dbg` 兼容字符串（包成 `{"msg": …}`）、
+  该调用点改传结构化事件。验收 `tests/verify_logs.py` 的「dbg 接受字符串」
+- **一条事件被多行字段劈成多行日志**：`操作 /upload:{…'desc': '第一行\n第二行'…}` 原样落盘后，从第二行起
+  没有时间戳前缀（实测 18 行），按行过滤会丢数据。现所有值经 `utils._short()` 压成一行（换行转 `⏎`、
+  超长记字数）。验收 `tests/verify_logs.py` 的「多行值转 ⏎ 不劈行」「日志行宽受控」
+- **验收脚本把测试噪音写进真实日志**：`home.py` 的日志路径写死项目根，跑一次 `verify_webapp.py` 就
+  往 `logs/home.log` 里塞 `[ok  ] A6 …`、`验收子进程`、`/tmp/pagejs-home-*`（实测约 150 行）。现
+  日志目录走 `JPSUB_LOG_DIR`，`tests/verify_webapp.py` 与 `tests/verify_home_timeline.py` 指到临时目录
 - **自动敏感词打码：含位置版路径漏掉一屏里下方各行的敏感词**：`_anchor` 拿到整屏全部 OCR 行后只返回坐标最靠上的一行（按 `(y, x)` 取最小），同一屏第 2 行之后的命中行整行丢弃；算法路径 `_vote_lines` 本来就逐行保留，两条路径行为不一致。实测「AIで拓也さんに爆弾魔の尋問を任せた」（sm46329856）84~123.5s 那一屏第 2 行的「雄膣/穴/精液」出了框，第 4 行的「肛門」没有框。现 `_anchor` 收齐所有满足 `_in_text` 核对的命中行，`detect` 全部交给 `_word_boxes` 逐行切框（同一批 rows，不额外消耗 OCR 额度）。文档 [docs/mask.md](docs/mask.md)；验收 `tests/verify_sensitive_words.py` 的 `check_anchor_keeps_all_lines`
+- **关页时的自动保存可能被浏览器取消**：`mkAutosave` 的 `pagehide` 那次 `flush()` 走普通 `fetch`，导航一开始
+  请求就被丢弃（页面上却已经清掉 dirty）。现 `saveFn(auto, {keepalive})` 透传到 `fetch` 的 `keepalive`
+  （编辑页、打码页的 `/save` 都已接上），与「成功才清 dirty」一起才算真的不丢。
+- **任务列表每次推送都弹回顶部**：`renderJobs` 全量重建 `#jobs` 会丢滚动位置，重建前后自己保存/恢复。
+- **后台标签页仍在轮询 `/list`**：`refresh()` 在 `document.hidden` 时直接返回，任务状态本来就由 SSE 推。
+- **编辑页样式表两处死代码**：`edit.css` 里 `#right{...}` 重复写了两遍（第 17、43 行）、`td:nth-child(1){width:200px}`
+  在行表改成 grid 后已无对象，一并删掉。
 
 ## [15] - 2026-12-02
 
@@ -74,7 +147,6 @@
     `verify_webapp.py`/`verify_picker_detect.py`/`verify_gui_hardening.py` 改用 SSE 首帧读状态。
 - **投稿简介末尾补上标签行**：投稿弹窗预填的简介原先只有「原标题/原作者/投稿时间/原视频 URL + 原简介」，`info.txt` 的「标签:」行只进 tag 字段，简介里看不到标签（原站简介通常列着标签）。现 `upload.build_meta` 在简介末尾追加一行「标签: <info 标签行>」（没标签行则不加空行），tag 字段照旧单独取自标签行；`tests/verify_upload_local.py` 新增 `BuildMetaTest`（末行带标签、tag 字段不被污染、无标签时不加），`docs/upload.md` 同步
 ### Fixed
-
 - **关键帧筛漏整屏字幕（某视频 1:09 起 33 秒未识别）**：文字掩膜被缩到 128×32，全画面裁剪（`TAG_CROP` 预设 `0.03:0.02:0.02:0.02`）下每帧只剩 87–125 个文字像素，不同句子的掩膜交叠率高达 0.53（同屏 0.998），与合并门槛 0.5 只差毫厘；换段判定又要求前帧文字像素 ≥ 800（写死的绝对值），该场景永远不满足。结果 68.0–101.0 秒被判成「一段没变化」，只送 1 个关键帧且落点越到下一句上——整屏字幕（66 帧）从未送 OCR，`segments.json` 的时间轴与画面错位 33 秒。现 `frames._DIFF_SIZE` 128×32 → 256×64、缩放改 LANCZOS 再按 127 二值化（`_shrink_mask`），换段门槛改按掩膜面积比例（`trigger._MIN_TEXT_RATIO=0.01`），事后合并交叠门槛 0.5 → 0.7（`_MERGE_OVERLAP`）；该视频关键帧 184 → 255 帧，68.0–101.0 秒被切成 68.0–90.5 与 90.5–101.0 两段、各送一个关键帧（前者即被漏掉的那屏）。`tests/verify_trigger.py` 覆盖换屏切开、同屏抖动不切、稀疏文字（1% 面积）仍能切开、关键帧取静止末帧；`docs/settings.md` 同步
 - **取消勾选「长文」后翻译仍逐句拆句**：`settings.TAG_LONG` 命中的视频（如标签含「拓也」）在 `pipeline.translate` 里会被无条件改成 `long=True`，网页调整页取消勾选「长文」也无效，翻译完还写回 `segments.json` 的 `long:true`，下次打开页面又被自动勾上。`TranslateRequest.long` 现为三态（`None`=未指定、`True`/`False`=显式），只有 `None` 时才按 `TAG_LONG` 自动启用；网页端把勾选框状态原样当显式值传，命令行 `translate`/`download` 的 `--long/--hard` 改 `BooleanOptionalAction`（新增 `--no-long`/`--no-hard`）。顺带修掉「全部已译 + 标签命中」时误改 `segments.json`（无待翻句子只在显式 `--long` 时补写长文标记）。关掉长文就与长文无关：单句段不再拿去翻译，`translate` 在 `long=False` 时用 `segments.orig.json` 的 OCR 原始分段替换 `segments.json`（替换前备份）后按整条重翻，没有 orig 备份时保持现有段落不动。`tests/verify_pipeline.py` 新增 A17（显式关闭不被标签顶开、未指定时仍按标签启用）、A18（关闭长文按 OCR 原始分段送翻、段落回到原始分段、`long=False`、缺 orig 不动段落），`tests/verify_workdir.py` 断言网页取消勾选按显式 `False` 传下去；`docs/settings.md`、`docs/cli.md` 第 12 节、`docs/edit.md`、`docs/workdir.md` 同步
 - **info 里的敏感词替换把标题和原作者也改了**：`info.txt` 的术语表替换（下载写盘 `render_info` 与主页「复制info」保存）原先覆盖标题/原作者，复制出去对照原投稿时对不上源站（`淫夢を語る` 落盘成 `银梦を語る`）。现只替换「原简介」段与「标签」行，URL/标题/原作者/投稿时间保留原文；文本级替换抽成 `download.glossary_sub_info`（与 `upload.read_info` 同一区间，保留换行与关键字行），主页弹窗提示改为「已保存,并按术语表替换了简介/标签里的敏感词」（jpsub/download.py、jpsub/home.py、docs/home.md、docs/upload.md）。`tests/verify_webapp.py` 的 A5 相应改动：下载 info 标题/原作者保留原文、原简介/标签过术语表、`glossary_sub_info` 只动这两处、`/info-save` 只替换简介与标签（120 项，主页 GET / golden 基线随提示文案更新 43058→43077）
@@ -174,7 +246,6 @@
 - **空批次除零**:`ai.translate_texts_parallel([])` 走 `n_groups = 0` 后 `size` 计算除零崩溃(pipeline 有 `if not texts: return` 保护,cli/batch 直接调用时空列表会炸)。入口加空列表早退返回 `{}`（jpsub/ai.py）
 
 ### Changed
-
 - **校对会把定稿译名改回去**:`proofread` 不加载名词对照表,校对提示词只有「修正不自然表达」,已定译名容易被回译成日文或换同义词,与 translate 的「同一术语全篇一致」冲突。`ai.proofread` 新增 `glossary` 参数,校对 system 增加「术语硬约束」段(禁止回译/改写/换同义,漏译时补上),只把本批原文里真出现的词条(最多 20 条)列进提示词;`jpsub proofread` 按与 translate 相同的来源加载对照表并传入（jpsub/ai.py、jpsub/cli.py、docs/cli.md、tests/verify_pipeline.py）
 - **翻译端点改为 3 组配置,全部存在 `.env`**:`~/.jpsub/api-presets.json` 与 `jpsub preset list/add/use/del`、`--preset` 参数、`resolve_config` 的预设分支、`aiassist` 里的 `load_presets`/`set_preset`/`get_preset`/`delete_preset` 全部移除。改成 `.env` 里平铺 `API_BASE`/`API_KEY`/`MODEL`、`_2`、`_3` 三套键,加 `AI_PROFILE` 记当前组;启动时按 `AI_PROFILE` 把选中组展开成生效的三键。优先级收敛为「命令行 `--api-base`/`--api-key`/`--model` > 环境变量 `JPSUB_API_*`/`OPENAI_*` > `.env` 的当前组」。原因是预设文件会静默盖住 `.env`,而主页弹窗只显示预设、看不到 `.env`，放着两个占位预设(`http://a`/`http://b`)时整批翻译全部打到解析不了的域名（jpsub/settings.py、jpsub/ai.py、jpsub/aiassist.py、jpsub/cli.py、jpsub/pipeline.py）
 - **主页「AI 接口/预设」改为「AI 接口」,3 组并排填 + 切换**:`GET /api-config` 返回三组现值、当前组、实际生效端点/模型/来源;`POST /api-config` 用 `settings.save_env_profiles` 一次写回 10 个键（保留缩进、引号风格与行尾注释，其余行逐字不动），当前组立即生效、不用重启;`POST /api-test` 按某一行填的值发一次最小对话请求，表格每行都能单独「测试」并显示可读失败原因。当前组端点或模型为空、组号越界、配置为空都会被拒绝，避免误切到空槽位后静默用错端点。旧的 `GET/POST /presets` 两个端点删除（jpsub/home.py、jpsub/settings.py、docs/home.md、docs/cli.md、docs/settings.md）

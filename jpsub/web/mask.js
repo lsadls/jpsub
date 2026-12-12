@@ -3,8 +3,6 @@ const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
 const ov=document.getElementById('overlay'),msg=document.getElementById('msg');
 let masks=[], t=0, img=null, drag=null, hover=null, applying=false;
 let detectStream=null;  // 检测通道只需一条连接
-const $=id=>document.getElementById(id);
-const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
 const fmt=s=>`${Math.floor(s/60)}:${(s%60).toFixed(1).padStart(4,'0')}`;
 const parseT=s=>{s=s.trim();if(/^\d+(\.\d+)?$/.test(s))return+s;
   const p=s.split(':');if(p.length>3)return NaN;
@@ -196,9 +194,10 @@ $('imgfile').onchange=async()=>{const f=$('imgfile').files[0];if(!f)return;
   curImg=r.name;$('selimg').textContent=r.name;
   if(document.querySelector('input[name=eff]:checked').value!=='image'){document.querySelector('input[name=eff][value=image]').checked=true}
   msg.textContent='图片已就绪:'+r.name;};
-async function save(auto){
+async function save(auto,opts){
   const r=await fetch('/save',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({name:auto?'':$('bkname').value.trim(),items:masks,auto})});
+    body:JSON.stringify({name:auto?'':$('bkname').value.trim(),items:masks,auto}),
+    keepalive:!!(opts&&opts.keepalive)});
   const j=await r.json();
   if(!auto){msg.textContent=j.ok?(j.warn?'已保存('+j.warn+')':'已保存'):'保存失败:'+(j.err||'未知错误');
     if(j.ok){$('bkname').value='';loadBks();}}
@@ -206,7 +205,7 @@ async function save(auto){
   return j.ok;
 }
 $('save').onclick=()=>save(false);
-mkAutosave(a=>save(a));
+mkAutosave(save);
 async function loadBks(){
   const j=await(await fetch('/backups')).json();
   allBks=j.names||[];renderBks();

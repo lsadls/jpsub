@@ -14,6 +14,7 @@ import bisect
 import json
 import shutil
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -224,6 +225,7 @@ def select_keyframes(
             "max_run": req.max_run,
         }
     )
+    t_extract = time.monotonic()
     paths = frames.extract_frames(
         req.video,
         extract_dir,
@@ -238,7 +240,10 @@ def select_keyframes(
     frame_dur = 1.0 / req.fps
     offset = req.start or 0.0  # 时间轴对齐到原始视频
     if not quiet:
-        print(f"抽到 {len(paths)} 帧 (crop={req.crop})")
+        print(
+            f"抽到 {len(paths)} 帧 (crop={req.crop}, "
+            f"抽帧 {time.monotonic() - t_extract:.1f}s)"
+        )
     utils.dbg(
         {
             "stage": "extract",
@@ -376,6 +381,7 @@ def ocr_segments(
     req: ExtractRequest, extract_dir: Path, engine, work: Path | None = None
 ) -> tuple[list[segment.Segment], list[Path]]:
     """抽帧 -> 筛选 -> OCR。返回 (字幕段列表, 真正送入 OCR 的帧路径)。"""
+    t0 = time.monotonic()
     paths, spans, masks, cores, frame_dur, offset = select_keyframes(req, extract_dir)
     key_idx = [k for _, _, k in spans]
     # 无字帧靠 predict 内部跳过 rec,空文本在 build_segments 里被丢弃,无需额外检测
@@ -432,7 +438,7 @@ def ocr_segments(
     segs = segment.build_segments(timed, frame_dur=frame_dur, threshold=req.similarity)
     ocr_paths = [paths[k] for k in key_idx]
 
-    print(f"合并为 {len(segs)} 条字幕")
+    print(f"合并为 {len(segs)} 条字幕 (识别+合并 {time.monotonic() - t0:.1f}s)")
     utils.dbg(
         {
             "stage": "segment",
@@ -455,6 +461,7 @@ def vision_segments(
     """
     from . import vision as _vision
 
+    t0 = time.monotonic()
     quiet = req.quiet
     paths, spans, masks, cores, frame_dur, offset = select_keyframes(req, extract_dir, quiet)
     key_idx = [k for _, _, k in spans]
@@ -538,6 +545,7 @@ def vision_segments(
     print(
         f"视觉整读:读 {len(key_idx)}/{len(paths)} 帧(省 {saved:.0f}% 抽帧),"
         f"合并为 {len(segs)} 条字幕,{n_tr} 条自带译文"
+        f" (用时 {time.monotonic() - t0:.1f}s)"
     )
     utils.dbg(
         {
@@ -1291,6 +1299,7 @@ def translate(req: TranslateRequest) -> Path:
 
 def render(req: RenderRequest) -> Path:
     """用 segments.json + 缓存生成 ASS(或 BCC);完全没有译文时用日文原文。"""
+    t0 = time.monotonic()
     work = Path(req.work)
     wd = workdir.WorkDir.at(work)
     seg_file = wd.segments
@@ -1324,7 +1333,7 @@ def render(req: RenderRequest) -> Path:
                 f"时间轴归一化:丢弃 {dropped} 条过短字幕"
                 f"(时间轴重叠;B 站 CC 单轨会合并,已按后句优先截断)"
             )
-        print(f"完成:{out}")
+        print(f"完成:{out} (渲染 {time.monotonic() - t0:.1f}s)")
     utils.dbg(
         {
             "stage": "render",
@@ -1368,8 +1377,12 @@ def finish(req: RunRequest, work: Path) -> Path:
         return work
     # force(run --force/重新OCR翻译)必须重翻:save_work 会保留同键同原文的旧译文,
     # 只看 has_pending 会判成"无待译"而整条跳过,用户点了重跑却什么都没重翻
-    if req.translate.force or has_pending(work):
+    t_tr = time.monotonic()
+    pending = req.translate.force or has_pending(work)
+    if pending:
         translate(req.translate)
+    # 没待翻的句子时不附用时(否则会显示「用时 0.0s」,看起来像翻译失败了)
+    tr_dur = f"(用时 {time.monotonic() - t_tr:.1f}s)" if pending else ""
     if req.batch:
         # 批量模式无人值守:照旧直接渲染
         if req.render is None:
@@ -1383,11 +1396,17 @@ def finish(req: RunRequest, work: Path) -> Path:
     # 单视频:不自动渲染,打开浏览器译文调整器,由用户确认后点「生成字幕」
     if not req.open_editor:
         # 网页内联任务:不阻塞任务线程,用户用主页「编辑」按钮打开调整器
-        print("翻译完成,点主页「编辑」可打开译文调整器确认后生成字幕")
+        print(
+            f"翻译完成{tr_dur},"
+            "点主页「编辑」可打开译文调整器确认后生成字幕"
+        )
         return work
     from .edit import editor
 
-    print("翻译完成,正在打开译文调整器……确认无误后点「生成字幕」输出 ASS(Ctrl+C 跳过)")
+    print(
+        f"翻译完成{tr_dur},正在打开译文调整器……"
+        "确认无误后点「生成字幕」输出 ASS(Ctrl+C 跳过)"
+    )
     try:
         editor(work)
     except KeyboardInterrupt:

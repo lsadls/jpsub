@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -142,7 +143,9 @@ def check_a5_commands() -> None:
         ):
             code, out = _run_cli(*argv)
             want = expected[key]
-            got = out.replace(str(work), "<WORK>")
+            # 耗时非确定(同一命令两次跑必然不同),比对前替换成占位符,
+            # golden 仍锁住结论文字与顺序
+            got = re.sub(r"\d+\.\d+s", "<T>s", out).replace(str(work), "<WORK>")
             check(f"A5 {key} 退出码 {want['exit']}", code == want["exit"], str(code))
             check(
                 f"A5 {key} stdout 与 golden 相同",

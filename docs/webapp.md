@@ -12,7 +12,10 @@
 | `jpsub/sse.py` | SSE 通道：`Channel`（订阅/推送/补发最后一帧）、`Hub`（按通道分组、定时快照 ticker） |
 | `jpsub/jobspec.py` | 显式端点到任务的请求描述（`JobSpec`）与字段取值（`field`/`flag`/`debug_flag`/`op_label`） |
 | `jpsub/web/*.html` | 页面模板（含少量 `@@TITLE@@` 之类占位符） |
-| `jpsub/web/*.css` `jpsub/web/*.js` | 每页的样式与脚本；`common.js`（`post`/`getJSON`/`boot`/`subscribe`）、`autosave.js` 三页共用 |
+| `jpsub/web/common.css` | 三页共用的样式层：`:root` token（配色/圆角/字体）、基础控件、`.pane/.sec/.grp/.st/.hint/.badge`、弹层 `.overlay/.dialog`、`#toast` |
+| `jpsub/web/*.css` `jpsub/web/*.js` | 每页的布局与脚本；页面 CSS 只写自己的布局，控件与组件样式来自 `common.css` |
+| `jpsub/web/common.js` | 三页共用的运行时：`$`/`esc`/`post`/`getJSON`/`boot`/`toast`/`subscribe`/`beacon`/`reloadPage` |
+| `jpsub/web/autosave.js` | 三页共用的自动保存（`mkAutosave`，关页那次带 `keepalive`） |
 | `jpsub/home.py` `jpsub/edit.py` `jpsub/mask.py` | 各自的端点与业务状态 |
 
 资源随包安装：`pyproject.toml` 的 `[tool.setuptools.package-data]` 声明 `jpsub/web/*`。
@@ -22,8 +25,10 @@
 
 - 所有端点失败返回 `{"ok": false, "err": "<中文短原因>"}`（键名只有 `err`）；文案经
   `webapp.clean_text` / `webapp.short_err` 处理：压成一行、抹掉 POSIX/Windows/UNC 绝对路径、
-  超长截断，堆栈只进 `logs/home.log`。兜底异常（`App._report`、各工具的 `on_error`）同样走这条路。，成功 `{"ok": true, ...}`；
+  超长截断，堆栈只进 `logs/home-<日期>.log`。兜底异常（`App._report`、各工具的 `on_error`）同样走这条路。，成功 `{"ok": true, ...}`；
   HTTP 状态码保持 200，前端只判 `ok`（`common.js` 的 `post()` 是唯一请求入口）。
+  失败文案由 `common.js` 的 `toast()` 显示（`aria-live="polite"`，不打断操作）；只有不可逆操作的确认仍用
+  `confirm`，多行文本（如「翻译用量」）仍用 `alert`。
 - 路由不存在返回 404；`GET /` 渲染页面；数据文件坏掉时渲染 `<webapp.broken_page>` 的恢复指引页。
 - 写操作只走 POST，来源校验在 `App._guard`：`Host` 必须是本机、`Origin` 必须与本服务完全同源
   （协议+主机+端口），`Sec-Fetch-Site: cross-site` 直接 403。
@@ -97,5 +102,6 @@ Python 的 `\s` 里，压平后路径就对不上了（只有 `label` 这种纯�
 | --- | --- |
 | `tests/verify_webapi.py` | 静态资源与类型、模板不对外、`/web/../` 穿越、`/api/boot` 结构（含坏数据时的中文原因）、`/job/*` 错误契约、`/cmd` 已删除、SSE 首帧与推送、**前端脚本里的请求路径都在服务端路由表里**、旧端点 404、连接生命周期、package-data |
 | `tests/verify_webapp.py` | 三页 golden 基线（端点状态/类型/正文摘要）、上传链路、任务名与按钮文案、请求语义 |
+| `tests/verify_webapp.py` 的 golden | `GET /` 的响应体按 sha 记录在 `tests/fixtures/webapp_golden/<页>/responses.json`；**改了页面 HTML 必须重算这三处的 `sha_len`**（否则 A3 报响应体不一致） |
 | `tests/verify_page_js.py` | `jpsub/web/*.js` 无控制字符/未闭合引号、页面引用的资源 200 且类型正确、`node --check` |
 | `tests/verify_gui_hardening.py` | 同源校验、`js_json`/`html_escape`、`.env` 写入、路径限制、打码条目校验、状态序号、损坏页 |

@@ -1,14 +1,37 @@
-// 三个页面共用的小工具:统一请求入口 + SSE 订阅 + 初始数据。
-// 以前每页各写一份 post/post2,失败处理各不相同(有的 alert、有的静默、有的
-// 直接把 fetch 的异常冒到控制台)。现在只有这一处:调用方只判 ok/err。
+// 三个页面共用的运行时:DOM 取值/转义 + 统一请求入口 + 轻提示 + SSE 订阅 + 初始数据。
+// 以前每页各写一份 post/post2、esc、$,失败处理各不相同(有的 alert、有的静默、
+// 有的直接把 fetch 的异常冒到控制台)。现在只有这一处:调用方只判 ok/err。
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-async function post(path, body) {
+// 轻提示:错误不该靠 alert 打断(不区分轻重、不留痕迹、挡操作)。
+// 只有「不可逆操作确认」仍用 confirm。aria-live 让状态变化对读屏可见。
+let _toastBox = null;
+function toast(text, kind) {
+  if (!text) return;
+  if (!_toastBox) {
+    _toastBox = document.createElement('div');
+    _toastBox.id = 'toast';
+    _toastBox.setAttribute('aria-live', 'polite');
+    document.body.appendChild(_toastBox);
+  }
+  const el = document.createElement('div');
+  el.className = 't' + (kind === 'ok' ? ' ok' : '');
+  el.textContent = String(text);
+  _toastBox.appendChild(el);
+  setTimeout(() => el.remove(), kind === 'ok' ? 2600 : 6000);
+}
+
+// opts.keepalive:页面正在卸载(pagehide 里的自动保存)时必须带上,
+// 否则浏览器在导航开始时丢弃请求,用户的最后一次改动就静默丢了。
+async function post(path, body, opts) {
   let r;
   try {
     r = await fetch(path, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(body || {}),
+      keepalive: !!(opts && opts.keepalive),
     });
   } catch (e) {
     return {ok: false, err: '连不上程序(可能已退出),请刷新页面或重启'};

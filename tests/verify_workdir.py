@@ -519,8 +519,8 @@ def check_smoke() -> None:
 
 
 def check_docs() -> None:
-    idx = src("docs/index.md")
-    check("A5 docs/index.md 列出 workdir.md", "workdir.md" in idx)
+    idx = src("AGENTS.md")
+    check("A5 AGENTS.md 的 Docs Index 列出 workdir.md", "workdir.md" in idx)
     check("A5 docs/workdir.md 存在", (ROOT / "docs" / "workdir.md").is_file())
     cl = src("CHANGELOG.md")
     check("A5 CHANGELOG 记录 workdir", "workdir" in cl or "WorkDir" in cl)

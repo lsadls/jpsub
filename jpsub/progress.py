@@ -2,7 +2,39 @@
 接住 print/tqdm 输出,整理成完整行后回调,各处展示行为一致。"""
 from __future__ import annotations
 
+import contextlib
 import re
+import time
+
+# 逐帧/逐句的中间态进度:只该刷在任务状态行上,不该逐条写进日志(一次运行
+# 就是几千行)。OCR/掩膜/翻译并发/ffmpeg -stats 都在这里。
+_PROGRESS = re.compile(
+    r"^(?:OCR|生成掩膜|视觉整读|抽取帧)\s+\d+/\d+$"
+    r"|^\S+\s+\d+/\d+$"
+    r"|^\[\d+/\d+\]"
+    r"|^\[并发 \d+ 对话\]"
+    r"|^frame="
+    r"|^运行中…?$"
+    r"|^\d+%"
+)
+
+# 第三方库(biliup)的内部探针与测速行:对排查无信息量,只在 --debug 落盘。
+_NOISE = re.compile(
+    r"^probe_version="
+    r"|^\d+\.?\d*MB/s => [\d.]+%$"
+    r"|^使用\S*上传$"
+    r"|^收到页面关闭信号"
+)
+
+
+def is_progress(line: str) -> bool:
+    """这一行是不是中间态进度(不该进日志)。"""
+    return bool(_PROGRESS.match(line.strip()))
+
+
+def is_noise(line: str) -> bool:
+    """这一行是不是第三方库噪音(只在 debug 日志里留)。"""
+    return bool(_NOISE.match(line.strip()))
 
 
 def sanitize(line: str) -> str:
@@ -60,10 +92,25 @@ class Reporter:
         self.quiet = quiet
 
     def line(self, text: str) -> None:
+        """中间态进度:原地刷新,不留在终端历史里。"""
         if self.on_line is not None:
             self.on_line(text)
         elif not self.quiet:
             print(f"\r{text}  ", end="", flush=True)  # 尾部补空格盖掉上一行残留
+
+    def step(self, text: str) -> None:
+        """阶段结论:换行留痕(与 line 的原地刷新区分开)。"""
+        if self.on_line is not None:
+            self.on_line(text)
+        elif not self.quiet:
+            print(f"\r{text}  ")
+
+    @contextlib.contextmanager
+    def stage(self, name: str):
+        """给一段流程计时,结束时打一行「[阶段] 用时 N.Ns」。"""
+        t0 = time.monotonic()
+        yield
+        self.step(f"[{name}] 用时 {time.monotonic() - t0:.1f}s")
 
     def close(self) -> None:
         if not self.quiet:

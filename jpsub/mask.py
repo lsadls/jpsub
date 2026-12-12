@@ -235,10 +235,17 @@ def apply_masks(
                 cur = {}
         if p.wait() != 0:
             why = " | ".join(errbuf[-3:])
-            utils.dbg(f"打码 ffmpeg 失败(code={p.returncode}):{why}")
+            utils.dbg(
+                {
+                    "stage": "mask",
+                    "evt": "ffmpeg_error",
+                    "returncode": p.returncode,
+                    "stderr": why,
+                }
+            )
             raise RuntimeError(
                 f"ffmpeg 失败(退出码 {p.returncode})"
-                + (f":{why}" if why else "(原因见 logs/debug.log)")
+                + (f":{why}" if why else "(原因见 logs/ 下按日期命名的 debug 日志)")
             )
     print(f"完成:{output}")
     return output

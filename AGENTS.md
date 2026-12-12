@@ -59,7 +59,27 @@ niconico 日语视频 → 中文字幕工具（在线 OCR + AI 翻译 + ASS/必�
 - 按主题：`.venv/bin/python tests/verify_workdir.py`、`verify_webapi.py`、`verify_sensitive_words.py`、`verify_upload_local.py` 等（`tests/` 下为端到端验收脚本）
 - 投稿改动必跑：`verify_bili_vendor`、`verify_bili_parity`、`verify_upload_local`、`smoke_upload_cli`（[docs/bili.md](docs/bili.md)）
 
+## Docs Index
+- CHANGELOG.md — 查某次改动为何这样改：按日期分节的变更记录
+- docs/
+  - batch.md — 批量跑多个视频：-s 脚本与流水线
+  - bili.md — 改投稿实现或对齐上游：jpsub/bili.py 与 biliup 移植
+  - cli.md — 查子命令参数与硬约束出处：命令行参考
+  - deman.md — 自动去人：检测与拆轨
+  - edit.md — 改译文调整器：浏览器可视化编辑
+  - faq.md — 遇到怪现象先翻这里：常见问题
+  - home.md — 用主页跑任务或改按钮：主页说明
+  - install.md — 新机器跑起来：源码安装准备
+  - mask.md — 打码与静音：选区、命中与覆盖规则
+  - perf.md — 翻译太慢或太贵：token 与耗时调优
+  - settings.md — 改 .env：配置键详解
+  - update.md — 更新程序与上游工具：更新方式
+  - upload.md — 投稿失败或定时/标题不对：稿件组装与登录
+  - vision.md — 走视觉整读：关键帧逐帧出原文与译文
+  - webapp.md — 改网页路由或前端请求：前后端协议
+  - workdir.md — 找产物路径或改目录布局：工作目录
+
 ## 其余
-红线外的场景按 [docs/index.md](docs/index.md) 路由；红线优先于索引。
+红线外的场景按上面的 Docs Index 路由；红线优先于索引。
 
 改本文件：红线 ID 稳定禁重排；改判据须同步对应 `docs/` 页与 `CHANGELOG.md`（否则会在两处各说一套）。

@@ -5,10 +5,10 @@
  },
  "render": {
   "exit": 0,
-  "stdout": "完成:<WORK>/golden_case.ass\n"
+  "stdout": "完成:<WORK>/golden_case.ass (渲染 <T>s)\n"
  },
  "bcc": {
   "exit": 0,
-  "stdout": "完成:<WORK>/golden_case.bcc\n"
+  "stdout": "完成:<WORK>/golden_case.bcc (渲染 <T>s)\n"
  }
 }

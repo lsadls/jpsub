@@ -11,6 +11,7 @@ Ctrl+C 时结束;故这里改为验证当前设计(关闭页面不退出),不再
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -22,16 +23,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+# 验收启动的主页会写日志:指到临时目录,别把测试噪音混进项目根 logs/
+os.environ.setdefault("JPSUB_LOG_DIR", tempfile.mkdtemp(prefix="jpsub_logs_"))
+
 from PIL import Image  # noqa: E402
 
-from jpsub import home as home_mod, pipeline, segment  # noqa: E402
+from jpsub import home as home_mod, pipeline, segment, utils  # noqa: E402
 from jpsub.ocr import BaiduOcrEngine as E  # noqa: E402
 
 
 def check_marker_font() -> str:
     """A6/A15:候选字体全不可用时仍为 j>0 的帧绘制编号(不抛异常)。"""
-    saved = E._MARKER_FONTS
-    E._MARKER_FONTS = ("/nonexistent/font-a.ttf", "/nonexistent/font-b.ttf")
+    # 候选字体表已收进 utils.marker_font(_marker_font 只是转调),patch 那一份才生效
+    saved = utils._MARKER_FONTS
+    utils._MARKER_FONTS = ("/nonexistent/font-a.ttf", "/nonexistent/font-b.ttf")
     try:
         assert E._marker_font(34) is not None, "字体回退返回 None"
         eng = E.__new__(E)
@@ -39,7 +44,7 @@ def check_marker_font() -> str:
         imgs = [Image.new("RGB", (200, h), (30, 30, 30)) for _ in range(3)]
         canvas = eng._stitch(imgs, 200, h)
     finally:
-        E._MARKER_FONTS = saved
+        utils._MARKER_FONTS = saved
 
     def white(j: int) -> int:
         top = j * (h + sep)

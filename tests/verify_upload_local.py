@@ -35,6 +35,26 @@ class UploadLocalTest(unittest.TestCase):
             self.assertFalse(hasattr(bili.BiliBili, name), f"裁剪项 {name} 仍存在")
 
 
+class DelayTest(unittest.TestCase):
+    """定时发布:短延迟不得被静默丢弃(旧实现走 bili.Data.delay_time,只认 >7200 秒)。"""
+
+    def test_short_delay_is_kept(self):
+        import time as _t
+
+        d = bili.Data()
+        before = int(_t.time())
+        dtime = upload.apply_delay(d, 3600)
+        self.assertTrue(dtime, "3600 秒的定时被丢弃了")
+        self.assertEqual(d.dtime, dtime, "未写进 data.dtime")
+        self.assertGreaterEqual(dtime, before + 3600)
+        self.assertLessEqual(dtime, before + 3600 + 5)
+
+    def test_zero_delay_means_immediate(self):
+        d = bili.Data()
+        self.assertEqual(upload.apply_delay(d, 0), 0)
+        self.assertIsNone(d.dtime, "0 应表示立即发布")
+
+
 class UploadPrefixTest(unittest.TestCase):
     """标题前缀必须落到 .env(页面标着「保存后长期有效」),只改运行时变量会重启即丢。"""
 

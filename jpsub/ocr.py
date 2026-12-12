@@ -86,7 +86,7 @@ REQUESTS = 0
 
 
 def _dbg(evt: dict) -> None:
-    """OCR 调试事件:统一走 utils.dbg(--debug 开启时写 logs/debug.log)。"""
+    """OCR 调试事件:统一走 utils.dbg(--debug 开启时写 logs/debug-<日期>.log)。"""
     utils.dbg({"stage": "ocr", **evt})
 
 
@@ -396,7 +396,8 @@ class BaiduOcrEngine:
             _dbg(
                 {
                     "evt": "stitch",
-                    "names": names,
+                    # 帧名列表与随后的 run_nopos 事件完全重复,只留首帧便于定位
+                    "first": names[0] if names else None,
                     "n": len(imgs),
                     "w": w,
                     "h": h,

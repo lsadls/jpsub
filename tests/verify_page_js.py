@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import sys
@@ -27,6 +28,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+
+# 验收启动的主页会写日志:指到临时目录,别把测试噪音混进项目根 logs/
+os.environ.setdefault("JPSUB_LOG_DIR", tempfile.mkdtemp(prefix="jpsub_logs_"))
 
 GOLDEN = ROOT / "tests" / "fixtures" / "webapp_golden"
 WEB = ROOT / "jpsub" / "web"
@@ -130,6 +134,27 @@ def check_mask_state_channels(js: str) -> None:
         js.count("if(!await save())return;") >= 2,
         f"只找到 {js.count('if(!await save())return;')} 处",
     )
+
+
+def check_home_upload_prefill() -> None:
+    """投稿弹窗的异步预填不得覆盖用户已输入的内容。
+
+    2026-12-12 那次投稿:弹窗里填了中文标题,``/upload-meta`` 返回后
+    ``t.value=j.title`` 把标题改回 info.txt 的日文原标题,提交上去的就是日文。
+    现在加载期间禁用表单、填值只在空框里填,并且把「前缀+标题」的最终结果预览出来。
+    """
+    js = scripts()["home"]
+    html = templates()["home"]
+    check("home 投稿预填不再无条件覆盖标题", "t.value=j.title" not in js, "仍有 t.value=j.title")
+    check("home 投稿加载中禁用表单", "upLoading=true" in js, "缺少 upLoading")
+    check("home 投稿提交前拦加载中", "if(upLoading)return" in js, "提交未拦 upLoading")
+    check("home 投稿标题只在空框里填", "fill(t,j.title)" in js, "标题未走 fill()")
+    check(
+        "home 投稿打开时先清空表单",
+        "ctl.forEach(el=>el.value='')" in js,
+        "未清空:上一条目的标题/简介/分区会残留",
+    )
+    check("home 投稿弹窗有最终标题预览", "uppreview" in html and "upPreview()" in js, "缺少预览")
 
 
 # ---------------------------------------------------------------- 渲染级检查
@@ -283,6 +308,7 @@ def main() -> int:
         check_source_escapes()
         check_source_state_writes()
         check_source_placeholders()
+        check_home_upload_prefill()
     check_reload_not_quit()
     if not args.only or args.only == "rendered":
         check_rendered()

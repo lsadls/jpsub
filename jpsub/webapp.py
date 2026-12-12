@@ -78,7 +78,7 @@ def short_err(exc, limit: int = 240) -> str:
         text = _ABS_PATH.sub("<路径>", text)
     if len(text) > limit:
         # ffmpeg/HTTP 的结论通常在末尾,只截前 N 字会把 "No such file" / 401 丢掉
-        text = f"{text[:80]} … {text[-limit + 80:]}…(详见 logs/home.log)"
+        text = f"{text[:80]} … {text[-limit + 80:]}…(详见 logs/ 下按日期命名的 home 日志)"
     return text
 
 
@@ -94,7 +94,7 @@ def clean_text(exc: Exception | str, limit: int = 200) -> str:
     """异常/外部输出压成一行用户能读的文案:去绝对路径、截断。
 
     A4 的契约是"中文短原因、不含 traceback 与文件绝对路径堆栈":堆栈只进
-    ``logs/home.log``,浏览器上只留原因。
+    ``logs/home-YYYYMMDD.log``,浏览器上只留原因。
     """
     text = " ".join(str(exc).split()) or type(exc).__name__
     text = _ABS_PATH.sub("<路径>", text)

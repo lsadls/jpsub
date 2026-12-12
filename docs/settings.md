@@ -123,5 +123,5 @@ BILIUP_COOKIE = "data/cookies.json"  # 派生 cookies.json 路径(相对程序�
 UPLOAD_TID = 22     # 投稿分区 tid,默认鬼畜调教(22);26 音MAD / 126 人力VOCALOID / 216 鬼畜剧场
 UPLOAD_PREFIX = ""  # 投稿标题前缀,如 "[搬运]";主页「保存前缀」写回这里并立即生效
 UPLOAD_TAGS = ""    # 兜底标签(info.txt 无标签行时用),逗号分隔
-UPLOAD_DELAY = 0    # 定时发布:从现在起延迟秒数(3600=1小时后);0=立即
+UPLOAD_DELAY = 0    # 定时发布:从现在起延迟秒数(3600=1小时后);0=立即。B 站 可选范围 5 分钟 ~ 15 天,提交后回读 dtime 校验
 ```

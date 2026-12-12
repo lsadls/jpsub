@@ -1,9 +1,7 @@
 let DUR=0,HASVID=false;  // 由 /api/boot 填充(模板不再内联数据)
 const msg=document.getElementById('msg');
 let rows=[], t=0, lastIdx=-2;
-const $=id=>document.getElementById(id);
 const vid=$('vid'), tl=$('tl'), ph=$('ph');
-const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
 let longm=false;
 // 长文展开:多句条目按句长比例估算时间轴,拆成独立字幕行;收起时合并回来
 function expandLong(){
@@ -238,10 +236,11 @@ $('b2a').onclick=async()=>{
 };
 // post() 在 common.js 里(三个页面共用)
 let trLock=false;   // 翻译进行中:翻译线程在写同一份 segments.json,自动保存要让路
-async function save(auto){
+async function save(auto,opts){
   if(trLock&&auto)return true;
   const r=await fetch('/save',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({name:auto?'':$('bkname').value.trim(),rows,auto})});
+    body:JSON.stringify({name:auto?'':$('bkname').value.trim(),rows,auto}),
+    keepalive:!!(opts&&opts.keepalive)});
   const j=await r.json();
   if(!auto){msg.textContent=j.ok?`已保存 ${j.n} 条`:'保存失败:'+j.err;
     if(j.ok){$('bkname').value='';loadBks();}}
@@ -249,7 +248,7 @@ async function save(auto){
   return j.ok;
 }
 $('save').onclick=()=>save(false);
-mkAutosave(a=>save(a));
+mkAutosave(save);
 // 翻译状态由服务端推送(SSE),不再轮询;首帧就是当前状态
 let trDone=false;
 function onTr(j){

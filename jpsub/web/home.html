@@ -1,45 +1,69 @@
 <!doctype html><html lang=zh><meta charset=utf-8>
-<title>jpsub 主页</title><link rel=stylesheet href="/web/home.css">
+<title>jpsub 主页</title><link rel=stylesheet href="/web/common.css"><link rel=stylesheet href="/web/home.css">
 <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
 <h2 style=margin:0>jpsub 主页</h2>
 <button onclick=quitApp()>退出程序</button>
 </div>
+<div id=bar role=status aria-live=polite>
+<span>选中 <b id=barname>未选择条目</b></span><span class=sep>·</span><span id=barjob>空闲</span>
+</div>
 <div id=grid>
 <div class=pane>
-<h3>① 操作</h3>
-<div class=sec><b class=st>输入</b>
+<h3>① 流程(选中条目在 ② 点行)</h3>
+<div class=sec>
 <span class=lbl>sm号或URL</span>
 <input id=url type=text placeholder="如 sm43168834" style="flex:1;min-width:120px">
 <span class=lbl>本地视频</span>
 <input id=vfile type=file accept=".mp4,.mkv,.webm,video/mp4,video/x-matroska,video/webm" style=display:none>
 <button onclick=$('vfile').click()>选视频…</button>
-<span id=locline style="color:#888;flex:1;min-width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">未选择</span>
+<span id=locline class=hint style="flex:1;min-width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">未选择</span>
 <span class=lbl>识别</span>
 <select id=wf title="本次运行用哪条识别链路;「自动」= 字幕区为整屏(crop 1,拓也类)走视觉整读,只裁字幕条等其他素材走百度 OCR。默认值在 .env 的 WORKFLOW / CROP_WORKFLOW;切换后已有识别结果仍会跳过,要重跑用「重新OCR」">
 <option value=auto>自动</option><option value=ocr>文字OCR</option><option value=vision>视觉整读</option></select>
+</div>
+<div class=step><span class=no>1</span><div class=body><span class=st>下载</span>
+<span class=hint>整条流水线或只到下载为止</span>
 <div class=btns>
 <button onclick=job('download',{},this)>下载并翻译</button>
 <button onclick=job('download',{only:'download-only'},this)>仅下载</button>
 <button onclick=job('download',{notrans:true},this)>下载不翻译</button>
 <button onclick=job('download',{burn:true},this)>下载+烧录</button>
+</div></div></div>
+<div class=step><span class=no>2</span><div class=body><span class=st>识别</span>
+<span class=hint>已有识别结果会跳过;要重跑用「重新OCR」</span>
+<div class=btns>
+<button title="已有识别结果会跳过,要重跑用「重新OCR」" onclick=job('run',{notrans:true},this)>OCR</button>
+<button onclick=job('extract',{force:true,notrans:true},this)>重新OCR</button>
+</div></div></div>
+<div class=step><span class=no>3</span><div class=body><span class=st>翻译</span>
+<span class=hint>本地视频从识别开始跑;重翻与重新OCR翻译都消耗 API 额度</span>
+<div class=btns>
 <button onclick=job('run',{},this)>翻译</button>
 <button onclick=job('run',{burn:true},this)>翻译+烧录</button>
-<button title="已有识别结果会跳过,要重跑用「重新OCR」" onclick=job('run',{notrans:true},this)>OCR</button>
 <button onclick=job('run',{force:true},this)>重新OCR翻译</button>
-<button onclick=job('extract',{force:true,notrans:true},this)>重新OCR</button>
-</div></div>
-<div class=sec><b class=st>编辑与翻译</b>
+<button onclick=job('translate',{},this)>续翻</button>
+<button onclick=job('translate',{force:true},this)>重翻</button>
+<button onclick=job('proofread',{},this)>AI 校对</button>
+</div></div></div>
+<div class=step><span class=no>4</span><div class=body><span class=st>编辑与产出</span>
+<span class=hint>编辑改译文与字幕样式;烧录会把字幕压进画面</span>
 <div class=btns>
 <button onclick=job('edit',{},this)>编辑</button>
 <button onclick=job('mask',{},this)>打码</button>
 <button onclick=openCrop()>选择原视频字幕区域</button>
-<button onclick=job('translate',{},this)>续翻</button>
-<button onclick=job('translate',{force:true},this)>重翻</button>
-<button onclick=job('proofread',{},this)>AI 校对</button>
+<button onclick=job('render',{},this)>生成字幕</button>
+<button onclick=job('burn',{},this)>烧录</button>
+</div></div></div>
+<div class=step><span class=no>5</span><div class=body><span class=st>分享与配置</span>
+<div class=btns>
+<button onclick=openUpload()>投稿</button>
+<button onclick=openLogin()>登录B站</button>
+<button onclick=openInfo()>复制info</button>
+<button onclick=copyTag()>复制tag</button>
 <button onclick=showUsage()>翻译用量</button>
 <button onclick=openApi()>AI 接口</button>
 <button onclick=openGlossary()>术语表</button>
-</div></div>
+</div></div></div>
 <div class=sec><b class=st>字幕文件</b>
 <span class=lbl>字幕文件</span>
 <input id=subfile type=text style="flex:1;min-width:140px" placeholder="本地字幕路径,如 D:\sub.srt">
@@ -50,25 +74,16 @@
 <option value=convert>格式转换</option>
 </select>
 <button id=subrun onclick=runSub()>执行</button>
-<span id=submsg style="color:#888"></span>
+<span id=submsg class=hint></span>
 </div>
-<div class=sec><b class=st>产出与分享</b>
-<div class=btns>
-<button onclick=job('render',{},this)>生成字幕</button>
-<button onclick=job('burn',{},this)>烧录</button>
-<button onclick=openUpload()>投稿</button>
-<button onclick=openLogin()>登录B站</button>
-<button onclick=openInfo()>复制info</button>
-<button onclick=copyTag()>复制tag</button>
-</div></div>
 <div class="sec danger"><b class=st>删除(不可恢复)</b>
 <div class=btns>
 <button onclick=delWork()>删除工作目录</button>
 <button onclick=delVid()>删除视频</button>
 </div></div>
 <div class=row>
-<label class=chk title="勾选后所有按钮触发的任务自动追加 --debug,把全流程日志写入 logs/debug.log">
-<input type=checkbox id=dbg>Debug 日志(记录全流程到 logs/debug.log)</label>
+<label class=hint title="勾选后所有按钮触发的任务自动追加 --debug,把全流程日志写入 logs/debug-<日期>.log">
+<input type=checkbox id=dbg>Debug 日志(记录全流程到 logs/debug-<日期>.log)</label>
 </div>
 <div class=row>
 <span class=lbl>自定义命令</span>
@@ -77,14 +92,14 @@
 </div>
 </div>
 <div class=pane>
-<h3>② output/ 视频与工作目录（点击行选中） <span id=selname style="font-weight:normal;color:#fc6;font-size:12px"></span> <button onclick=openDir()>打开文件夹</button></h3>
+<h3>② output/ 视频与工作目录（点击行选中） <span id=selname></span> <button onclick=openDir()>打开文件夹</button></h3>
 <div id=listbox><table id=list><tr><th style=width:50%>名称</th><th>状态</th></tr></table></div>
 </div>
 <div class=pane>
 <h3>③ 批量脚本（等价 jpsub -s,每行一条调用,# 注释）</h3>
 <textarea id=stext rows=10 placeholder="sm43168834
 https://www.nicovideo.jp/watch/sm12345678 --comment 剧场
-# 一行一个任务,# 是注释" style="width:100%;box-sizing:border-box;background:#333;color:#ddd;border:1px solid #555;border-radius:4px;font:inherit;padding:4px 8px;resize:vertical"></textarea>
+# 一行一个任务,# 是注释" style=width:100%></textarea>
 <div style=margin-top:6px>
 <button onclick=runScript()>运行脚本</button>
 自定义参数(可选) <input id=extra type=text style=width:220px placeholder="--fps 2.0 --comment 剧场">
@@ -93,11 +108,13 @@ https://www.nicovideo.jp/watch/sm12345678 --comment 剧场
 </div>
 <div class=pane>
 <h3>④ 任务（点击选中,可终止） <button onclick=killJob()>终止选中</button></h3>
-<div id=jobs></div>
+<div id=jobs role=status aria-live=polite></div>
 </div>
 </div>
-<div style="color:#888;font-size:13px;line-height:2">
-<b style=color:#aaa>① 输入</b><br>
+<details id=help>
+<summary>完整说明:每个按钮做什么</summary>
+<div>
+<b>① 输入</b><br>
 <b>下载并翻译</b> — 完整流水线:下载→抽帧→OCR→翻译→生成ASS<br>
 <b>仅下载</b> — --download-only,只下载视频到 output/,不抽帧不 OCR<br>
 <b>下载不翻译</b> — --notrans,停在译文待编辑<br>
@@ -130,16 +147,17 @@ https://www.nicovideo.jp/watch/sm12345678 --comment 剧场
 <b>③ 运行脚本</b> — 每行一条任务(等价 jpsub -s)批量执行,输出显示在下方<br>
 <b>① 自定义命令</b> — 输入完整 jpsub 命令(子命令+参数,如 download sm123 -v 720p),点运行即在后台执行,输出显示在任务里<br>
 <b>④ 终止选中</b> — 结束选中的任务;自定义参数框的内容会追加到所有命令后<br>
-<b>Debug 日志</b> — 勾选后所有按钮发起的任务自动加 --debug,抽帧/筛选/OCR/合并全流程写到 logs/debug.log(排查时间轴异常用;批量脚本不受影响)<br>
+<b>Debug 日志</b> — 勾选后所有按钮发起的任务自动加 --debug,抽帧/筛选/OCR/合并全流程写到 logs/debug-<日期>.log(排查时间轴异常用;批量脚本不受影响)<br>
 <b>退出程序</b> — 右上角按钮,终止程序(含正在运行的任务)<br>
 force 操作会先把 segments.json 备份到工作目录 backup/时间戳/;
 视频成品(.burned.mp4 / .masked.mp4)与字幕文件被覆盖后不可恢复
 </div>
-<div id=apibox style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:103;overflow:auto" onclick="if(event.target===this)this.style.display='none'">
-<div style="margin:40px auto;width:min(760px,96vw);background:#252525;border:1px solid #555;border-radius:8px;padding:14px">
-<h3 style="margin:0 0 10px">AI 接口 <button onclick=$('apibox').style.display='none'>关闭</button></h3>
-<div class=hint style="color:#888;margin-bottom:8px">3 组端点+密钥+模型都保存在程序目录 <code>.env</code>(<code>API_BASE</code>/<code>API_KEY</code>/<code>MODEL</code>、<code>_2</code>、<code>_3</code> 后缀两套,<code>AI_PROFILE</code> 记当前组)。点「使用」切换当前组,「保存」把三组一起写回 <code>.env</code>,其余配置与注释不动。<br>命令行 <code>--api-base</code>/<code>--api-key</code>/<code>--model</code> 与环境变量 <code>JPSUB_API_*</code> 可临时覆盖,只影响那一次运行。</div>
-<div id=apiEff class=hint style="color:#fc6;margin-bottom:8px"></div>
+</details>
+<div id=apibox class=overlay style="z-index:103" onclick="if(event.target===this)this.style.display='none'">
+<div class="dialog wide">
+<h3>AI 接口 <button onclick=$('apibox').style.display='none'>关闭</button></h3>
+<div class=hint>3 组端点+密钥+模型都保存在程序目录 <code>.env</code>(<code>API_BASE</code>/<code>API_KEY</code>/<code>MODEL</code>、<code>_2</code>、<code>_3</code> 后缀两套,<code>AI_PROFILE</code> 记当前组)。点「使用」切换当前组,「保存」把三组一起写回 <code>.env</code>,其余配置与注释不动。<br>命令行 <code>--api-base</code>/<code>--api-key</code>/<code>--model</code> 与环境变量 <code>JPSUB_API_*</code> 可临时覆盖,只影响那一次运行。</div>
+<div id=apiEff class="hint msg"></div>
 <table id=apiTbl style="width:100%;border-collapse:collapse;font-size:13px">
 <thead><tr style="color:#aaa;text-align:left">
 <th style="width:44px">组</th><th>端点 (API_BASE)</th><th style="width:150px">API Key</th><th style="width:170px">模型 (MODEL)</th><th style="width:110px">操作</th>
@@ -148,34 +166,34 @@ force 操作会先把 segments.json 备份到工作目录 backup/时间戳/;
 </table>
 <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
 <button onclick=apiSave()>保存到 .env</button>
-<span id=apimsg style=color:#fc6></span>
+<span id=apimsg class=msg></span>
 </div>
 </div>
 </div>
-<div id=glbox style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:104;overflow:auto" onclick="if(event.target===this)this.style.display='none'">
-<div style="margin:50px auto;width:min(720px,94vw);background:#252525;border:1px solid #555;border-radius:8px;padding:14px">
-<h3 style="margin:0 0 10px">术语表 <button onclick=$('glbox').style.display='none'>关闭</button></h3>
+<div id=glbox class=overlay style="z-index:104" onclick="if(event.target===this)this.style.display='none'">
+<div class=dialog>
+<h3>术语表 <button onclick=$('glbox').style.display='none'>关闭</button></h3>
 <div class=row style="align-items:center;gap:6px;flex-wrap:wrap">
 <span class=lbl>范围</span>
-<select id=glscope onchange=glossLoad() style="background:#333;color:#ddd;border:1px solid #555;border-radius:4px;padding:4px">
+<select id=glscope onchange=glossLoad()>
 <option value=global>全局 程序根/glossary.txt</option>
 <option value=work>当前工作目录(② 选中)glossary.txt</option>
 </select>
 <button onclick=glossCand()>识别角色名</button>
-<span id=glmsg style=color:#fc6></span>
+<span id=glmsg class=msg></span>
 </div>
-<div style="color:#888;margin:6px 0">每行「原文 Tab 译文」(空格分隔也可以),# 开头为注释;改动后需重翻对应句子才生效</div>
-<textarea id=gltext rows=16 spellcheck=false style="width:100%;box-sizing:border-box;background:#181818;color:#ddd;border:1px solid #555;border-radius:4px;font:13px monospace;padding:6px;resize:vertical"></textarea>
+<div class=hint>每行「原文 Tab 译文」(空格分隔也可以),# 开头为注释;改动后需重翻对应句子才生效</div>
+<textarea id=gltext rows=16 spellcheck=false></textarea>
 <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
 <button onclick=glossSave()>保存</button>
 <button onclick=glossLoad()>重新载入</button>
-<span id=glpath style="color:#888;font-size:12px"></span>
+<span id=glpath class=hint></span>
 </div>
 </div>
 </div>
-<div id=cropbox style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:100;overflow:auto">
-<div style="margin:24px auto;width:max-content;max-width:94vw;background:#252525;border:1px solid #555;border-radius:8px;padding:12px">
-<h3 style="margin:0 0 8px">字幕区选择 - <span id=cropname></span> <button onclick=closeCrop()>关闭</button></h3>
+<div id=cropbox class=overlay style="z-index:100">
+<div class=dialog>
+<h3>字幕区选择 - <span id=cropname></span> <button onclick=closeCrop()>关闭</button></h3>
 <div id=cropwrap style="position:relative;display:inline-block">
 <canvas id=cropcv style="display:block;background:#000;width:min(58vw,68vh)"></canvas>
 <div id=cropov style="position:absolute;left:0;top:0;width:100%;height:100%;cursor:crosshair"></div>
@@ -188,57 +206,58 @@ force 操作会先把 segments.json 备份到工作目录 backup/时间戳/;
 crop参数 <input id=cropval type=text readonly style="width:260px;background:#181818;color:#8cf">
 <button id=cropsave onclick=saveCrop()>保存</button>
 <button onclick=clearCrop()>清除</button>
-<span id=cropmsg style=color:#fc6></span>
+<span id=cropmsg class=msg></span>
 </div>
-<div class=hint style="color:#888;margin-top:4px">在画面上左键拖框选出字幕区域,左键拖动选框内部移动位置,右键拖动选框边缘/角调整大小,保存后抽帧(--crop 未显式指定时)优先使用;清除则恢复默认。拖动时间滑杆换画面预览。</div>
+<div class=hint>在画面上左键拖框选出字幕区域,左键拖动选框内部移动位置,右键拖动选框边缘/角调整大小,保存后抽帧(--crop 未显式指定时)优先使用;清除则恢复默认。拖动时间滑杆换画面预览。</div>
 </div>
 </div>
-<div id=tagbox style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:101;overflow:auto" onclick="if(event.target===this)this.style.display='none'">
-<div style="margin:60px auto;width:max-content;max-width:80vw;background:#252525;border:1px solid #555;border-radius:8px;padding:14px">
-<h3 style="margin:0 0 10px">标签 - <span id=tagname></span> <button onclick=$('tagbox').style.display='none'>关闭</button></h3>
+<div id=tagbox class=overlay style="z-index:101" onclick="if(event.target===this)this.style.display='none'">
+<div class=dialog>
+<h3>标签 - <span id=tagname></span> <button onclick=$('tagbox').style.display='none'>关闭</button></h3>
 <div id=taglist style="display:flex;flex-wrap:wrap;gap:6px;max-width:70vw"></div>
-<div class=hint style="color:#888;margin-top:8px">点击任意标签复制到剪贴板;点弹层外部或「关闭」收起</div>
+<div class=hint>点击任意标签复制到剪贴板;点弹层外部或「关闭」收起</div>
 </div>
 </div>
-<div id=loginbox style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:102;overflow:auto" onclick="if(event.target===this)closeLogin()">
-<div style="margin:40px auto;width:min(620px,92vw);background:#252525;border:1px solid #555;border-radius:8px;padding:14px">
-<h3 style="margin:0 0 10px">B站登录(复用浏览器 cookie) <button onclick=closeLogin()>关闭</button></h3>
-<div class=hint style="color:#888;margin-bottom:8px">在电脑浏览器登录 B 站 → F12 → 网络 → 任意 bilibili 请求的 Cookie 请求头,整段复制粘贴到下面(至少要有 SESSDATA 和 bili_jct)</div>
-<textarea id=logincookie rows=4 style="width:100%;box-sizing:border-box" placeholder="SESSDATA=...; bili_jct=...; DedeUserID=..."></textarea>
+<div id=loginbox class=overlay style="z-index:102" onclick="if(event.target===this)closeLogin()">
+<div class="dialog narrow">
+<h3>B站登录(复用浏览器 cookie) <button onclick=closeLogin()>关闭</button></h3>
+<div class=hint>在电脑浏览器登录 B 站 → F12 → 网络 → 任意 bilibili 请求的 Cookie 请求头,整段复制粘贴到下面(至少要有 SESSDATA 和 bili_jct)</div>
+<textarea id=logincookie rows=4 placeholder="SESSDATA=...; bili_jct=...; DedeUserID=..."></textarea>
 <div class=btns><button onclick=loginWithCookie()>保存并校验</button></div>
-<div id=logincookiemsg class=hint style="color:#888;margin-top:6px">登录态只存 .env 的 BILI_COOKIE(不做二维码/账号密码登录)</div>
+<div id=logincookiemsg class=hint>登录态只存 .env 的 BILI_COOKIE(不做二维码/账号密码登录)</div>
 </div>
 </div>
-<div id=infobox style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:101;overflow:auto" onclick="if(event.target===this)this.style.display='none'">
-<div style="margin:60px auto;width:min(760px,92vw);background:#252525;border:1px solid #555;border-radius:8px;padding:14px">
-<h3 style="margin:0 0 10px">info - <span id=infoname></span></h3>
-<textarea id=infotext rows=18 style="width:100%;box-sizing:border-box;background:#333;color:#ddd;border:1px solid #555;border-radius:4px;font:inherit;padding:6px;resize:vertical"></textarea>
+<div id=infobox class=overlay style="z-index:101" onclick="if(event.target===this)this.style.display='none'">
+<div class="dialog wide">
+<h3>info - <span id=infoname></span></h3>
+<textarea id=infotext rows=18></textarea>
 <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px;align-items:center">
 <button onclick=copyInfoText()>复制</button>
 <button onclick=saveInfo()>保存</button>
 <button onclick=$('infobox').style.display='none'>关闭</button>
-<span id=infomsg style=color:#fc6></span>
+<span id=infomsg class=msg></span>
 </div>
-<div class=hint style="color:#888;margin-top:6px">可直接编辑;「保存」写回工作目录 info.txt(保存时按程序根 glossary.txt 替换敏感词,改了「标签:」行后「复制tag」同步);「复制」把当前内容复制到剪贴板;点弹层外部或「关闭」收起</div>
+<div class=hint>可直接编辑;「保存」写回工作目录 info.txt(保存时按程序根 glossary.txt 替换敏感词,改了「标签:」行后「复制tag」同步);「复制」把当前内容复制到剪贴板;点弹层外部或「关闭」收起</div>
 </div>
 </div>
-<div id=upbox style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:102;overflow:auto" onclick="if(event.target===this)this.style.display='none'">
-<div style="margin:60px auto;width:min(680px,92vw);background:#252525;border:1px solid #555;border-radius:8px;padding:14px">
-<h3 style="margin:0 0 10px">投稿 - <span id=upname></span></h3>
+<div id=upbox class=overlay style="z-index:102" onclick="if(event.target===this)this.style.display='none'">
+<div class="dialog narrow">
+<h3>投稿 - <span id=upname></span></h3>
 <label>标题前缀(写入 .env,重启后仍有效)</label>
 <div style="display:flex;gap:6px">
-<input id=upprefix type=text style="flex:1">
+<input id=upprefix type=text style="flex:1" oninput=upPreview()>
 <button onclick=savePrefix()>保存前缀</button>
 </div>
 <label style="display:block;margin-top:8px">投稿视频(工作目录内,默认打码版 &gt; 原视频)</label>
-<select id=upvideo style="width:100%;box-sizing:border-box;background:#333;color:#ddd;border:1px solid #555;border-radius:4px;padding:4px"></select>
+<select id=upvideo></select>
 <label style="display:block;margin-top:8px">标题(上限80字,留空用原标题)</label>
-<input id=uptitle type=text style="width:100%;box-sizing:border-box">
+<input id=uptitle type=text oninput=upPreview()>
+<div class=hint id=uppreview></div>
 <label style="display:block;margin-top:8px">简介</label>
-<textarea id=updesc rows=6 style="width:100%;box-sizing:border-box;background:#333;color:#ddd;border:1px solid #555;border-radius:4px;font:inherit;padding:4px;resize:vertical"></textarea>
+<textarea id=updesc rows=6></textarea>
 <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">
 <label>标签 <input id=uptags type=text style=width:300px placeholder="逗号分隔"></label>
-<label>分区 <select id=uptid style="background:#333;color:#ddd;border:1px solid #555;border-radius:4px;padding:4px">
+<label>分区 <select id=uptid>
 <option value=22>鬼畜调教</option>
 <option value=26>音MAD</option>
 <option value=126>人力VOCALOID</option>
@@ -248,12 +267,12 @@ crop参数 <input id=cropval type=text readonly style="width:260px;background:#1
 <option value=27>综合(动画)</option>
 <option value=21>日常(生活)</option>
 </select></label>
-<label>定时(秒) <input id=updelay type=number style=width:80px title="从现在起延迟多少秒发布,0=立即"></label>
+<label>定时(秒) <input id=updelay type=number style=width:80px title="从现在起延迟多少秒发布,0=立即;B站 定时可选范围 5 分钟~15 天(如 3600=1小时后),投稿后自动回读校验"></label>
 </div>
 <div style="margin-top:10px">
 <button onclick=doUpload()>确认投稿</button>
 <button onclick=$('upbox').style.display='none'>取消</button>
-<span id=upmsg style=color:#fc6></span>
+<span id=upmsg class=msg></span>
 </div>
 </div>
 </div>

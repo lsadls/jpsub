@@ -49,6 +49,70 @@ def _sanitize(line: str) -> str:
     return _ANSI_RE.sub("", line)
 
 
+# ---- 日志摘要:日志只留决策与结果,长字段压成摘要(理由见 utils 日志段注释) ----
+
+def _fmt_body(body) -> str:
+    """POST 请求体压成一行 `k=v`:多行转 ⏎、超长值只记字数、容器记条数。"""
+    if not body:
+        return "-"
+    out = []
+    for k, v in body.items():
+        if isinstance(v, (dict, list)):
+            out.append(f"{k}=<{len(v)}项>")
+        elif isinstance(v, str) and len(v) > 60:
+            out.append(f"{k}=<{len(v)}字>")
+        else:
+            out.append(f"{k}={v}")
+    return " ".join(out)
+
+
+def _fmt_req(req) -> dict:
+    """RunRequest 压成日志字段:只留非默认值(None/False/回调/默认值一律不记)。"""
+    import dataclasses
+
+    kv: dict = {}
+    for name in ("extract", "translate", "render"):
+        sub_req = getattr(req, name, None)
+        if sub_req is None:
+            continue
+        # dataclass 默认值:没被显式改过就不进日志(否则一次运行几十个 k=v)。
+        # 默认值可能是 field(default_factory=...)(读 .env),要真的算出来才能比。
+        defaults = {}
+        try:
+            for f in dataclasses.fields(sub_req):
+                if f.default is not dataclasses.MISSING:
+                    defaults[f.name] = f.default
+                elif f.default_factory is not dataclasses.MISSING:  # type: ignore[misc]
+                    try:
+                        defaults[f.name] = f.default_factory()  # type: ignore[misc]
+                    except Exception:  # noqa: BLE001
+                        pass
+        except TypeError:  # 不是 dataclass(单测里的替身)
+            defaults = {}
+        for k, v in vars(sub_req).items():
+            if v is None or v is False or callable(v) or k == "quiet":
+                continue
+            if k in defaults and defaults[k] == v:
+                continue
+            kv.setdefault(k, v)  # 同名字段(work/video)只记一次
+    for name in ("burn", "batch", "open_editor"):
+        if getattr(req, name, False):
+            kv[name] = True
+    return kv
+
+
+def _fmt_argv(cmd: list[str]) -> str:
+    """子进程命令压成一行:去掉解释器与 `-m jpsub.cli`,长值只记字数。"""
+    args = [str(c) for c in cmd]
+    while args and Path(args[0]).name.startswith("python"):
+        args.pop(0)
+    for i, a in enumerate(args):
+        if a == "-m" and i + 1 < len(args) and args[i + 1] == "jpsub.cli":
+            args = args[i + 2:]
+            break
+    return " ".join(a if len(a) <= 60 else f"<{len(a)}字>" for a in args)
+
+
 def _kill_tree(proc: subprocess.Popen) -> None:
     """终止进程及其全部子孙(下载任务会派生 yt-dlp/ffmpeg,只杀父进程会残留)。"""
     import os
@@ -233,7 +297,7 @@ def _post_ctx(req: webapp.Request):
     import shlex
 
     body = req.json() if req.body else {}
-    req.app._log(f"操作 {req.raw}:{body if body else ''}")
+    req.app._log("INFO", "主页", "op", path=req.raw, body=_fmt_body(body))
     exe = [sys.executable, "-m", "jpsub.cli"]
 
     def extra() -> list[str]:
@@ -588,9 +652,18 @@ def jobs_snapshot(app) -> dict:
             and j["proc"].poll() is not None
         ):
             j["st"] = "done" if j["proc"].returncode == 0 else "fail"
+            kv = {
+                "st": j["st"],
+                "code": j["proc"].returncode,
+                "dur": f"{time.monotonic() - j.get('t0', time.monotonic()):.1f}s",
+            }
+            if j["st"] != "done":
+                kv["tail"] = " | ".join(j.get("tail", [])[-5:])
             app._log(
-                f"子进程结束:{j.get('label') or j.get('desc')}"
-                f" -> {j['st']}(退出码 {j['proc'].returncode})"
+                "INFO" if j["st"] == "done" else "ERROR",
+                j.get("label") or j.get("desc") or "子进程",
+                "exit",
+                **kv,
             )
     return {
             "n": len(app.jobs),
@@ -745,7 +818,7 @@ def _h_quit(req: webapp.Request) -> None:
     req.send_json({"ok": True})
     if src == "pagehide":
         # 页面卸载 beacon:忽略,不因页面关闭而退出
-        req.app._log("收到页面关闭信号,忽略(关闭页面不影响程序)")
+        req.app._log("DEBUG", "主页", "pagehide")
         return
     # 网页「退出程序」按钮:延迟退出避免连接中断报错;先终止所有
     # 存活子进程(编辑/打码是独立子进程,不杀会残留),os._exit 连内联任务一起终止
@@ -1087,32 +1160,31 @@ class _Home:
         self._scan_cache: list[dict] | None = None
         home = self
 
-        # ---- 操作/任务日志:全部追加到项目根 logs/home.log(与 cwd 无关) ----
-        _log_lock = threading.Lock()
-        _log_path = Path(__file__).resolve().parent.parent / "logs" / "home.log"
+        # ---- 操作/任务日志:写项目根 logs/home-YYYYMMDD.log(与 cwd 无关) ----
+        # 一行一条 `时间 级别 [任务] 事件 k=v`(格式见 utils.home_log);逐帧进度
+        # 只刷任务状态行、不落盘,否则一次 OCR 就是几千行。
+        def _log(level: str, label: str, event: str = "", **kv) -> None:
+            utils.home_log(level, label, event, **kv)
 
-        def _log(msg: str) -> None:
-            with _log_lock:
-                try:
-                    _log_path.parent.mkdir(parents=True, exist_ok=True)
-                    with _log_path.open("a", encoding="utf-8") as f:
-                        f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
-                except OSError:
-                    pass
-
-        _log(f"主页启动:{root}")
+        _log("INFO", "主页", "start", root=root)
         self._log = _log  # 供退出等外部位置调用
 
         def _on_line(j: dict, line: str) -> None:
             j["line"] = line
-            _log(f"[{j.get('label') or '任务'}] {line}")
+            tail = j.setdefault("tail", [])
+            tail.append(line)
+            del tail[:-40]  # 失败时整块附进日志;正常运行不落盘
             if j.get("show"):
+                # 页面输出区要完整(-s 脚本的进度行也算内容),先收再决定落不落盘
                 lines = j.setdefault("lines", [])
                 if line.startswith("[第 ") and lines and lines[-1].startswith("[第 "):
                     lines[-1] = line  # 翻译进度原地刷新,不刷屏
                 else:
                     lines.append(line)
                     del lines[:-200]
+            if progress.is_progress(line) or progress.is_noise(line):
+                return  # 中间态进度/第三方噪音:只刷状态行
+            _log("INFO", j.get("label") or "任务", "out", msg=line)
 
         # ---- 进程内任务队列:任务串行执行(OCR/翻译单实例,避免重复请求) ----
         def _refresh_queue() -> None:
@@ -1132,7 +1204,8 @@ class _Home:
                 home._cur = j
                 _on_line(j, "运行中…")
                 _refresh_queue()
-                _log(f"内联任务开始:{j.get('label')} {req}")
+                j["t0"] = time.monotonic()
+                _log("INFO", j.get("label"), "start", **_fmt_req(req))
                 try:
                     with (
                         contextlib.redirect_stdout(
@@ -1152,18 +1225,38 @@ class _Home:
                         pipeline.run(req)
                     j["st"] = "done"
                     j["line"] = "已完成"
-                    _log(f"内联任务完成:{j.get('label')}")
+                    _log(
+                        "INFO",
+                        j.get("label"),
+                        "done",
+                        dur=f"{time.monotonic() - j.get('t0', time.monotonic()):.1f}s",
+                    )
                 except SystemExit as e:
                     j["st"] = "fail"
                     j["line"] = str(e) or "失败"
-                    _log(f"内联任务失败:{j.get('label')} {j['line']}")
+                    _log(
+                        "ERROR",
+                        j.get("label"),
+                        "fail",
+                        err=j["line"],
+                        dur=f"{time.monotonic() - j.get('t0', time.monotonic()):.1f}s",
+                        tail=" | ".join(j.get("tail", [])[-5:]),
+                    )
                 except Exception as e:  # noqa: BLE001
                     j["st"] = "fail"
                     j["line"] = f"{e}"
                     # 只记首末帧,否则事后无从定位抛出点
                     tb = traceback.extract_tb(e.__traceback__)
-                    where = f" @ {Path(tb[-1].filename).name}:{tb[-1].lineno}" if tb else ""
-                    _log(f"内联任务异常:{j.get('label')} {type(e).__name__}: {e}{where}")
+                    where = f"{Path(tb[-1].filename).name}:{tb[-1].lineno}" if tb else ""
+                    _log(
+                        "ERROR",
+                        j.get("label"),
+                        "fail",
+                        err=f"{type(e).__name__}: {e}",
+                        at=where,
+                        dur=f"{time.monotonic() - j.get('t0', time.monotonic()):.1f}s",
+                        tail=" | ".join(j.get("tail", [])[-5:]),
+                    )
                 finally:
                     home._cur = None
                     home._q.task_done()
@@ -1225,13 +1318,19 @@ class _Home:
                 buf = parts[-1]
                 for p in parts[:-1]:
                     line = _sanitize(p.decode("utf-8", "replace").strip())
-                    if line:
-                        j["line"] = line
-                        _log(f"[{j.get('label') or j.get('desc') or '子进程'}] {line}")
-                        if j.get("show"):
-                            lines = j.setdefault("lines", [])
-                            lines.append(line)
-                            del lines[:-200]
+                    if not line:
+                        continue
+                    j["line"] = line
+                    tail = j.setdefault("tail", [])
+                    tail.append(line)
+                    del tail[:-40]  # 失败时整块附进日志;正常运行不落盘
+                    if j.get("show"):
+                        lines = j.setdefault("lines", [])
+                        lines.append(line)
+                        del lines[:-200]
+                    if progress.is_progress(line) or progress.is_noise(line):
+                        continue  # 中间态进度/第三方噪音:只刷状态行
+                    _log("INFO", j.get("label") or j.get("desc") or "子进程", "out", msg=line)
 
         # ---- 关闭主页页面不影响程序:仅网页「退出程序」按钮才终止 ----
 
@@ -1243,9 +1342,7 @@ class _Home:
             show: bool = False,
         ) -> int:
             """kind: long=长任务等退出; launch=启动型(编辑/打码,常驻),立即标完成。"""
-            import shlex
-
-            _log(f"启动子进程[{kind}]{f' {label}' if label else ''}:{shlex.join(cmd)}")
+            _log("INFO", label or desc, "spawn", kind=kind, cmd=_fmt_argv(cmd))
             proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
@@ -1257,24 +1354,15 @@ class _Home:
                 if sys.platform == "win32"
                 else 0,
             )
-            if kind == "launch":
-                j = {
-                    "proc": proc,
-                    "desc": desc,
-                    "st": "done",
-                    "label": label,
-                    "line": "已在浏览器打开",
-                    "show": show,
-                }
-            else:
-                j = {
-                    "proc": proc,
-                    "desc": desc,
-                    "st": "run",
-                    "label": label,
-                    "line": "",
-                    "show": show,
-                }
+            j = {
+                "proc": proc,
+                "desc": desc,
+                "st": "done" if kind == "launch" else "run",
+                "label": label,
+                "line": "已在浏览器打开" if kind == "launch" else "",
+                "show": show,
+                "t0": time.monotonic(),
+            }
             home.jobs.append(j)
             threading.Thread(target=_pump, args=(proc, j), daemon=True).start()
             if kind == "launch":
@@ -1284,7 +1372,13 @@ class _Home:
                     j["st"] = "done" if code == 0 else "fail"
                     if code != 0 and not str(j.get("line", "")).strip():
                         j["line"] = f"异常退出(code={code})"
-                    _log(f"窗口进程退出(code={code}),主页保持运行:{desc}")
+                    _log(
+                        "DEBUG" if code == 0 else "WARN",
+                        desc,
+                        "exit",
+                        code=code,
+                        dur=f"{time.monotonic() - j.get('t0', time.monotonic()):.1f}s",
+                    )
 
                 threading.Thread(target=_watch, daemon=True).start()
             return len(home.jobs) - 1
@@ -1313,7 +1407,7 @@ def home_page(root: Path | None = None) -> None:
     h = _Home(root)
 
     def _on_exit() -> None:
-        h._log("主页退出")
+        h._log("INFO", "主页", "exit")
         for j in h.jobs:  # home 退出时把还挂着的 edit/mask 等启动型子进程一并带走
             proc = j.get("proc")
             if proc and proc.poll() is None:

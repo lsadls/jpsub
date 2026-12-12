@@ -117,6 +117,90 @@ def save_prefix(text: str) -> Path:
     return p
 
 
+# B 站 定时发布可选范围(创作中心稿件编辑页原文:最早 ≥5 分钟 / 最晚 ≤15 天)
+DELAY_MIN = 5 * 60
+DELAY_MAX = 15 * 86400
+
+def apply_delay(data: Data, delay: int) -> int:
+    """把「从现在起延迟 delay 秒」写进稿件(`data.dtime`),返回 10 位时间戳;0 = 立即发布。
+
+    直接赋值,不走 `bili.Data.delay_time`:后者只在 `dtime - now > 7200` 时生效、否则
+    **静默丢弃**,于是 `--delay 3600` 会立即发布且毫无提示(2026-12-12 那次投稿即此)。
+    B 站 创作中心页面写明可选时间范围是「最早 ≥5 分钟、最晚 ≤15 天」,所以这里不设
+    门槛(只对过短/过长打提示),传上去之后由 `remote_dtime` 回读确认是否真的排上。
+    """
+    delay = int(delay or 0)
+    if delay <= 0:
+        return 0
+    data.dtime = int(time.time()) + delay
+    if not DELAY_MIN <= delay <= DELAY_MAX:
+        print(
+            f"提示:B 站 定时可选范围是 5 分钟 ~ 15 天,{delay} 秒超出范围:"
+            "可能被按立即发布处理,也可能被接口拒绝(那时投稿按失败处理,"
+            "要立即发布请填 0)"
+        )
+    print(f"定时发布:{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(data.dtime))}")
+    return int(data.dtime)
+
+
+def remote_dtime(aid: int | str) -> int | None:
+    """回读稿件在 B 站的定时时间(立即发布为 0);查不到返回 None。
+
+    只用于投稿后的自检:B 站 对过短的定时可能不报错而直接按立即发布处理,
+    回读 `dtime` 是确认「定时真的生效」的唯一证据(接口响应里没有这个字段)。
+    """
+    import requests
+
+    proxy = settings.PROXY or ""
+    try:
+        r = requests.get(
+            "https://member.bilibili.com/x/web/archives",
+            params={"pn": 1, "ps": 50, "status": "is_pubing,pubed,not_pubed,is_review"},
+            headers={
+                "Cookie": cookie_text(),
+                "Referer": "https://member.bilibili.com/",
+                "User-Agent": "Mozilla/5.0",
+            },
+            proxies={"http": proxy, "https": proxy} if proxy else None,
+            timeout=15,
+        )
+        d = r.json()
+    except Exception:  # noqa: BLE001  自检失败不影响投稿结果
+        return None
+    if d.get("code") != 0:
+        return None
+    for a in (d.get("data") or {}).get("arc_audits") or []:
+        ar = a.get("Archive") or {}
+        # aid 与 bvid 都认:投稿返回里 aid 偶尔缺失,拿 bvid 兜住
+        if str(ar.get("aid")) == str(aid) or str(ar.get("bvid")) == str(aid):
+            return int(ar.get("dtime") or 0)
+    return None
+
+
+def check_delay(aid: int | str, delay: int) -> None:
+    """投稿后自检定时是否生效:没排上就明确告警,不再静默按立即发布处理。
+
+    `delay` 是本次请求的秒数,只用来把「超出 B 站 可选范围」和「范围内仍被忽略」
+    两种原因分开说,免得告警文案把责任推给一个并不存在的越界。
+    """
+    print("回读定时状态…")
+    got = remote_dtime(aid)
+    if got is None:
+        print("提示:没能回读稿件的定时时间,请到创作中心确认「定时发布」是否排上")
+        return
+    if got:
+        return
+    why = (
+        f"本次 {delay} 秒在 B 站 可选范围(5 分钟 ~ 15 天)之外"
+        if not DELAY_MIN <= int(delay) <= DELAY_MAX
+        else "本次秒数在 B 站 可选范围内,但接口没接受"
+    )
+    print(
+        f"警告:B 站 没接受定时,该稿件按立即发布处理({why})。"
+        "请到创作中心「稿件编辑」改成定时,或调整 --delay 后重投"
+    )
+
+
 def build_meta(work: Path) -> dict:
     """组装稿件元信息(主页确认表单预填用):{title, desc, tags, tid, delay}。
 
@@ -334,6 +418,7 @@ def upload(
     data.title = title[:80]
     data.desc = desc
     data.set_tag(tag_list)
+    dtime = apply_delay(data, delay)  # 定时发布;0 = 立即
     cover = work / "cover.jpg"
     with BiliBili(data) as bili:
         try:
@@ -346,8 +431,6 @@ def upload(
         part = bili.upload_file(str(video_path), "AUTO", 3)
         part["title"] = title[:80]
         data.append(part)
-        if delay:
-            data.delay_time(int(time.time()) + delay)
         if cover.is_file():
             try:
                 data.cover = bili.cover_up(str(cover)).replace("http:", "")
@@ -365,4 +448,6 @@ def upload(
            "time": time.strftime("%Y-%m-%d %H:%M:%S")}
     rec.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"投稿成功:{out['bvid']} https://www.bilibili.com/video/{out['bvid']}")
+    if dtime:
+        check_delay(out["aid"] or out["bvid"], delay)
     return out

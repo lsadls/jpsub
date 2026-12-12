@@ -1,38 +1,37 @@
-const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
-const $=id=>document.getElementById(id);
-// post()/subscribe() 在 common.js 里(三个页面共用)
+// $/esc/post/toast/subscribe 在 common.js 里(三个页面共用)
 let selName=null;
 function setSel(n){selName=n;
   const el=$('selname');if(el)el.textContent=n||'未选择';
+  syncBar();
   document.querySelectorAll('#list tr').forEach(tr=>
     tr.classList.toggle('sel',tr.dataset.name===n));}
 async function delWork(){
-  if(!selName)return alert('请先在 ② 选中条目');
+  if(!selName)return toast('请先在 ② 选中条目');
   if(!confirm('确定删除 '+selName+' 的工作目录?\n字幕、译文等将全部删除,视频保留'))return;
   const j=await post('/del',{name:selName});
-  if(!j.ok)alert('失败:'+j.err);else{setSel(null);refresh()}
+  if(!j.ok)toast('失败:'+j.err);else{setSel(null);refresh()}
 }
 async function delVid(){
-  if(!selName)return alert('请先在 ② 选中条目');
+  if(!selName)return toast('请先在 ② 选中条目');
   if(!confirm('确定删除 '+selName+' 的视频文件?\n字幕/译文等工作目录内其他文件保留'))return;
   const j=await post('/delvid',{name:selName});
-  if(!j.ok)alert('失败:'+j.err);else{alert('已删除 '+j.n+' 个视频');refresh()}
+  if(!j.ok)toast('失败:'+j.err);else{toast('已删除 '+j.n+' 个视频','ok');refresh()}
 }
 async function openDir(){
   const j=await post('/open',{});
-  if(!j.ok)alert('失败:'+j.err);
+  if(!j.ok)toast('失败:'+j.err);
 }
 async function runScript(){
   const t=$('stext').value;
-  if(!t.trim())return alert('脚本为空');
+  if(!t.trim())return toast('脚本为空');
   const j=await post('/script',{text:t});
-  if(!j.ok)alert('失败:'+j.err);else refreshJobs();
+  if(!j.ok)toast('失败:'+j.err);else refreshJobs();
 }
 async function runCmd(){
   const t=$('ccmd').value.trim();
-  if(!t)return alert('请输入命令,如 download sm123 -v 720p');
+  if(!t)return toast('请输入命令,如 download sm123 -v 720p');
   const j=await post('/runcmd',{text:t});
-  if(!j.ok)alert('失败:'+j.err);else{$('ccmd').value='';refresh();refreshJobs()}
+  if(!j.ok)toast('失败:'+j.err);else{$('ccmd').value='';refresh();refreshJobs()}
 }
 let localPath='';
 function pickDone(p){localPath=p;$('locline').textContent=p}
@@ -54,16 +53,16 @@ $('vfile').onchange=async e=>{  // 同打码选图片:原生对话框选文件 -
     });
     if(!j.ok)throw new Error(j.err||'上传失败');
     pickDone(j.path);
-  }catch(err){pickDone(old);alert('失败:'+err.message)}
+  }catch(err){pickDone(old);toast('失败:'+err.message)}
   e.target.value='';
 };
 async function runSub(){
   const f=$('subfile').value.trim();
-  if(!f)return alert('请先填写本地字幕文件路径');
+  if(!f)return toast('请先填写本地字幕文件路径');
   const j=await post('/subtool',{op:$('subop').value,file:f,name:selName,
     extra:$('extra').value.trim(),label:$('subrun').textContent});
   $('submsg').textContent=j.ok?'已提交':'失败:'+j.err;
-  if(!j.ok)alert('失败:'+j.err);else refreshJobs();
+  if(!j.ok)toast('失败:'+j.err);else refreshJobs();
 }
 async function showUsage(){
   const j=await(await fetch('/usage')).json();
@@ -90,7 +89,7 @@ function renderApi(){
 }
 async function apiLoad(){
   const j=await(await fetch('/api-config')).json();
-  if(!j.ok)return alert('失败:'+j.err);
+  if(!j.ok)return toast('失败:'+j.err);
   apiProfiles=j.profiles||[];
   apiCur=j.current||1;
   renderApi();
@@ -107,11 +106,11 @@ function apiCollect(){return apiProfiles.map(p=>apiRow(p.slot))}
 async function apiSave(){
   const j=await post('/api-config',{profiles:apiCollect(),current:apiCur});
   $('apimsg').textContent=j.ok?'已写入 .env':'失败:'+j.err;
-  if(!j.ok)alert('失败:'+j.err);else apiLoad();
+  if(!j.ok)toast('失败:'+j.err);else apiLoad();
 }
 async function apiUse(slot){
   const j=await post('/api-config',{profiles:apiCollect(),current:slot});
-  if(!j.ok)return alert('失败:'+j.err);
+  if(!j.ok)return toast('失败:'+j.err);
   apiCur=slot;renderApi();
   $('apimsg').textContent=`已切换到第 ${slot} 组`;
   apiLoad();
@@ -140,10 +139,10 @@ async function glossSave(){
   $('glmsg').textContent=j.ok?('已保存,'+j.count+' 条'):('失败:'+j.err);
 }
 async function glossCand(){
-  if(!selName)return alert('请先在 ② 选中条目');
+  if(!selName)return toast('请先在 ② 选中条目');
   const j=await(await fetch('/glossary-candidates?name='+encodeURIComponent(selName))).json();
-  if(!j.ok)return alert('失败:'+j.err);
-  if(!j.candidates.length)return alert('未识别出候选角色名');
+  if(!j.ok)return toast('失败:'+j.err);
+  if(!j.candidates.length)return toast('未识别出候选角色名');
   const have=$('gltext').value;
   const keys=new Set(have.split('\n').map(l=>l.split(/[\t ]/)[0].trim()));
   const add=j.candidates.filter(c=>!keys.has(c));
@@ -169,7 +168,7 @@ async function job(action,opts,btn){
   const j=await post('/job/'+action,{name:selName,label,
     url:$('url').value.trim(),path:localPath,workflow:$('wf').value,
     extra:$('extra').value.trim(),debug:$('dbg').checked,...(opts||{})});
-  if(!j.ok)alert('失败:'+j.err);else{refresh();refreshJobs()}
+  if(!j.ok)toast('失败:'+j.err);else{refresh();refreshJobs()}
 }
 async function openLogin(){
   $('loginbox').style.display='block';
@@ -184,7 +183,7 @@ function closeLogin(){
 }
 async function loginWithCookie(){
   const text=$('logincookie').value.trim();
-  if(!text)return alert('请先粘贴 cookie');
+  if(!text)return toast('请先粘贴 cookie');
   const msg=$('logincookiemsg');
   msg.textContent='校验中…';
   const j=await post('/login-cookie',{cookie:text});
@@ -195,9 +194,11 @@ let jobsLen=-1,selJob=-1;
 let lastJobs=null;  // 最近一次任务快照(由 SSE 推送)
 function renderJobs(j){
   const box=$('jobs');
-  if(!j.jobs.length){box.innerHTML='<div style=color:#888>还没有任务:在 ① 下载或上传视频后会出现在这里</div>';
-    jobsLen='';selJob=-1;return}
+  if(!j.jobs.length){box.innerHTML='<div class=hint>还没有任务:在 ① 下载或上传视频后会出现在这里</div>';
+    jobsLen='';selJob=-1;syncBar();return}
   jobsLen=j.n;
+  // 全量重建会把用户正在看的位置弹回顶部:重建前后自己保存/恢复滚动
+  const keepTop=box.scrollTop;
   box.innerHTML=j.jobs.map((x,i)=>`<div class="job ${x.st}${i===selJob?' sel':''}" ${x.st==='fail'&&x.line?`title="${esc(x.line)}"`:''} onclick=pickJob(${i})>`+
     (x.st==='run'?'⏳ ':x.st==='done'?'✅ ':'❌ ')+
     (x.label?`<b>${esc(x.label)}</b> `:'')+
@@ -209,15 +210,30 @@ function renderJobs(j){
   const so=$('sout');
   so.textContent=sj?sj.lines.join('\n'):'(输出显示在这里)';
   so.scrollTop=so.scrollHeight;
+  box.scrollTop=keepTop;
+  syncBar();
+}
+// 顶部状态条:按按钮时也看得见「选中了谁、在跑什么」。
+// 原先这两条信息分居 ②/④,滚到 ① 按按钮时都不可见。
+function syncBar(){
+  const nm=$('barname');
+  if(nm)nm.textContent=selName||'未选择条目';
+  const jb=$('barjob');
+  if(!jb)return;
+  const jobs=(lastJobs&&lastJobs.jobs)||[];
+  const run=jobs.filter(x=>x.st==='run');
+  jb.textContent=run.length?('运行中:'+(run[0].label||'任务')+(run.length>1?' 等 '+run.length+' 个':'')):'空闲';
+  jb.className=run.length?'run':'';
 }
 function pickJob(i){selJob=i;if(lastJobs)renderJobs(lastJobs)}
 async function killJob(){
-  if(selJob<0)return alert('请先在 ④ 选中任务');
+  if(selJob<0)return toast('请先在 ④ 选中任务');
   const j=await post('/kill',{idx:selJob});
-  if(!j.ok)alert('失败:'+j.err);else refreshJobs();
+  if(!j.ok)toast('失败:'+j.err);else refreshJobs();
 }
 let lastList='';
 async function refresh(){
+  if(document.hidden)return;  // 后台标签页不轮询:任务状态本来就由 SSE 推
   const j=await(await fetch('/list')).json();
   const s=JSON.stringify(j.items);
   if(s===lastList)return;  // 无变化不重建表格,避免重建瞬间吞掉点击
@@ -244,9 +260,9 @@ async function refresh(){
   });
 }
 async function openInfo(){
-  if(!selName)return alert('请先在 ② 选中条目');
+  if(!selName)return toast('请先在 ② 选中条目');
   const j=await(await fetch('/info?name='+encodeURIComponent(selName))).json();
-  if(!j.ok)return alert('失败:'+j.err);
+  if(!j.ok)return toast('失败:'+j.err);
   $('infoname').textContent=selName;
   $('infotext').value=j.text;
   $('infomsg').textContent='';
@@ -258,17 +274,17 @@ async function copyInfoText(){
   catch(e){prompt('浏览器拒绝访问剪贴板,请手动复制:',t)}
 }
 async function saveInfo(){
-  if(!selName)return alert('请先在 ② 选中条目');
+  if(!selName)return toast('请先在 ② 选中条目');
   const j=await post('/info-save',{name:selName,text:$('infotext').value});
-  if(!j.ok)return alert('失败:'+j.err);
+  if(!j.ok)return toast('失败:'+j.err);
   $('infotext').value=j.text;
   $('infomsg').textContent=j.replaced?'已保存,并按术语表替换了简介/标签里的敏感词':'已保存到 info.txt';
 }
 async function copyTag(){
-  if(!selName)return alert('请先在 ② 选中条目');
+  if(!selName)return toast('请先在 ② 选中条目');
   const j=await(await fetch('/tags?name='+encodeURIComponent(selName))).json();
-  if(!j.ok)return alert('失败:'+j.err);
-  if(!j.tags.length)return alert('info 里没有标签行(旧下载或模板去掉了 {tags})');
+  if(!j.ok)return toast('失败:'+j.err);
+  if(!j.tags.length)return toast('info 里没有标签行(旧下载或模板去掉了 {tags})');
   $('tagname').textContent=selName;
   $('taglist').innerHTML=j.tags.map(t=>
     `<button class=tagb onclick=cpTag(this) data-t="${esc(t)}">${esc(t)}</button>`).join('');
@@ -279,42 +295,71 @@ async function cpTag(b){
     b.textContent='✓ 已复制';setTimeout(()=>b.textContent=b.dataset.t,800)}
   catch(e){prompt('浏览器拒绝访问剪贴板,请手动复制:',b.dataset.t)}
 }
+let upLoading=false;   // /upload-meta 还没回来:期间禁用表单,免得先输入再被预填覆盖
+let upOrigTitle='';    // info.txt 原标题,标题留空时服务端用它,预览要显示出来
+function upFinalTitle(){  // 最终视频标题:与 upload.upload() 的拼接一致(前缀+标题,截 80 字)
+  const p=$('upprefix').value||'';
+  const t=($('uptitle').value||'').trim()||upOrigTitle;  // 标题留空时服务端用 info.txt 原标题
+  return (p+t).slice(0,80);  // 前缀不 trim:服务端就是 prefix+title 直接拼
+}
+function upPreview(){  // 预览放在标题下面:填了标题却最终变成别的,这里能当场看见
+  $('uppreview').textContent='最终视频标题:'+(upFinalTitle()||'(空)');
+}
 async function openUpload(){  // 投稿确认弹窗:预填原标题/简介/标签,标题由用户填写
-  if(!selName)return alert('请先在 ② 选中条目');
+  if(!selName)return toast('请先在 ② 选中条目');
   $('upname').textContent=selName;$('upmsg').textContent='加载元信息…';
   $('upbox').style.display='block';
-  const j=await(await fetch('/upload-meta?name='+encodeURIComponent(selName))).json();
-  if(!j.ok){alert('失败:'+j.err);$('upbox').style.display='none';return}
-  $('upprefix').value=j.prefix||'';
+  // 预填是异步的:加载期间禁用输入,否则用户先打的字会被到达的预填无条件覆盖
+  // (2026-12-12 那次投稿即此:弹窗里填了中文标题,提交上去的却是 info.txt 日文原标题)
+  const ctl=[...$('upbox').querySelectorAll('input,select,textarea')];
+  upLoading=true;ctl.forEach(el=>el.disabled=true);
+  // 先清空再填:否则「只在空框里填」会把上一条目残留的标题/简介/标签留在框里
+  ctl.forEach(el=>el.value='');  // select 也清(分区/视频下拉不继承上一条目)
+  $('upvideo').innerHTML='';upOrigTitle='';upPreview();
+  let j;
+  try{j=await(await fetch('/upload-meta?name='+encodeURIComponent(selName))).json()}
+  catch(e){j={ok:false,err:'加载失败:'+e}}
+  if(!j.ok){
+    upLoading=false;ctl.forEach(el=>el.disabled=false);
+    toast('失败:'+j.err);$('upbox').style.display='none';return
+  }
+  // 填值一律「只在空框里填」:禁用已挡住竞态,这里再兜一层,绝不覆盖用户已写的内容
+  const fill=(el,v)=>{if(el&&!el.value)el.value=v};
+  fill($('upprefix'),j.prefix||'');
   const mb=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':(n/1024).toFixed(0)+' KB';
   const vs=$('upvideo');
   // 没有默认项(只剩烧录/切片版)时插一个空选项,避免浏览器自动选中第一项偷偷改变投稿对象
   const ph=j.video?'':'<option value="" selected>— 请选择要投稿的视频 —</option>';
   vs.innerHTML=ph+(j.videos||[]).map(v=>
     `<option value="${esc(v.name)}"${v.name===j.video?' selected':''}>${esc(v.label)}｜${esc(v.name)}｜${mb(v.size)}</option>`).join('');
-  const t=$('uptitle');t.value=j.title;t.placeholder=j.orig_title||'';
-  $('updesc').value=j.desc;
-  $('uptags').value=j.tags;
-  $('uptid').value=String(j.tid);
+  upOrigTitle=j.orig_title||'';
+  const t=$('uptitle');t.placeholder=j.orig_title||'';
+  fill(t,j.title);
+  fill($('updesc'),j.desc);
+  fill($('uptags'),j.tags);
+  fill($('uptid'),String(j.tid));
   if(!$('uptid').value)$('uptid').value='22';
-  $('updelay').value=j.delay;
+  fill($('updelay'),j.delay);
+  upLoading=false;ctl.forEach(el=>el.disabled=false);
+  upPreview();
   $('upmsg').textContent=!(j.videos||[]).length?'工作目录里没有视频文件,无法投稿'
     :(j.video?'':'没有打码版/原视频,请在上方选择要投稿的视频');
 }
 async function savePrefix(){
   const j=await post('/upload-prefix',{prefix:$('upprefix').value});
-  if(!j.ok)alert('失败:'+j.err);else $('upmsg').textContent='前缀已保存到 .env';
+  if(!j.ok)toast('失败:'+j.err);else $('upmsg').textContent='前缀已保存到 .env';
 }
 async function doUpload(){
-  if(!$('upvideo').value)return alert('请先选择要投稿的视频');
+  if(upLoading)return toast('元信息还在加载,请稍候');
+  if(!$('upvideo').value)return toast('请先选择要投稿的视频');
   if(!$('uptitle').value.trim()&&$('upprefix').value.trim())
-    return alert('标题为空时不能只用前缀,请填写标题');
-  $('upmsg').textContent='提交中…';
+    return toast('标题为空时不能只用前缀,请填写标题');
+  $('upmsg').textContent='提交中…最终标题:'+upFinalTitle();
   const j=await post('/upload',{name:selName,video:$('upvideo').value,title:$('uptitle').value,
     desc:$('updesc').value,tags:$('uptags').value,
     tid:+$('uptid').value||0,delay:+$('updelay').value||0});
-  if(!j.ok)alert('失败:'+j.err);
-  else{alert('已提交投稿,进度见 ④ 任务列表');$('upbox').style.display='none';refreshJobs()}
+  if(!j.ok)toast('失败:'+j.err);
+  else{toast('已提交投稿,进度见 ④ 任务列表','ok');$('upbox').style.display='none';refreshJobs()}
 }
 async function quitApp(){
   if(!confirm('确定退出 jpsub 程序?正在运行的任务将被终止'))return;
@@ -350,9 +395,9 @@ const parseT=s=>{s=String(s).trim();if(/^\d+(\.\d+)?$/.test(s))return+s;
   const p=s.split(':');if(p.length>3)return NaN;
   return p.reduce((a,v)=>a*60+(+v||0),0)};
 async function openCrop(){
-  if(!selName)return alert('请先在 ② 选中条目');
+  if(!selName)return toast('请先在 ② 选中条目');
   const j=await(await fetch('/crop-meta?name='+encodeURIComponent(selName))).json();
-  if(!j.ok)return alert('失败:'+j.err);
+  if(!j.ok)return toast('失败:'+j.err);
   cname=selName;cw=j.vw;ch=j.vh;cdur=j.dur;csel=null;cdrag=null;chov=null;
   $('cropname').textContent=selName;
   $('cropval').value=j.crop||'';
@@ -459,14 +504,14 @@ function setCropT(v){
 $('cropt').onchange=()=>{const v=parseT($('cropt').value);if(!isNaN(v))setCropT(v)};
 $('cropslider').oninput=()=>setCropT(+$('cropslider').value);
 async function saveCrop(){
-  if(!$('cropval').value)return alert('请先在画面上拖框选择字幕区');
+  if(!$('cropval').value)return toast('请先在画面上拖框选择字幕区');
   const j=await post('/crop-save',{name:cname,crop:$('cropval').value});
-  if(!j.ok)alert('失败:'+j.err);
+  if(!j.ok)toast('失败:'+j.err);
   else{$('cropmsg').textContent='已保存,抽帧时将优先使用';refresh()}
 }
 async function clearCrop(){
   const j=await post('/crop-save',{name:cname,crop:null});
-  if(!j.ok)alert('失败:'+j.err);
+  if(!j.ok)toast('失败:'+j.err);
   else{$('cropval').value='';$('cropmsg').textContent='已清除,恢复默认字幕区';refresh()}
 }
 function syncSubBtn(){

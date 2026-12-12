@@ -1,34 +1,56 @@
-body{font:14px sans-serif;margin:16px;background:#1e1e1e;color:#ddd}
-button,input{background:#333;color:#ddd;border:1px solid #555;border-radius:4px;padding:4px 10px;font:inherit}
-button{cursor:pointer}button:hover{background:#444}
-input[type=text]{box-sizing:border-box}
-table{border-collapse:collapse;width:100%;margin-top:8px}
+/* 主页布局:顶部状态条 + 2×2 面板。基础控件/组件样式在 common.css。 */
+#grid{display:grid;grid-template-columns:minmax(340px,1fr) minmax(340px,1fr);gap:14px 20px;margin-top:10px;align-items:start}
+@media (max-width:880px){#grid{grid-template-columns:1fr}}
+
+/* 状态条:选中项 + 运行中任务,滚动时始终可见 */
+#bar{position:sticky;top:0;z-index:20;display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;
+  margin:10px 0 0;padding:6px 10px;background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--r);font-size:12px;color:var(--ink-dim)}
+#bar b{color:var(--ink);font-weight:600}
+#bar #barjob.run{color:var(--warn)}
+#bar .sep{color:var(--line)}
+
+/* 面板:① 流程按真实流水线顺序分组,序号是信息不是装饰 */
+.step{display:flex;gap:6px;align-items:flex-start;margin-top:10px}
+.step>.no{flex:0 0 18px;height:18px;line-height:18px;text-align:center;border-radius:50%;
+  background:var(--accent-bg);color:#cfeae6;font-size:11px;font-weight:600;margin-top:2px}
+.step>.body{flex:1;min-width:0}
+.step>.body>.st{display:block;margin-bottom:2px}
+.step>.body>.hint{margin-bottom:2px}
+.sec.danger{border:1px solid #5a2f2f;border-radius:6px;padding:6px 8px;background:rgba(120,40,40,.12)}
+.sec.danger .st{color:var(--danger)}
+details#help{margin-top:12px;color:var(--ink-dim);font-size:13px;line-height:1.9}
+details#help summary{cursor:pointer;color:var(--accent);font-size:13px;padding:4px 0}
+details#help b{color:var(--ink-dim)}
+
+/* ② 条目表 */
 #listbox{max-height:50vh;overflow-y:auto}
-th,td{border:1px solid #444;padding:4px 8px;text-align:left}
-th{background:#252525}
-tr.sel{background:#3a3a26}
-.badge{display:inline-block;padding:0 6px;border-radius:8px;font-size:12px;margin-left:4px}
-.ok{background:#363;color:#cfc}.warn{background:#a62;color:#fed}
-.job{padding:2px 0}.job.run{color:#fc6}.job.done{color:#8c8}.job.fail{color:#f88}
-h3{margin:0 0 6px;border-bottom:1px solid #444;padding-bottom:4px}
-#grid{display:grid;grid-template-columns:1fr 1fr;gap:14px 20px;margin-top:10px;align-items:start}
-.pane{border:1px solid #444;border-radius:6px;padding:10px}
+#list{margin-top:0}
+#list th{position:sticky;top:0;background:var(--surface);z-index:1}
+#list tr[data-name]{cursor:pointer}
+#list tr[data-name]:hover{background:#262b31}
+#list tr.sel{background:#2d3a33}
+#selname{font-weight:normal;color:var(--warn);font-size:12px}
+
+/* ③ 脚本输出 */
+.outbox{margin-top:6px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface-2);padding:6px;max-height:45vh;overflow-y:auto}
+.outbox pre{margin:0;font-size:12px;color:#9cc4a8;white-space:pre-wrap}
+
+/* ④ 任务 */
 #jobs{margin-top:6px;max-height:40vh;overflow-y:auto;font-size:13px}
-.row{display:flex;gap:6px;align-items:center;margin-top:8px;flex-wrap:wrap}
-.row input[type=text]{flex:1;min-width:100px;width:auto}
-.lbl{white-space:nowrap}
-button{white-space:nowrap}
-.btns{margin-top:6px;display:flex;flex-wrap:wrap;gap:4px}
-.grp{margin-top:12px;color:#aaa}
-.sec{margin-top:10px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px}
-.st{color:#9ab;font-size:12px;font-weight:600;white-space:nowrap}
-.sec>.btns{flex-basis:100%}
-.sec.danger{border:1px solid #733;border-radius:6px;padding:6px 8px;background:rgba(120,40,40,.12)}
-.sec.danger .st{color:#f88}
-.outbox{margin-top:6px;border:1px solid #444;border-radius:4px;background:#181818;padding:6px;max-height:45vh;overflow-y:auto}
-.outbox pre{margin:0;font:12px monospace;color:#9c9;white-space:pre-wrap}
-.job{padding:2px 4px;cursor:pointer}
-.job.sel{background:#3a3a26}
+.job{padding:2px 4px;cursor:pointer;border-radius:3px}
+.job:hover{background:#262b31}
+.job.run{color:var(--warn)}
+.job.done{color:var(--ok)}
+.job.fail{color:var(--danger)}
+.job.sel{background:#2d3a33}
+
+/* 弹层内的局部排版 */
+#upbox .field{margin-top:8px}
+#upbox label{display:block;color:var(--ink-dim);font-size:12px}
+#upbox input[type=text],#upbox select{width:100%}
+#glbox textarea{font-family:var(--mono);font-size:13px}
+#taglist{display:flex;flex-wrap:wrap;gap:6px;max-width:70vw}
 .tagb{padding:4px 10px}
-input[type=checkbox]{accent-color:#6c6;width:15px;height:15px;margin:0;cursor:pointer}
-label.chk{display:flex;align-items:center;gap:4px;cursor:pointer}
+#apiTbl{font-size:13px}
+#apiTbl thead th{color:var(--ink-dim);text-align:left}
