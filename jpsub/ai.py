@@ -1,8 +1,8 @@
 """调用 OpenAI 兼容 API,翻译句子列表(原文 -> 中文译文)。
 
 提示词来自 --prompt / settings.PROMPT_FILE / 程序根 prompts/bb.txt
-(见 docs/cli.md 第 15 节);分批请求,译文以 dict 形式返回,由调用方写回
-segments.json。"""
+(见 archive/cli.md 第 15 节);分批请求,译文以 dict 形式返回,由调用方写回
+screens.json。"""
 
 from __future__ import annotations
 
@@ -213,9 +213,11 @@ def _chat(
                     },
                 )
                 if not quiet:  # 输出每次请求的 token 用量,便于排查异常消耗
+                    hit, miss, _ct = aiassist.split_tokens(u)
                     print(
-                        f"  tokens: prompt={u.get('prompt_tokens')} "
-                        f"completion={u.get('completion_tokens')} {u.get('completion_tokens_details') or ''}",
+                        f"  tokens: 输入 缓内{hit}/缓外{miss} "
+                        f"输出{u.get('completion_tokens')} "
+                        f"{u.get('completion_tokens_details') or ''}",
                         flush=True,
                     )
                 return content
@@ -642,17 +644,18 @@ def translate_texts_parallel(
     rep.close()
     if not quiet:  # token 消耗与价格估算(单价见 settings.PRICE_*,可在 .env 覆盖)
         us = [u for u in _USAGE[u0:] if u]
-        pt = sum(u.get("prompt_tokens", 0) for u in us)
-        hit = sum(
-            (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0) for u in us
-        )
-        ct = sum(u.get("completion_tokens", 0) for u in us)
+        hit = miss = ct = 0
+        for u in us:
+            h, m, c = aiassist.split_tokens(u)
+            hit += h
+            miss += m
+            ct += c
         cost = (
             hit * settings.PRICE_HIT
-            + (pt - hit) * settings.PRICE_IN
+            + miss * settings.PRICE_IN
             + ct * settings.PRICE_OUT
         ) / 1e6
-        print(f"token 消耗: 命中{hit} 未命中{pt - hit} 输出{ct} ≈¥{cost:.4f}")
+        print(f"token 消耗: 输入 缓内{hit}/缓外{miss} 输出{ct} ≈¥{cost:.4f}")
     if fails and fail_log:  # 失败句落盘,供用户提取关键词加进 glossary
         try:
             with open(fail_log, "a", encoding="utf-8") as f:

@@ -39,7 +39,7 @@ def _atomic_write(path: Path, obj) -> None:
 
 # ---------- 用量统计(持久化) ----------
 
-# 价格估算(人民币/百万 token):命中缓存 / 未命中输入 / 输出;可在 .env 覆盖
+# 价格估算(人民币/百万 token):缓内(命中缓存)输入 / 缓外(未命中)输入 / 输出;可在 .env 覆盖
 PRICE_HIT = settings.PRICE_HIT
 PRICE_IN = settings.PRICE_IN
 PRICE_OUT = settings.PRICE_OUT
@@ -51,18 +51,38 @@ def _empty_usage() -> dict:
         "prompt_tokens": 0,
         "completion_tokens": 0,
         "cached_tokens": 0,
+        "uncached_tokens": 0,
         "cost": 0.0,
     }
+
+
+def split_tokens(u: dict) -> tuple[int, int, int]:
+    """把一次请求的 usage 拆成 (缓内, 缓外, 输出) 三份 token 数。
+
+    缓内 = prompt_tokens_details.cached_tokens(OpenAI 结构,命中提示词缓存的输入),
+    缓外 = 输入里没命中的那部分。
+    """
+    pt = int(u.get("prompt_tokens") or 0)
+    hit = min(int((u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0), pt)
+    ct = int(u.get("completion_tokens") or 0)
+    return hit, pt - hit, ct
 
 
 def load_usage() -> dict:
     p = usage_path()
     data = _empty_usage()
+    raw: dict = {}
     if p.is_file():
         try:
-            data.update(json.loads(p.read_text(encoding="utf-8")))
+            raw = json.loads(p.read_text(encoding="utf-8"))
         except OSError, ValueError:
-            pass
+            raw = {}
+    if isinstance(raw, dict):
+        data.update(raw)
+    if "uncached_tokens" not in raw:  # 旧记录无该字段:由输入总数与缓存命中数反推
+        data["uncached_tokens"] = max(
+            int(data.get("prompt_tokens", 0)) - int(data.get("cached_tokens", 0)), 0
+        )
     return data
 
 
@@ -71,16 +91,15 @@ def record_usage(u: dict) -> None:
     if not u:
         return
     data = load_usage()
-    pt = int(u.get("prompt_tokens") or 0)
-    ct = int(u.get("completion_tokens") or 0)
-    hit = int((u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+    hit, miss, ct = split_tokens(u)
     data["calls"] = int(data.get("calls", 0)) + 1
-    data["prompt_tokens"] = int(data.get("prompt_tokens", 0)) + pt
+    data["prompt_tokens"] = int(data.get("prompt_tokens", 0)) + hit + miss
     data["completion_tokens"] = int(data.get("completion_tokens", 0)) + ct
     data["cached_tokens"] = int(data.get("cached_tokens", 0)) + hit
+    data["uncached_tokens"] = int(data.get("uncached_tokens", 0)) + miss
     data["cost"] = round(
         float(data.get("cost", 0.0))
-        + (hit * PRICE_HIT + (pt - hit) * PRICE_IN + ct * PRICE_OUT) / 1e6,
+        + (hit * PRICE_HIT + miss * PRICE_IN + ct * PRICE_OUT) / 1e6,
         6,
     )
     _atomic_write(usage_path(), data)
@@ -94,8 +113,9 @@ def usage_summary(data: dict | None = None) -> str:
     d = data or load_usage()
     pt = int(d.get("prompt_tokens", 0))
     hit = int(d.get("cached_tokens", 0))
+    miss = int(d.get("uncached_tokens", max(pt - hit, 0)))
     return (
-        f"调用 {d.get('calls', 0)} 次  输入 {pt}(命中 {hit} / 未命中 {pt - hit})  "
+        f"调用 {d.get('calls', 0)} 次  输入 {pt}(缓内 {hit} / 缓外 {miss})  "
         f"输出 {d.get('completion_tokens', 0)}  ≈¥{float(d.get('cost', 0.0)):.4f}"
     )
 

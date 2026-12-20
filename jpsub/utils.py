@@ -72,7 +72,7 @@ def marker_font(size: int):
 #   给人看的一行一条,格式 `时间 级别 [任务] 事件 k=v`;
 # - `logs/debug-YYYYMMDD.log`:`--debug` 的全流程事件,纯 JSONL(每行一个 JSON 对象),
 #   可直接 `jq` 过滤;大字段(OCR 原文、段落全文)只留长度/摘要/指纹,原文以工作目录
-#   的 `.jpsub/segments.json` 为准,日志不再重复存一份;
+#   的 `.jpsub/screens.json` 为准,日志不再重复存一份;
 # - `logs/debug/`:OCR 多帧拼接图,按保留期清理。
 # 目录可用 `JPSUB_LOG_DIR` 覆盖(验收脚本指到临时目录,测试噪音不进真实日志)。
 
@@ -178,7 +178,7 @@ def _truncate_long(text: str) -> str:
 def _truncate(v, depth: int = 0):
     """把事件里的大字段压成摘要:长文本留长度/首段/指纹,长列表留前 N 条。
 
-    OCR 原文与段落全文在工作目录里都有权威副本(`.jpsub/segments.json`),
+    OCR 原文与段落全文在工作目录里都有权威副本(`.jpsub/screens.json`),
     日志再存一遍只会让单行涨到几千字节,排查时反而看不清。
     """
     if isinstance(v, str):
@@ -248,6 +248,8 @@ def debug_ai_reply(
     except OSError:
         return
     u = usage or {}
+    pt = int(u.get("prompt_tokens") or 0)
+    hit = min(int((u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0), pt)
     dbg(
         {
             "stage": "ai",
@@ -255,7 +257,9 @@ def debug_ai_reply(
             "file": str(path),
             "chars": len(reply),
             "model": model,
-            "prompt_tokens": u.get("prompt_tokens"),
+            "prompt_tokens": pt,
+            "cached_tokens": hit,
+            "uncached_tokens": pt - hit,
             "completion_tokens": u.get("completion_tokens"),
             **(meta or {}),
         }

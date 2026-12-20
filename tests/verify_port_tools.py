@@ -229,7 +229,7 @@ def test_echo_blocks_write() -> None:
         ai._chat = saved
     check(
         "A10",
-        all(v == handoff.UNTRANSLATED_MARK for v in res.values()),
+        all(handoff.is_untranslated(v) for v in res.values()),
         "回显批记未译,不写原文当译文",
     )
 
@@ -285,12 +285,12 @@ def test_resume_skips_done() -> None:
         )
     finally:
         ai._chat = saved
-    failed = [k for k, v in r1.items() if v == handoff.UNTRANSLATED_MARK]
+    failed = [k for k, v in r1.items() if handoff.is_untranslated(v)]
     check("A11", failed == ["句3", "句4"], f"失败={failed}")
 
     cache = TranslationCache(tmpdir() / "c.json")
     for k, v in r1.items():
-        if v != handoff.UNTRANSLATED_MARK:
+        if not handoff.is_untranslated(v):
             cache.put(k, v)
     segs = [Segment(0, 1, s) for s in srcs]
     for s in segs:
@@ -390,7 +390,13 @@ def test_usage_persisted() -> None:
         data["prompt_tokens"] == 1000 and data["completion_tokens"] == 500,
         f"{data}",
     )
+    check(
+        "A13 缓内/缓外分开记",
+        data["cached_tokens"] == 200 and data["uncached_tokens"] == 800,
+        f"{data}",
+    )
     check("A19", "1000" in s and "500" in s, s.replace("\n", " / "))
+    check("A19 汇总标出缓内/缓外", "缓内 200" in s and "缓外 800" in s, s)
     # 费用:200*0.02 + (1000-200)*1.0 + 500*2.0 = 1804 /1e6
     expect_cost = (
         200 * aiassist.PRICE_HIT

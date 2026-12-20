@@ -116,7 +116,7 @@ BATCH_CHAR_TARGET = 1500  # 动态批大小:每批翻译的字符总量上限,�
 CENSOR_RESET = False  # 内容审查触发时清空对话历史重建上下文:True=payload 级审查的 API 用(组内命中 2 次自动清史);False=只查单句的 API,保留历史
 REASONING_EFFORT = "none"  # 关闭推理模型思考省输出 token:"none"=关闭;留空=不发送该参数(部分端点不认会报错)
 HISTORY_KEEP = 3  # 翻译对话历史保留最近几轮(不含 system);0=全保留。长对话每批重发全部历史,砍掉旧轮省 prompt token
-# token 单价(人民币/百万 token):命中缓存 / 未命中输入 / 输出。按所用端点的实际价格改这里
+# token 单价(人民币/百万 token):缓内(命中缓存)输入 / 缓外输入 / 输出。按所用端点的实际价格改这里
 PRICE_HIT = 0.02
 PRICE_IN = 1.0
 PRICE_OUT = 2.0

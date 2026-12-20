@@ -106,7 +106,11 @@ def main() -> int:
         utils.debug_ai_reply(
             reply,
             model="vm-1",
-            usage={"prompt_tokens": 11, "completion_tokens": 22},
+            usage={
+                "prompt_tokens": 11,
+                "completion_tokens": 22,
+                "prompt_tokens_details": {"cached_tokens": 4},
+            },
             meta={"images": 10, "last": "接着来 10 张图"},
         )
         files = sorted((logs / "debug").glob("ai-*.txt"))
@@ -123,6 +127,8 @@ def main() -> int:
             and row.get("file") == str(files[0])
             and row.get("chars") == len(reply)
             and row.get("prompt_tokens") == 11
+            and row.get("cached_tokens") == 4
+            and row.get("uncached_tokens") == 7
             and row.get("completion_tokens") == 22
             and row.get("images") == 10
             and row.get("model") == "vm-1",
