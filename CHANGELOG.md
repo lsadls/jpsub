@@ -1,18 +1,37 @@
 # Changelog
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
-本项目按构建号（程序内「更新」计数）发布，未发布变更归入 Unreleased。
+本项目按构建号（程序内「更新」计数）发布，变更按日期分节记录，不写版本号。
 
-## Unreleased
-
-### Added
-- **文档站按 perfect-docs 目标重构为四节子目录**：新增 `docs/index.md`（导航，Quick start 在前）、`docs/quick-start/`（网页/命令行两 mode）、`docs/learn/`（24 个概念按学习图排序、每概念一个稳定锚点、problem-first 弧）、`docs/guides/`（18 个按开发者搜索词命名的任务页）、`docs/reference/`（20 子命令 + `.env` 键 + 共享参数 + WorkDir 逐项 entry，锚点即导出名），另加 `docs/GLOSSARY.md`、`docs/docs-checks.md`。旧 17 篇文档保留为历史细节归档，页顶跳转规范页。
-- **文档自动检查 `tests/verify_docs.py`**：对齐 skill 的 5 项 CI 检查（links / cross-links / coverage / examples / redirects）。examples 从 bash 块提取 `jpsub` 子命令与 `--参数` 对 `jpsub/cli.py` 校验，代码改名即失败；cross-links 含「每个 Reference entry 链回 Learn」；`docs/urls.txt` 列全部页面与稳定锚点，`docs/urls.redirects.txt` 登记删去的扁平页去向。运行：`.venv/bin/python tests/verify_docs.py`。
+## 2026-12-20
 
 ### Fixed
-- 修正旧文档与代码的三处不一致并写入 Reference：`--max-chars` 实为 `MAX_CHARS` 配置项、`--merge-cap` 实为 `--cap`、`glossary`/`proofread` 的 `-o/--work` 必填。`docs/mask.md` 图片路径 `mask.png` → `comet/mask.png`。
+- **视觉整读的「重新OCR翻译」把自带译文再让文本 AI 重翻一遍**：`run --force` 把 `translate.force` 传给 `finish`，而视觉整读识别时已一次给出原文+译文，于是 90 条自带译文的段又被长文模式拆成 140 个单句全量重翻（日志 `logs/home-20261220.log` 21:17 段：`待翻译 0 句` 后 `长文模式:89 条原文拆成 140 个单句…并发翻译`，命中4736 未命中13563 token），并覆盖读图模型的译文。现 `pipeline.finish` 在 `req.extract.vision` 时把 `translate.force` 置 False：force 只重跑识别，自带译文算已译；视觉模型漏译的句子仍由 `has_pending` 兜底走文本翻译；OCR 路线的 `run --force` 保持全量重翻，`jpsub translate --force` 仍可显式重翻视觉产物。涉及 `jpsub/pipeline.py`、`tests/verify_pipeline.py`（A14 新增视觉整读两条：全已译不重翻、缺译句只兜底不重翻）、[docs/learn/07-视觉整读.md](docs/learn/07-视觉整读.md#vision)、[docs/learn/10-翻译与缓存.md](docs/learn/10-翻译与缓存.md#translation)。
+- **视觉整读块数对不上时重问不带图、错答留历史**：2026-12-20 日志（`logs/home-20261220.log`）里第 1–20 帧与第 11–20 帧连续「块数对不上，拆半重读」，失败回复 completion 2826–4893 token 且原样留在对话历史里，prompt 从 5722 涨到 23412。`vision._Reader._read_chunk` 现改为：失败往返整段从 `messages` 删掉后再重问（不错答示范、不涨 token），重问与首次一样带上同一批图（只发文字模型看不见画面只能复读）；`_drop_old_images` 从 `_ask` 挪到解析成功后，失败路径不再提前把上一批原图换成占位文本。涉及 `jpsub/vision.py`、`tests/verify_vision.py`（`test_split_retry` 改断言重问带 4 张图并新增两条历史清理检查）、[docs/learn/07-视觉整读.md](docs/learn/07-视觉整读.md#vision)。
+
+### Changed
+- **AGENTS.md 写明「每轮改动后直接 commit」由钩子自动跑 ruff/验收**：提交前闸门早已就位（`core.hooksPath .githooks` → `tools/precommit.py`，ruff format/check 定点修复 + 按 `MODULE_TESTS` 映射跑相关 `tests/verify_*.py`），但 AGENTS.md 只描述了闸门本身、没写工作方式，于是每轮改完仍会手工先跑一遍验收再提交。现「验收命令」新增一条：改动做完就 `git commit`，ruff 与相关验收由钩子自动跑，不手写一遍、不加 `--no-verify` / `JPSUB_SKIP_TESTS=1` 绕过，报错就修完重新 `git add` 再 commit 直到 `[pre-commit] ok`；同节的闸门说明补「已启用（仓库本地配置）」。涉及 `AGENTS.md`。
+- **视觉整读拆句交给读图模型，删本地 `split_translated` 后处理**：原先视觉整读产出后按本地拆句（`ExtractRequest.vision_split`、`--vision-split`/`--no-vision-split`）把整条译文切成单句段，模型看不到自己译文会被怎么切，长句还是拆不准。现 `prompts/vision.txt` 的输出契约改为「块内按句拆」：一屏多句就在同一块里输出多组原文/译文，拆句规则（按句末标点与引号边界拆、引号内不拆、去空白不足 4 字并入相邻句优先前句、合并超过 26 字仍分开）写进契约。`vision.parse_blocks` 返回每块句对列表 `[[(原文, 译文), ...], ...]`，`read_translate` 返回 `{帧下标: [(原文, 译文), ...]}`（无字帧是空列表）；`vision-cache.json` 改存逐帧句对列表，旧格式（整帧一条 `[原文, 译文]`）读时当成一句。`pipeline.vision_segments` 删除 `_attach_tr`/`bisect` 匹配与本地拆句：同帧多句用 `_distribute_dur` 按字数分该帧区间，相邻帧同句合并成段，并把自带译文写进翻译缓存；`run --vision` 后的体积统计与 `pending_texts` 兜底余下的漏译句不变。移除 `ExtractRequest.vision_split` 与 CLI 的 `--vision-split`/`--no-vision-split`（`jpsub/pipeline.py`、`jpsub/vision.py`、`jpsub/cli.py`）。涉及 `tests/verify_vision.py`（parse/read 返回结构、缓存新旧格式、多句帧 `test_multi_sentence_frame`、删 `test_attach_tr`）、[docs/learn/07-视觉整读.md](docs/learn/07-视觉整读.md#vision)、[docs/learn/11-长句三态.md](docs/learn/11-长句三态.md#long-sentences)、[docs/reference/术语与字幕整理.md](docs/reference/术语与字幕整理.md#split)。
+- **视觉整读的输出标记改用单字母省 token**：每帧输出里除正文外的汉字（「原:」「译:」「空」）都是白花 token。契约改为 `S:` 原文、`T:` 译文、`0` 表示这一帧没有字幕，并要求除正文外只用这些标记与最少换行（不写多余空格、不用全角冒号）；解析的正则同时认新单字母与旧汉字写法（`原/原文/译/译文/空/无字幕/0`），旧缓存不受影响。`_batch_note` 与重问提示同步改短标记（`jpsub/vision.py`、`prompts/vision.txt`）。附带修一处 `pipeline._flush`（`jpsub/pipeline.py:488`）仍按单句对解包 on_batch 值、与新句对列表契约不符会写坏缓存的问题，并补 `tests/verify_vision.py` 的 `test_vision_segments_flush` 与 on_batch 回调断言；验收 `tests/verify_vision.py` 72 passed、`tests/verify_pipeline.py` 236 项、`tests/verify_docs.py`、`ruff` 全过。
+
+## 2026-12-13
+
+### Fixed
+- **投稿被拒时只剩一个错误编号，定时余量看不见**：`bili._safe_response_status` 只回 `code`/`OK`，B 站 把拒稿原因放在 `message` 里，于是 2026-12-13 sm39570116 那次投稿只留下 `{'code': 21173}`，无从判断是定时、标签还是分区。现保留 `message`（压平空白、截断 200 字，接口文案不含 cookie），报错与日志直接给出原因。另在提交前新增 `upload.report_delay()`，打印「定时距提交剩多少秒」——`apply_delay` 的基准是开传时刻，线路探测 + 上传 + 封面会吃掉几秒到几十秒，那次填 7200 秒、提交时只剩 7194 秒。**只报数、不改用户选的定时**：`DELAY_MIN` 仍是 5 分钟、只用于越界提示。`21173` 随后由 2026-12-13 06:55 那次投稿的 `message` 证实为「发布时间离当前时间必须≥2小时且≤15天」——那条限制属于旧提交接口 `/x/vu/web/add`，见下一条 v3 迁移。涉及 `jpsub/bili.py`、`jpsub/upload.py`、`jpsub/web/home.html`、`docs/reference/投稿与用量.md`；验收 `tests/verify_upload_local.py` 新增 `report_delay` 两条（报 7194 秒且不改 `data.dtime`、0 不输出），`verify_upload_local` 21 项、`verify_bili_vendor`、`verify_docs` 全过。
+- **占位形态收敛成唯一一种 `[[原句]]`，修「夹着占位块的译文被当成已翻译」**：原先 `[[未译]]`（整条没译）、`[[原句]]`（长文单句失败）、`[[原文]]`（整条一句没译成）三种占位并存，`handoff.is_bad_tr` 只按固定标记判，于是「译甲[[マジ?]]译乙」这种夹着本条原文的译文被判成已翻译，续翻不补、字幕里直接漏出日文。现在删掉 `handoff.UNTRANSLATED_MARK`，新增 `orig_mark(src)`/`is_placeholder`/`has_own_placeholder(text, src)`：占位块里放的就是该条原文，`is_untranslated` = 空或整段占位，`is_bad_tr(text, src=None)` 追加「夹着本条原文或其某一句的占位块」判据。`pending_texts`/`resolve`/`cache.get`/`pipeline`（`_persist`、`long_translate`、`expand_long_segments`、缓存种子、`_on_item`）/`home` 未译计数/`edit` 的读写（新增 `unt` 字段）全部改成 src 感知；`ai.py` 失败处一律写 `orig_mark(src)`，`_finish` 把模型按契约写的 `[[未译]]` 归一成 `[[原句]]`；前端 `jpsub/web/edit.js` 去掉写死的 `'[[未译]]'`，改用 `r.unt` + `MARK(src)`（`jpsub/handoff.py`、`jpsub/pipeline.py`、`jpsub/ai.py`、`jpsub/cache.py`、`jpsub/edit.py`、`jpsub/home.py`、`jpsub/web/edit.js`、`jpsub/web/edit.html`）。文档 [docs/learn/10-翻译与缓存.md](docs/learn/10-翻译与缓存.md#placeholders)「三种占位」改为「占位只有一种」，01/11/14 三页同步。
+- **拆句拆出两三字闪现字幕**：`マジ?それってお誘い?` 会拆成「真的吗？」「那是邀请？」两条各 0.5 秒的字幕，读不了也翻译不好。新增 `handoff.merge_short_sents(parts)`：去空白后不足 `MERGE_MIN_CHARS=4` 字的句子并入相邻句（同长优先前句），合并后超过 `MERGE_MAX_CHARS=26` 字时宁可仍分开；只按日文侧合并——译文侧合并试过并撤回，会把「拓也！」这类独立感叹句并进下一句。在 `split.split_translated`、`pipeline.long_translate`、`expand_long_segments`、`edit._read_rows` 的 `split_sents` 之后统一调用，保证缓存键一致（`jpsub/handoff.py`、`jpsub/split.py`、`jpsub/pipeline.py`、`jpsub/edit.py`）。文档 [docs/learn/11-长句三态.md](docs/learn/11-长句三态.md#long-sentences) 与 [`split`](docs/reference/术语与字幕整理.md#split) 补阈值说明；`tests/verify_split.py` 样本改成长句并新增碎句合并用例（43 项）。
+
+### Added
+- **投稿提交改走 v3：定时下限回到创作中心页面的 5 分钟**：旧提交接口 `/x/vu/web/add` 对 `dtime` 一律要求「距提交 ≥2 小时」（`message` 原文「发布时间离当前时间必须≥2小时且≤15天」），而创作中心投稿页同一开关写的是「最早 ≥5 分钟」——页面走的是 `/x/vu/web/add/v3`。`bili.submit_web` 现改打 v3 并显式带毫秒 `t` 与 `csrf`，payload 与旧接口同构（upos 的 `filename` 在 `videos[]`，`upload_file` 已填）。实测 2026-12-13 用 `--delay 3600`提交成功（BV1CvyMz4E9B，`dtime` +3594 秒），证明 5 分钟下限由 v3 承载、`DELAY_MIN` 取 5 分钟与页面一致。涉及 `jpsub/bili.py`、`jpsub/upload.py`、`tests/verify_bili_parity.py`（提交请求 URL 不参与逐字段对拍，表单仍全比）、`docs/bili-maintenance.md`「有意改写」、`docs/learn/18-投稿.md`、`docs/reference/投稿与用量.md`；验收 `verify_bili_vendor`、`verify_bili_parity`、`verify_upload_local`、`verify_docs` 全过。
+- **拆句与翻译分离：本地 `jpsub split <work>` + 视觉整读自动拆句**：新增 `handoff.split_tr`（中文句末切句，碎标点并入前句）与 `jpsub/split.py` 的 `split_translated(segs)`——复用 `pipeline._distribute_dur`，判据改为「引号原子 + 单调对齐」：原文等数是特例，原子不足则整条保留（`skipped`），原子富余用单调 DP 按累计字数比例归属（`aligned`），切点不进引号、不改动译文字符；原先的等数判据会漏掉译文比原文多句的整屏段。返回 `segments/expanded/skipped/sentences/aligned` 统计。`jpsub split <work> [--dry-run]` 读 `segments.json` 后拆句、有变化才写回并自动备份（R2），dry-run 只打印。`ExtractRequest.vision_split`（默认开，CLI 显式 `--no-vision-split` 关闭）让视觉整读产出后本地拆成单句段，整条与单句译文映射都进缓存。新增 `tests/verify_split.py`（38 项：切句/引号原子与单调对齐/拼接还原/时间/跳过/幂等/零时长边界/122 字整条样本/CLI 三类统计与 orig 不变），`verify_pipeline.py` 231 项全过；文档术语页 entry、概念页说明与 `urls.txt` 锚点同步。
 
 ## 2026-12-12
+
+### Added
+- **ruff 接入 + pre-commit 闸门**：`pyproject.toml` 加 `[tool.ruff]`（py314/88）与 `ignore = ["PLW1510"]`（子进程调用普遍自己判 returncode），`ruff==0.17.7` 进 dev 依赖，全仓 `ruff format` + `ruff check --fix` 后零告警；`jpsub/bili.py` 因 vendored AST 必须与 fixture 一致（R12）整文件排除在 lint 外。`tools/precommit.py` + `.githooks/pre-commit`（`git config core.hooksPath .githooks` 启用）在提交前对暂存 Python 文件跑 `ruff format` / `check --fix`（修不掉的拦住、已修内容自动 `git add`），再按 `MODULE_TESTS` 映射只跑相关 `tests/verify_*.py`（未映射的 `jpsub/*.py` 回退 `verify_pipeline.py`；不跑会真上传的 `smoke_upload_cli`；缺 numpy 时跳过 `verify_deman_split`）。绕过：`git commit --no-verify` 或 `JPSUB_SKIP_TESTS=1`。顺带修 `verify_bili_vendor.py`：`probe` / `upload_file` 的护栏改造早于清单更新，从 RETAINED 移入 MODIFIED（否则 38 项里 2 项恒红）。
+- **工程技能接入：本地 issue tracker、triage 标签、领域文档约定**：`AGENTS.md` 末尾加 `## Agent skills` 块，Docs Index 加 `docs/agents/` 入口。新增三份约定：`docs/agents/issue-tracker.md`（`.scratch/<feature>/` 的 spec 与 ticket 布局、`Status:`/`Blocked by:` 行、wayfinder 的 claim/resolve 流程）、`docs/agents/triage-labels.md`（五个标签字符串与角色映射）、`docs/agents/domain.md`（探查前读 `docs/GLOSSARY.md` 与 `docs/learn/`，按 perfect-docs 的一 home 规则落笔，`docs/adr/` 缺失时静默跳过）。`docs/GLOSSARY.md` 补 10 条字幕与翻译术语（原视频、段、原文、译文、屏、打码条目、长文模式、单句段、续翻、重翻），并注明 `output/<条目>/` 的 `<条目>` 只是路径占位符。`.gitignore` 忽略 `.scratch/`。`docs/agents/` 同时纳入文档检查：`tests/verify_docs.py` 的 CANON 子目录加 `agents`，`docs/urls.txt` 登记 3 页与 4 个锚点。涉及 `AGENTS.md`、`docs/GLOSSARY.md`、`docs/agents/`、`docs/urls.txt`、`tests/verify_docs.py`、`.gitignore`；验收 `tests/verify_docs.py` 五项全过。
+- **文档站按 perfect-docs 目标重构为四节子目录**：新增 `docs/index.md`（导航，Quick start 在前）、`docs/quick-start/`（网页/命令行两 mode）、`docs/learn/`（24 个概念按学习图排序、每概念一个稳定锚点、problem-first 弧）、`docs/guides/`（18 个按开发者搜索词命名的任务页）、`docs/reference/`（20 子命令 + `.env` 键 + 共享参数 + WorkDir 逐项 entry，锚点即导出名），另加 `docs/GLOSSARY.md`、`docs/docs-checks.md`。旧 17 篇文档保留为历史细节归档，页顶跳转规范页。
+- **文档自动检查 `tests/verify_docs.py`**：对齐 skill 的 5 项 CI 检查（links / cross-links / coverage / examples / redirects）。examples 从 bash 块提取 `jpsub` 子命令与 `--参数` 对 `jpsub/cli.py` 校验，代码改名即失败；cross-links 含「每个 Reference entry 链回 Learn」；`docs/urls.txt` 列全部页面与稳定锚点，`docs/urls.redirects.txt` 登记删去的扁平页去向。运行：`.venv/bin/python tests/verify_docs.py`。
 
 ### Changed
 - **日志瘦身：按天分文件、一行一条、大字段摘要（`logs/home.log` 871 KB → 约 80 KB）**：实测 6104 行
@@ -36,9 +55,10 @@
   一行、长文本摘要、traceback 头尾、进度/噪音判定、轮转与过期清理）
 - **投稿登录态不再派生 `data/cookies.json`：`.env` 的 `BILI_COOKIE` 直接进 `bili.py`**：原先每次投稿都要把 `.env` 那一行解析成 `data/cookies.json`（`upload.sync_cookie_file` + `bili_login.save_cookies`），`bili.BiliBili.login` 只认文件路径。现 `bili_login.cookie_doc()` 在内存里组装同样的文档，`BiliBili.login` 额外接受 dict（传字符串路径时仍是上游行为，外部脚本不受影响），`upload.cookie_doc()` 直接传；`save_login` 只写 `.env`。涉及 `jpsub/bili.py`、`jpsub/bili_login.py`、`jpsub/upload.py`、`jpsub/settings.py`、`.env.example`、`jpsub/web/home.html`；文档 [docs/upload.md](docs/upload.md)、[docs/settings.md](docs/settings.md)、[docs/cli.md](docs/cli.md) §16、[docs/home.md](docs/home.md)、[docs/bili.md](docs/bili.md)；验收 `tests/verify_webapp.py` 的 A5 登录组
 - **A3 端点快照不再钉整页字节/二进制哈希**：`tests/verify_webapp.py` 原先对 `GET /` 存 `[len, sha256]`、对 `GET /video` 也存哈希，改一行文案就要手改 fixture，红了也看不出改了什么。现 `GET /` 退出 golden，改由 A4 断言渲染骨架（`<!doctype html>`、`<title>`、`/web/<页>.css|.js`）与 `Content-Type`；二进制响应按 `file` 字段与 fixture 逐字节比对；`hashlib` 与 `sha_len` 分支从该脚本移除。涉及 `tests/verify_webapp.py`、`tests/fixtures/webapp_golden/*/responses.json`
-
 - **文档站收敛：删除 `docs/index.md`，旧文档正文移到仓库根 `archive/`**：导航迁入仓库根 `AGENTS.md` 的 Docs Index（不再维护第二份索引）；16 篇旧文档正文 git mv 到仓库根 `archive/`，`docs/` 根留一行跳转桩，保住 AGENTS 红线里的 `docs/cli.md` 等链接；`docs/readme.md` 去归档横幅恢复为概览页。同步 `tests/verify_docs.py`（CANON 去 index、readme 归规范页）与 `docs/urls.redirects.txt`（21 条离开清单的页面/锚点登记到 AGENTS 或 archive）。
+
 ### Fixed
+- **`AGENTS.md` 指针改指当前 docs 页**：R1–R13、场景→落点表、验收命令里 14 处链接原先指向 `docs/` 根的一行跳转桩（`cli.md`/`mask.md`/`workdir.md`/`settings.md`/`webapp.md`/`home.md`/`bili.md`/`install.md`），部分桩又指向 `archive/` 历史正文，agent 顺着红线走会读到旧说法。现统一改指 `docs/learn/*` 概念页（带稳定锚点）与 `docs/reference/*`、`docs/web-protocol.md`、`docs/bili-maintenance.md`。Docs Index 补分支触发词：learn 逐条列 00–23、guides 逐条列 18 个任务、reference 列子命令分组，并注明 `archive/` 仅历史。顺带修表格里 `*.html|css|js` 的裸竖线（会截断 Markdown 表格）。验收：`tests/verify_docs.py` 五项全过；`AGENTS.md` 27 个相对链接的文件与锚点逐个校验存在。
 - **`--debug` 下打码失败会崩在日志调用上，真实原因被顶掉**：`mask.py` 的失败分支写的是
   `utils.dbg(f"打码 ffmpeg 失败…")`（传字符串），而 `dbg` 按 `evt.items()` 处理 dict，`--debug` 一开
   就抛 `AttributeError`，ffmpeg 的返回码与 stderr 尾部全丢。现 `dbg` 兼容字符串（包成 `{"msg": …}`）、
@@ -50,12 +70,14 @@
   往 `logs/home.log` 里塞 `[ok  ] A6 …`、`验收子进程`、`/tmp/pagejs-home-*`（实测约 150 行）。现
   日志目录走 `JPSUB_LOG_DIR`，`tests/verify_webapp.py` 与 `tests/verify_home_timeline.py` 指到临时目录
 - **主页投稿弹窗:填好的标题被异步预填覆盖，提交上去的是 info.txt 日文原标题**：`openUpload()` 先显示空表单、再 `await fetch('/upload-meta')`，回来后无条件 `t.value=j.title` —— 用户在等待期间输入的标题/简介/标签会被整块覆盖。实测 2026-12-12 那次投稿：弹窗里填的是中文标题，`/upload` 收到的 `title` 却是 `AIで拓也さんに爆弾魔の尋問を任せた`（`logs/home.log`），B 站 上成了「前缀+日文原文」，只能事后手动改。现改为加载期间禁用弹窗表单（`upLoading`，提交前也拦一次）、填值走 `fill()` 只填空框，并在标题下新增「最终视频标题」实时预览（前缀+标题，截 80 字，与服务端拼接一致），提交时状态行同样带出最终标题。文档 [docs/upload.md](docs/upload.md)；验收 `tests/verify_page_js.py` 新增 `check_home_upload_prefill`（并更新 home 页面 golden 哈希）
-- **投稿「定时发布」填了没用：短延迟被静默丢弃，稿件按立即发布处理**：`upload()` 把 `--delay` 交给 `bili.Data.delay_time`，而它只在 `dtime - now > 7200` 秒时生效、否则什么都不做也不报错（vendored 上游原样逻辑），于是 `--delay 3600`（文档示例就是这个值）等于 0，直接立即发布 —— 实测 2026-12-12 那次投稿 `delay=3600`，B 站 稿件 `ctim末符号按引号外就地拆。合法嵌套（全配对）整段保留，别处漏闭不误伤合法嵌套，拆句后闭引号不二次切出伪短句。原有「漏闭引号」「引号内多句保留」等行为逐项不回归。文档 [docs/cli.md](docs/cli.md) §12；验收 `tests/verify_pipeline.py` A10 新增 7 项
+- **投稿「定时发布」填了没用：短延迟被静默丢弃，稿件按立即发布处理**：`upload()` 把 `--delay` 交给 `bili.Data.delay_time`，而它只在 `dtime - now > 7200` 秒时生效、否则什么都不做也不报错（vendored 上游原样逻辑），于是 `--delay 3600`（文档示例就是这个值）等于 0，直接立即发布 —— 实测 2026-12-12 那次投稿 `delay=3600`，B 站 稿件按立即发布处理。
+现 `upload.apply_delay()` 直接写 `data.dtime`（不经 `Data.delay_time`）：`delay` 为 0 表示立即发布，其余按「现在 + delay」落 `dtime`；B 站 创作中心可选范围是 5 分钟 ~ 15 天，超出只打提示、不拦。投稿后 `remote_dtime()` 回读稿件 `dtime`，`check_delay()` 没排上时按「超出范围」与「范围内仍被忽略」两种原因打警告，不再静默。涉及 `jpsub/upload.py`；验收 `tests/verify_upload_local.py` 的 `DelayTest`（3600 秒写进 `data.dtime`、0 表示立即）。
+- 修正旧文档与代码的三处不一致并写入 Reference：`--max-chars` 实为 `MAX_CHARS` 配置项、`--merge-cap` 实为 `--cap`、`glossary`/`proofread` 的 `-o/--work` 必填。`docs/mask.md` 图片路径 `mask.png` → `comet/mask.png`。
 
 ### Removed
 - **`.env` 的 `BILIUP_COOKIE` 键**：登录态只剩 `BILI_COOKIE` 一处，不再需要「派生文件路径」。旧 `.env` 里残留该键无副作用（不读、不报错）；涉及 `jpsub/settings.py`、`.env.example`
-
 - **`docs/index.md`**：导航职责并入 AGENTS.md 的 Docs Index，页面与 5 个稳定锚点已在 `docs/urls.redirects.txt` 登记永久去向
+
 ## [Unreleased]
 
 ### Added
@@ -82,16 +104,7 @@
   与新增的 `#toast`、顶部状态条一致。
 
 ### Fixed
-- **`--debug` 下打码失败会崩在日志调用上，真实原因被顶掉**：`mask.py` 的失败分支写的是
-  `utils.dbg(f"打码 ffmpeg 失败…")`（传字符串），而 `dbg` 按 `evt.items()` 处理 dict，`--debug` 一开
-  就抛 `AttributeError`，ffmpeg 的返回码与 stderr 尾部全丢。现 `dbg` 兼容字符串（包成 `{"msg": …}`）、
-  该调用点改传结构化事件。验收 `tests/verify_logs.py` 的「dbg 接受字符串」
-- **一条事件被多行字段劈成多行日志**：`操作 /upload:{…'desc': '第一行\n第二行'…}` 原样落盘后，从第二行起
-  没有时间戳前缀（实测 18 行），按行过滤会丢数据。现所有值经 `utils._short()` 压成一行（换行转 `⏎`、
-  超长记字数）。验收 `tests/verify_logs.py` 的「多行值转 ⏎ 不劈行」「日志行宽受控」
-- **验收脚本把测试噪音写进真实日志**：`home.py` 的日志路径写死项目根，跑一次 `verify_webapp.py` 就
-  往 `logs/home.log` 里塞 `[ok  ] A6 …`、`验收子进程`、`/tmp/pagejs-home-*`（实测约 150 行）。现
-  日志目录走 `JPSUB_LOG_DIR`，`tests/verify_webapp.py` 与 `tests/verify_home_timeline.py` 指到临时目录
+- **长文拆句：OCR 引号错乱不再切出极短句/大段**：`handoff.split_sents` 原先遇到多余闭引号（OCR 漏开引号，如「馬鹿」死ね」死刑」）也当分句点，把 `死ね`/`死刑` 切成 2~3 字极短句；外层漏闭、内层占用唯一闭引号的嵌套引号又让内层整段不拆，实测 sm46329856 拆出 118 字大段。现改为类型感知的单次栈配对（`「`↔`」`、`『`↔`』`），同源产出两套判据：多余闭引号不计深度也不切句；配不到闭引号的开引号不计深度、其句末符号按引号外就地拆。合法嵌套（全配对）整段保留，别处漏闭不误伤合法嵌套，拆句后闭引号不二次切出伪短句。原有「漏闭引号」「引号内多句保留」等行为逐项不回归。文档 [docs/cli.md](docs/cli.md) §12；验收 `tests/verify_pipeline.py` A10 新增 7 项
 - **自动敏感词打码：含位置版路径漏掉一屏里下方各行的敏感词**：`_anchor` 拿到整屏全部 OCR 行后只返回坐标最靠上的一行（按 `(y, x)` 取最小），同一屏第 2 行之后的命中行整行丢弃；算法路径 `_vote_lines` 本来就逐行保留，两条路径行为不一致。实测「AIで拓也さんに爆弾魔の尋問を任せた」（sm46329856）84~123.5s 那一屏第 2 行的「雄膣/穴/精液」出了框，第 4 行的「肛門」没有框。现 `_anchor` 收齐所有满足 `_in_text` 核对的命中行，`detect` 全部交给 `_word_boxes` 逐行切框（同一批 rows，不额外消耗 OCR 额度）。文档 [docs/mask.md](docs/mask.md)；验收 `tests/verify_sensitive_words.py` 的 `check_anchor_keeps_all_lines`
 - **关页时的自动保存可能被浏览器取消**：`mkAutosave` 的 `pagehide` 那次 `flush()` 走普通 `fetch`，导航一开始
   请求就被丢弃（页面上却已经清掉 dirty）。现 `saveFn(auto, {keepalive})` 透传到 `fetch` 的 `keepalive`
