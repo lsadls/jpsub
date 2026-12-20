@@ -458,6 +458,36 @@ def test_history_images_dropped(tmp: Path) -> None:
     )
 
 
+def test_batch_retry_success(tmp: Path) -> None:
+    """整批首次不合格、不带图重排成功:只留本批图+最终回答,错答与纠正提示不留历史。"""
+    paths = make_frames(tmp, 8)
+    one = "原: あ\n译: 啊"
+    four = "\n\n".join([one] * 4)
+    chat, calls = _fake_chat([1], ["乱答一气", four, four])
+    old_b = settings.VISION_BATCH_IMAGES
+    settings.VISION_BATCH_IMAGES = 4
+    try:
+        got = vision.read_translate(paths, {}, quiet=True, chat=chat)
+    finally:
+        settings.VISION_BATCH_IMAGES = old_b
+    check(
+        "批重排:首轮 4 图、重排 0 图、下一批仍 4 图",
+        [c["images"] for c in calls] == [4, 0, 4],
+        str([c["images"] for c in calls]),
+    )
+    check(
+        "重排请求 max_tokens 也按图数放大",
+        calls[1]["max_tokens"] == settings.MAX_OUTPUT_TOKENS * 4,
+        str(calls[1]["max_tokens"]),
+    )
+    check("重排成功后 8 帧回填", sorted(got) == list(range(8)), str(sorted(got)))
+    check(
+        "重排成功后错答与纠正提示不留历史",
+        not any("乱答一气" in h or "不合格" in h for h in calls[2]["history"]),
+        str(calls[2]["history"]),
+    )
+
+
 def test_batch_fallback(tmp: Path) -> None:
     """4 张一批;整批不合格先不带图重排一次,仍不合格则这一批逐帧单发,下一批回到整批。"""
     paths = make_frames(tmp, 8)
@@ -900,6 +930,7 @@ def main() -> int:
             ("conc", test_concurrency),
             ("hist", test_history_images_dropped),
             ("fb", test_batch_fallback),
+            ("rt", test_batch_retry_success),
         ):
             sub = tmp / name
             sub.mkdir(exist_ok=True)

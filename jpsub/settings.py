@@ -85,7 +85,7 @@ VISION_QUALITY = 90  # 需要重编码时的 JPEG 质量
 # 对话数:1=整篇同一个对话(术语/剧情最连贯);>1 把关键帧按顺序切成 N 段并行,各自一个对话,
 # 只提速不改顺序,段与段之间不共享上下文(术语靠术语表与提示词保证)
 VISION_CONCURRENCY = 1
-VISION_HISTORY_IMAGES = 1  # 对话里保留原图的历史批数,更早的批换成占位文本省 token
+VISION_HISTORY_IMAGES = 1  # 对话里保留原图的历史批数(1 批=一条含图消息,即 VISION_BATCH_IMAGES 帧),更早的批换成占位文本省 token
 VISION_BATCH_IMAGES = (
     4  # 每次请求带几张图(帧)为一批:省历史重发;批不合格自动退回逐帧单发
 )

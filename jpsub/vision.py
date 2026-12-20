@@ -508,6 +508,7 @@ class _Reader:
             )
         mark = len(self.messages)
         pairs, err = _check_batch(self._ask(content, n_images=n), n)
+        retried = False
         if pairs is None:
             fix = (
                 f"你上面的输出不合格:{err}。不要再看图,按上面的读图契约把这 {n} 张图重新输出一遍:"
@@ -516,7 +517,10 @@ class _Reader:
             pairs, err = _check_batch(
                 self._ask([{"type": "text", "text": fix}], n_images=n), n
             )
+            retried = True
         if pairs is not None:
+            if retried:  # 重排成功:错答与纠正提示不留历史(否则白花 token、示范错格式)
+                self.messages[mark:] = [self.messages[mark], self.messages[-1]]
             # 成功才把较早批次的图换成占位:重试要靠上一条带图消息
             _drop_old_images(self.messages, max(1, settings.VISION_HISTORY_IMAGES))
             return list(pairs)
