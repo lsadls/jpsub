@@ -559,6 +559,26 @@ def test_auto_name_candidates() -> None:
     check("A16", not any(len(c) > 12 for c in cands), "无长句候选")
 
 
+def test_chat_body_capped() -> None:
+    """请求体必须有输出封顶(max_tokens):整屏字幕远达不到 1000 token,不封顶会让长篇解释按输出价计费。"""
+    old = settings.MAX_OUTPUT_TOKENS
+    try:
+        settings.MAX_OUTPUT_TOKENS = 1000
+        body = ai._chat_body({"model": "m"}, [{"role": "user", "content": "x"}], 0.3)
+        check(
+            "请求体输出封顶 max_tokens",
+            body.get("max_tokens") == 1000
+            and body.get("temperature") == 0.3
+            and body.get("model") == "m",
+            str(body),
+        )
+        settings.MAX_OUTPUT_TOKENS = 0
+        body = ai._chat_body({"model": "m"}, [], 0.0)
+        check("输出上限设 0 时不发该参数", "max_tokens" not in body, str(body))
+    finally:
+        settings.MAX_OUTPUT_TOKENS = old
+
+
 def main() -> int:
     test_shift_jis_no_bom()
     test_prefix_fragments_merge()
@@ -575,6 +595,7 @@ def main() -> int:
     test_resume_skips_done()
     test_proofread_keeps_timeline()
     test_usage_persisted()
+    test_chat_body_capped()
     test_html_error_readable()
     test_env_profile_config()
     test_auto_name_candidates()

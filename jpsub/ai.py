@@ -140,6 +140,22 @@ def _is_censored_error(err: Exception) -> bool:
     return any(p.lower() in text for p in _CENSOR_PATTERNS)
 
 
+def _chat_body(cfg: dict, messages: list[dict], temperature: float) -> dict:
+    """一次 /chat/completions 请求体:输出封顶与推理强度按配置带上。"""
+    body: dict = {
+        "model": cfg["model"],
+        "temperature": temperature,
+        "messages": messages,
+    }
+    if (
+        settings.MAX_OUTPUT_TOKENS
+    ):  # 输出封顶:整屏字幕用不到 1000 token,防模型长篇解释按输出价烧钱
+        body["max_tokens"] = settings.MAX_OUTPUT_TOKENS
+    if settings.REASONING_EFFORT:  # 关闭推理模型思考,省输出 token
+        body["reasoning_effort"] = settings.REASONING_EFFORT
+    return body
+
+
 def _chat(
     messages: list[dict],
     cfg: dict,
@@ -157,13 +173,7 @@ def _chat(
     对话上下文里继续,配合服务商 prompt cache 省去重复前缀的开销。
     """
     url = cfg["api_base"].rstrip("/") + "/chat/completions"
-    body: dict = {
-        "model": cfg["model"],
-        "temperature": temperature,
-        "messages": messages,
-    }
-    if settings.REASONING_EFFORT:  # 关闭推理模型思考,省输出 token
-        body["reasoning_effort"] = settings.REASONING_EFFORT
+    body = _chat_body(cfg, messages, temperature)
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode(),

@@ -115,6 +115,9 @@ BATCH_CHAR_TARGET = 1500  # 动态批大小:每批翻译的字符总量上限,�
 # 翻译并发数已改为按原文总字数动态计算(ai.calc_concurrency):3792字→16,5230字→24,钳制 8~32
 CENSOR_RESET = False  # 内容审查触发时清空对话历史重建上下文:True=payload 级审查的 API 用(组内命中 2 次自动清史);False=只查单句的 API,保留历史
 REASONING_EFFORT = "none"  # 关闭推理模型思考省输出 token:"none"=关闭;留空=不发送该参数(部分端点不认会报错)
+MAX_OUTPUT_TOKENS = (
+    1000  # 单次回答输出上限(max_tokens):整屏字幕远达不到 1000 token;0=不发送该参数
+)
 HISTORY_KEEP = 3  # 翻译对话历史保留最近几轮(不含 system);0=全保留。长对话每批重发全部历史,砍掉旧轮省 prompt token
 # token 单价(人民币/百万 token):缓内(命中缓存)输入 / 缓外输入 / 输出。按所用端点的实际价格改这里
 PRICE_HIT = 0.02
