@@ -13,7 +13,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from . import aiassist, settings
+from . import aiassist, settings, utils
 from .progress import Reporter
 
 # 提示词是与 .env / glossary.txt 同类的程序根目录资源:用户可直接编辑,不做成包内
@@ -184,6 +184,34 @@ def _chat(
                 u = data.get("usage") or {}
                 _USAGE.append(u)  # 累计每次请求用量,供外部统计
                 aiassist.record_usage(u)  # 同时持久化,重启后仍可查询
+                last = messages[-1] if messages else {}
+                body = last.get("content")
+                is_list = isinstance(body, list)
+                utils.debug_ai_reply(
+                    content,
+                    model=str(cfg.get("model") or ""),
+                    usage=u,
+                    meta={
+                        "images": (
+                            sum(
+                                1
+                                for c in body
+                                if isinstance(c, dict) and c.get("type") == "image_url"
+                            )
+                            if is_list
+                            else 0
+                        ),
+                        "last": (
+                            " ".join(
+                                str(c.get("text", ""))
+                                for c in body
+                                if isinstance(c, dict) and c.get("type") == "text"
+                            )
+                            if is_list
+                            else str(body or "")
+                        )[:160],
+                    },
+                )
                 if not quiet:  # 输出每次请求的 token 用量,便于排查异常消耗
                     print(
                         f"  tokens: prompt={u.get('prompt_tokens')} "
@@ -380,9 +408,9 @@ def translate_texts_parallel(
     """分组并发翻译:按时间轴顺序切成 concurrency 个连续块,每组一个独立
     多轮对话(共享组内上下文+system 前缀命中 prompt cache),组内小批多行
     请求(每批 group_batch 句,省前缀重复 token);批失败回退逐句重试,
-    单句失败只丢一句,记 UNTRANSLATED_MARK,不连累其他句。
+    单句失败只丢一句,记 [[原句]] 占位,不连累其他句。
     refuse_fix=False:缺行/拒译句不补问(补问轮要整段重发历史),直接记
-    UNTRANSLATED_MARK 留给续翻,长文模式用它省 token。
+    [[原句]] 占位 留给续翻,长文模式用它省 token。
     fail_log:传入文件路径时,本轮所有失败句(拒译/乱码/缺行)追加写入,
     一句一行,供用户提取关键词加进 glossary。
     额度耗尽类错误终止整个任务。"""
@@ -392,7 +420,7 @@ def translate_texts_parallel(
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    from .handoff import UNTRANSLATED_MARK, is_junk_tr
+    from .handoff import is_junk_tr, is_untranslated, orig_mark
 
     GROUP_BATCH = group_batch  # 组内每次请求带的句子数
 
@@ -430,7 +458,7 @@ def translate_texts_parallel(
     groups = [items[i : i + size] for i in range(0, total, size)]
 
     def _send(msgs: list[dict], srcs: list[str]) -> list[str]:
-        """发一个多行请求,返回等长译文列表(缺行/拒译记 UNTRANSLATED_MARK)。
+        """发一个多行请求,返回等长译文列表(缺行/拒译记 [[原句]] 占位)。
 
         出错时把本次追加的消息全部回滚到进入时的长度:旧实现只在调用方 pop 一条,
         重问轮(assistant + user 两条)异常时会留下连续两条 user,污染后续批次。"""
@@ -471,7 +499,7 @@ def translate_texts_parallel(
             got = _parse_reply_lines(reply2, len(srcs))
             if got is None:
                 del msgs[n0:]  # 本轮两次请求都没拿到可用回复:消息全回滚,历史保持干净
-                return [UNTRANSLATED_MARK] * len(srcs)
+                return [orig_mark(x) for x in srcs]
         # 回显检测:多数句与原文逐字相同说明模型没在翻译(原样复读)。
         # 判无效后不直接放弃:缩小批处理,退化成单行逐句重试;单句仍回显才记未译,
         # 绝不把原文当译文写进缓存。清理本轮未闭合的消息。
@@ -479,14 +507,15 @@ def translate_texts_parallel(
             while msgs and msgs[-1]["role"] != "system":
                 msgs.pop()
             if len(srcs) == 1:
-                return [UNTRANSLATED_MARK]
+                return [orig_mark(srcs[0])]
             return [_send(msgs, [s])[0] for s in srcs]
         if any(not z or is_junk_tr(z) for z in got):
             if not refuse_fix:
                 # 降级策略:不补问(补问轮整段重发历史),缺行句直接记未译留给续翻
                 msgs.append({"role": "assistant", "content": reply})
                 return [
-                    z if z and not is_junk_tr(z) else UNTRANSLATED_MARK for z in got
+                    z if z and not is_junk_tr(z) else orig_mark(srcs[j])
+                    for j, z in enumerate(got)
                 ]
             # 缺行:在同一对话里补问一轮(带原编号,按编号精确回填)
             msgs.append({"role": "assistant", "content": reply})
@@ -510,7 +539,10 @@ def translate_texts_parallel(
         else:
             msgs.append({"role": "assistant", "content": reply})
             _trim_history(msgs)
-        return [z if z and not is_junk_tr(z) else UNTRANSLATED_MARK for z in got]
+        return [
+            z if z and not is_junk_tr(z) else orig_mark(srcs[j])
+            for j, z in enumerate(got)
+        ]
 
     def _run_group(group: list[tuple[str, str]]) -> None:
         msgs: list[dict] = [{"role": "system", "content": system}]
@@ -523,8 +555,11 @@ def translate_texts_parallel(
 
         def _finish(chunk: list[tuple[str, str]], got: list[str]) -> None:
             for (k, s), zh in zip(chunk, got):
-                if zh == UNTRANSLATED_MARK:  # 失败句记录,结束时写 fail_log
+                if is_untranslated(zh):  # 失败句记录,结束时写 fail_log
                     fails.append(s)
+                    # 模型按契约写 [[未译]]、批失败写 [[原句]]:统一成 [[原句]],
+                    # 占位形态只留一种,调整器里直接看到缺的是哪句
+                    zh = orig_mark(s)
                 zh = zh.replace("⟦", "").replace("⟧", "")  # AI 忘剥术语标记时兜底
                 zh = _norm_punct(zh) if zh_out else zh
                 with lock:
@@ -568,9 +603,9 @@ def translate_texts_parallel(
                         _reset()
                 if not quiet:
                     print(f"\n警告:{chunk[0][1][:20]}… 翻译失败:{e}", flush=True)
-                got = [UNTRANSLATED_MARK]
+                got = [orig_mark(chunk[0][1])]
             except Exception:  # noqa: BLE001 - 单块翻译失败降级为未译标记,不中断整批
-                got = [UNTRANSLATED_MARK] * len(chunk)
+                got = [orig_mark(x) for _, x in chunk]
             _finish(chunk, got)
 
         # 整组按 GROUP_BATCH 成批发送:含术语/敏感词的句子不再单独发(旧实现把
@@ -593,10 +628,10 @@ def translate_texts_parallel(
                 with lock:
                     if k in results:  # 该句已写回(同组正常完成的部分),不覆盖
                         continue
-                    results[k] = UNTRANSLATED_MARK
+                    results[k] = orig_mark(s)
                     state["done"] += 1
                     if on_batch:  # 与 _finish 对齐:pipeline 靠它把未译写进 segments
-                        on_batch({k: UNTRANSLATED_MARK})
+                        on_batch({k: orig_mark(s)})
                     if progress:
                         progress(min(state["done"], total), total)
                 fails.append(s)  # list.append 在 GIL 下原子(与 _finish 同一约定)

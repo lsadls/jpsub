@@ -95,6 +95,39 @@ def main() -> int:
             rows[-1].get("msg") == "打码 ffmpeg 失败",
             str(rows[-1]),
         )
+        # 4b) --debug 落盘 AI 完整原始回答:长文本不摘要,JSONL 只留索引
+        utils.DEBUG = False
+        utils.debug_ai_reply("关掉 debug 不写")
+        dbgdir0 = logs / "debug"
+        before = sorted(dbgdir0.glob("ai-*.txt")) if dbgdir0.exists() else []
+        check("DEBUG 关闭时不落盘 AI 回答", before == [], str(before))
+        utils.DEBUG = True
+        reply = "S:あ\nT:啊\n" * 200  # 远超 200 字摘要上限
+        utils.debug_ai_reply(
+            reply,
+            model="vm-1",
+            usage={"prompt_tokens": 11, "completion_tokens": 22},
+            meta={"images": 10, "last": "接着来 10 张图"},
+        )
+        files = sorted((logs / "debug").glob("ai-*.txt"))
+        check(
+            "AI 回答全文单独落盘",
+            len(files) == 1 and files[0].read_text(encoding="utf-8") == reply,
+            str(files),
+        )
+        row = json.loads(dbg.read_text(encoding="utf-8").splitlines()[-1])
+        check(
+            "debug 日志有 AI 回答索引",
+            row.get("stage") == "ai"
+            and row.get("evt") == "reply"
+            and row.get("file") == str(files[0])
+            and row.get("chars") == len(reply)
+            and row.get("prompt_tokens") == 11
+            and row.get("completion_tokens") == 22
+            and row.get("images") == 10
+            and row.get("model") == "vm-1",
+            str(row),
+        )
 
         # 5) 大字段摘要化:长文本 → len/head/sha,不整段落盘
         big = "ミッション・チンポッシブル" * 200
@@ -134,7 +167,7 @@ def main() -> int:
         old_day.write_text("old", encoding="utf-8")
         _age(old_day, utils.LOG_KEEP_DAYS + 1)
         dbgdir = logs / "debug"
-        dbgdir.mkdir()
+        dbgdir.mkdir(exist_ok=True)
         old_img = dbgdir / "ocr_batch_frame_000001.jpg.png"
         old_img.write_bytes(b"\x89PNG")
         _age(old_img, utils.LOG_KEEP_DAYS + 1)

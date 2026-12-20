@@ -42,15 +42,32 @@ from PIL import Image
 from . import ai, settings, utils
 
 # 一帧一张图:超过单帧上限才重编码(多数帧原字节直送,零损耗零耗时)
-_SRC_FIELD = re.compile(r"^\s*(?:原|原文|src|ja|jp)\s*[:：]\s*(.*)$", re.IGNORECASE)
-_TR_FIELD = re.compile(r"^\s*(?:译|译文|中文|tr|zh)\s*[:：]\s*(.*)$", re.IGNORECASE)
+# 输出标记用单字母 S/T/0(比「原/译/空」省 token);旧汉字标记照旧认
+_SRC_FIELD = re.compile(r"^\s*(?:原|原文|src|ja|jp|s)\s*[:：]\s*(.*)$", re.IGNORECASE)
+_TR_FIELD = re.compile(r"^\s*(?:译|译文|中文|tr|zh|t)\s*[:：]\s*(.*)$", re.IGNORECASE)
 # 「这一帧没有字幕」:单行占位,块数与帧数对齐全靠它
 _EMPTY_LINE = re.compile(
-    r"^\s*(?:空|空帧|无字幕|\(空\)|（空）|\(无字幕\)|（无字幕）)\s*$"
+    r"^\s*(?:空|空帧|无字幕|0|\(空\)|（空）|\(无字幕\)|（无字幕）)\s*$"
 )
-# 模型偶尔把帧号/序号单独写一行(第 3 帧、#3、3.)。它不是字幕内容,当正文接进
-# 上一块会把原文/译文污染,直接丢掉(对齐本来就只靠块数,不靠帧号)
-_NOISE_LINE = re.compile(r"^\s*(?:#?\s*第?\s*\d+\s*帧|#\s*\d+|\d+\s*[.、)])\s*$")
+# 模型偶尔把帧号/序号单独写一行(第 3 帧、#3、[3]、3.、3)或画分隔线。它不是字幕
+# 内容,而且应切开相邻块:块数不对时模型常在块间补编号而不留空行
+_INDEX_LINE = re.compile(
+    r"^\s*(?:(?:#{1,2}\s*)?第?\s*\d+\s*帧?|\[\s*\d+\s*\]"
+    r"|[（(]\s*\d+\s*[)）]|\d+\s*[.、)）]|[1-9]\d*)\s*$"
+)
+_SEP_LINE = re.compile(r"^\s*(?:[-*=_—–]{3,})\s*$")
+_FENCE_LINE = re.compile(r"^\s*```")
+# 字段行前面的编号前缀(「1. S:あ」「[2] 原:い」):剥掉再认栏名,别让整行内容丢掉
+_INDEX_PREFIX = re.compile(
+    r"^\s*(?:"
+    r"#{1,2}\s*\d+\s*[.:：]?"
+    r"|第\s*\d+\s*帧\s*[.:：]?"
+    r"|\[\s*\d+\s*\]\s*[.:：]?"
+    r"|[（(]\s*\d+\s*[)）]\s*[.:：]?"
+    r"|\d+\s*[.、)）:：|｜\-—]\s*"
+    r"|\d+\s+"
+    r")"
+)
 # 译文栏里写这些,模型的意思是「跟上一条一样」,不是「没有字幕」(实测同一个字幕持续多帧时会这么写)
 _DUP_TR = {
     "空",
@@ -196,79 +213,113 @@ def _batch_note(n: int, first: int, total: int) -> str:
     if n == 1:
         return (
             f"这是第 {first}/{total} 帧(只 1 张图)。"
-            "按上面的读图模式输出:有字幕就两行「原: / 译:」,没有字幕就一行「空」。"
+            "按上面的读图模式输出:有字幕就按句输出 S:/T: 组,没有字幕就一行 0。"
         )
     return (
         f"接着来 {n} 张图,是第 {first}–{first + n - 1} 帧(共 {total} 帧),按顺序读。"
-        "每张图输出一个块(两行「原: / 译:」或一行「空」),块数与图片张数必须相等。"
+        "每张图输出一个块(块内按句一组 S:/T:,没有字幕就一行 0),"
+        "块与块之间空一行,块数与图片张数必须相等。"
     )
 
 
 # ---------- 回复解析 ----------
 
 
-@dataclass
-class _Block:
-    src: str = ""
-    tr: str = ""
-    empty: bool = False
+def _strip_field_prefix(line: str) -> str:
+    """去掉字段行前的帧号前缀(只在不剥就认不出 S:/T: 时做)。"""
+    m = _INDEX_PREFIX.match(line)
+    if not m:
+        return line
+    rest = line[m.end() :]
+    return rest if _SRC_FIELD.match(rest) or _TR_FIELD.match(rest) else line
 
 
-def parse_blocks(reply: str, count: int) -> list[tuple[str, str] | None] | None:
-    """把回复解析成与图片一一对应的列表:[(原文, 译文) | None, ...]。
+def parse_blocks(reply: str, count: int) -> list[list[tuple[str, str]]] | None:
+    """把回复解析成与图片一一对应的列表:每张图一个句对列表(空列表=这一帧没有字幕)。
 
+    一帧一块、块间空行;块内按句可以有多组「S:/T:」(画面一屏多句时由模型拆开)。
     顺序即帧序:模型不需要写帧号,靠「每张图一个块」对齐。块数不等于 count 时返回
     None(调用方重问或拆半重试),绝不按位置硬贴 —— 少一块会让后面所有帧错位,
-    比缺这几帧严重得多。「空」块解析为 None(该帧没有字幕)。
+    比缺这几帧严重得多。
     """
-    blocks: list[_Block] = []
-    cur: _Block | None = None
+    blocks: list[list[list[str]]] = []  # 每块:[[原文, 译文], ...]
+    sents: list[list[str]] = []
+    cur: list[str] | None = None
+    in_block = False
+    has_marker = False  # 块内出现过 S:/T:/0 才算一帧;只有解释文字不算块
+
+    def flush() -> None:
+        nonlocal sents, cur, in_block, has_marker
+        if not in_block:
+            return
+        if has_marker:
+            blocks.append(
+                [s for s in sents if (s[0] or "").strip() or (s[1] or "").strip()]
+            )
+        sents, cur, in_block, has_marker = [], None, False, False
+
     for raw in reply.splitlines():
+        if _FENCE_LINE.match(raw):
+            flush()
+            continue
         line = raw.strip().strip("`").strip()
-        if not line or _NOISE_LINE.match(line):
+        if not line:
+            flush()
+            continue
+        if _SEP_LINE.match(line):
+            flush()
             continue
         if _EMPTY_LINE.match(line):
-            blocks.append(_Block(empty=True))
-            cur = None
+            in_block = True
+            has_marker = True
+            continue  # 「空」块:块内不收集句,flush 时自然是空列表
+        if _INDEX_LINE.match(line):  # 单行帧号/序号:当块边界丢掉
+            flush()
             continue
+        line = _strip_field_prefix(line)
+        in_block = True
         m = _SRC_FIELD.match(line)
         if m:
-            if cur is not None and cur.tr and not cur.src:  # 模型先写了译文:补回同一块
-                cur.src = m.group(1).strip()
+            has_marker = True
+            if cur is not None and cur[1] and not cur[0]:  # 模型先写了译文:补回同一句
+                cur[0] = m.group(1).strip()
             else:
-                cur = _Block(src=m.group(1).strip())
-                blocks.append(cur)
+                cur = [m.group(1).strip(), ""]
+                sents.append(cur)
             continue
         m = _TR_FIELD.match(line)
         if m:
-            if cur is None:  # 先出译文(模型偶尔调换):补一个块
-                cur = _Block()
-                blocks.append(cur)
-            cur.tr = m.group(1).strip()
+            has_marker = True
+            if cur is None:  # 先出译文(模型偶尔调换):补一句
+                cur = ["", ""]
+                sents.append(cur)
+            cur[1] = m.group(1).strip()
             continue
         # 无前缀续行:接在已有内容的栏后面(优先译文,其次原文)
         if cur is None:
             continue
-        if cur.tr:
-            cur.tr += line
-        elif cur.src:
-            cur.src += line
+        if cur[1]:
+            cur[1] += line
+        elif cur[0]:
+            cur[0] += line
+    flush()
     if len(blocks) != count:
         return None
     # 相邻帧字幕常一模一样(同一句持续好几秒):模型会偷懒在译文栏写「空/同上」,
-    # 那表示「同上一条」,照抄上一块译文即可 —— 绝不因此丢字幕
-    out: list[tuple[str, str] | None] = []
+    # 那表示「同上一条」,照抄上一句译文即可 —— 绝不因此丢字幕
+    out: list[list[tuple[str, str]]] = []
     prev: tuple[str, str] | None = None
-    for b in blocks:
-        if b.empty:
-            out.append(None)
-            continue
-        tr = "" if b.tr.strip() in _DUP_TR else b.tr
-        if not tr and prev and prev[0] == b.src:
-            tr = prev[1]
-        item = (b.src, tr)
-        out.append(item)
-        prev = item
+    for pairs in blocks:
+        got: list[tuple[str, str]] = []
+        for src, tr in pairs:
+            if tr.strip() in _DUP_TR:
+                tr = ""
+            if not tr and prev and prev[0] == src:
+                tr = prev[1]
+            item = (src, tr)
+            got.append(item)
+            prev = item
+        out.append(got)
     return out
 
 
@@ -305,26 +356,12 @@ def _drop_old_images(messages: list[dict], keep: int) -> None:
 class _Reader:
     """一个对话:按顺序把帧分批发出去,解析结果按帧序返回。"""
 
-    def __init__(self, cfg: dict, system: str, *, quiet: bool, chat, zh_out: bool):
+    def __init__(self, cfg: dict, system: str, *, quiet: bool, chat):
         self.cfg = cfg
         self.system = system
         self.quiet = quiet
         self.chat = chat
-        self.zh_out = zh_out
         self.messages: list[dict] = [{"role": "system", "content": system}]
-
-    def read(
-        self, paths: list[Path], first: int, total: int
-    ) -> dict[int, tuple[str, str]]:
-        """返回 {paths 下标: (原文, 译文)};没有字幕的帧不出现在结果里。"""
-        out: dict[int, tuple[str, str]] = {}
-        per = max(1, settings.VISION_FRAMES_PER_REQUEST)
-        for start in range(0, len(paths), per):
-            chunk = paths[start : start + per]
-            got = self._read_chunk(chunk, first + start, total)
-            for j, (src, tr) in got.items():
-                out[start + j] = (src, _clean_tr(tr, self.zh_out))
-        return out
 
     def _ask(self, content: list[dict]) -> str:
         self.messages.append({"role": "user", "content": content})
@@ -337,33 +374,42 @@ class _Reader:
             temperature=0.0,
         )
         self.messages.append({"role": "assistant", "content": reply})
-        # 至少保留刚发的这一批:块数不对要同对话重问,重问时看不见图就只能瞎猜,
-        # 会一路拆到单帧还是失败(VISION_HISTORY_IMAGES=0 时尤其致命)
-        _drop_old_images(self.messages, max(1, settings.VISION_HISTORY_IMAGES))
         return reply
 
     def _read_chunk(
         self, chunk: list[Path], first: int, total: int
-    ) -> dict[int, tuple[str, str]]:
-        """读一小批:块数对不上就同对话重问,还不行就对半拆开重读(错位比缺帧严重)。"""
+    ) -> dict[int, list[tuple[str, str]]]:
+        """读一小批:块数对不上就对半拆开重读,单帧才原地带图重问一次(错位比缺帧严重)。
+
+        返回 {chunk 下标: [(原文, 译文), ...]};空列表=这一帧确认没有字幕。
+        失败的往返整段从对话里删掉(回到 mark):错答留在历史里既涨 token 又给后续
+        批次示范错格式。重问/拆读必须重发图:只发文字时模型看不见图,只能复读错答。
+        多帧批次不做整批原地重问:temperature=0 下同一批图多半还是同样错,白花一次
+        整批输出(日志实测 20 帧重问 4272+5456 completion 仍对不上);直接拆半只多
+        花一次系统提示词前缀,比整批重试便宜得多。
+        """
         frames = [load_frame(p) for p in chunk]
-        content: list[dict] = [
-            {"type": "text", "text": _batch_note(len(frames), first, total)}
-        ]
-        content += [
+        images: list[dict] = [
             {"type": "image_url", "image_url": {"url": f.data_url()}} for f in frames
         ]
+        content: list[dict] = [
+            {"type": "text", "text": _batch_note(len(frames), first, total)}
+        ] + images
+        mark = len(self.messages)
         parsed = parse_blocks(self._ask(content), len(frames))
         if parsed is None:
-            # 重问:同一批图不再重发,只在对话里点名块数不对
-            fix = (
-                f"你上面的块数与图片张数不一致。这批是 {len(frames)} 张图,"
-                f"请重新输出恰好 {len(frames)} 个块(每张图一个:两行「原: / 译:」或一行「空」),"
-                "顺序与图片一致,不要解释。"
-            )
-            parsed = parse_blocks(
-                self._ask([{"type": "text", "text": fix}]), len(frames)
-            )
+            del self.messages[mark:]
+            if len(frames) == 1:  # 单帧重问只多一张图,便宜,再给一次机会
+                fix = (
+                    "你上面的块数与图片张数不一致。这批是 1 张图,"
+                    "请重新输出恰好 1 个块(块内按句一组 S:/T:,没有字幕就一行 0),"
+                    "顺序与图片一致,不要解释。"
+                )
+                parsed = parse_blocks(
+                    self._ask([{"type": "text", "text": fix}] + images), 1
+                )
+                if parsed is None:
+                    del self.messages[mark:]
         if parsed is None:
             if len(chunk) == 1:
                 if not self.quiet:
@@ -377,13 +423,10 @@ class _Reader:
             left = self._read_chunk(chunk[:mid], first, total)
             right = self._read_chunk(chunk[mid:], first + mid, total)
             return {**left, **{k + mid: v for k, v in right.items()}}
-        return {
-            j: (src, tr)
-            for j, item in enumerate(parsed)
-            if item is not None
-            for src, tr in [item]
-            if src or tr
-        }
+        # 成功才把较早批次的原图换成占位文本:失败路径要在重问/拆半时重发图,
+        # 提前占位会把上一批的图也抹掉
+        _drop_old_images(self.messages, max(1, settings.VISION_HISTORY_IMAGES))
+        return {j: pairs for j, pairs in enumerate(parsed)}
 
 
 def read_translate(
@@ -399,12 +442,13 @@ def read_translate(
     quiet: bool = False,
     on_batch=None,
     chat=None,
-) -> dict[int, tuple[str, str]]:
-    """读完全部关键帧,返回 {帧下标(0 基,对应 paths): (原文, 译文)}。
+) -> dict[int, list[tuple[str, str]]]:
+    """读完全部关键帧,返回 {帧下标(0 基,对应 paths): [(原文, 译文), ...]}。
 
     默认整篇一个对话(顺序读、上下文连贯);VISION_CONCURRENCY>1 时把帧按顺序切成
     N 段,各自一个对话并行,只提速、不改顺序。on_batch(mapping) 每读完一批回调一次
-    (键是 paths 的下标),供上层增量落盘缓存。
+    (键是 paths 的下标),供上层增量落盘缓存。一帧一屏多句时列表有多项;
+    空列表表示这一帧没有字幕(已读过,重跑不用再读)。
     """
     if not paths:
         return {}
@@ -420,18 +464,21 @@ def read_translate(
     zh_out = "中" in (to_lang or settings.TARGET_LANG)
     n_conv = max(1, min(settings.VISION_CONCURRENCY, len(paths)))
     size = (len(paths) + n_conv - 1) // n_conv  # 连续切段:第 i 段是第 i*size 帧起
-    out: dict[int, tuple[str, str]] = {}
+    out: dict[int, list[tuple[str, str]]] = {}
     lock = threading.Lock()
 
     def run(idx: int, part: list[Path]) -> None:
         first = idx * size
-        reader = _Reader(cfg, system, quiet=quiet, chat=chat, zh_out=zh_out)
+        reader = _Reader(cfg, system, quiet=quiet, chat=chat)
         # 每读完一批就回调,而不是整段读完:中断时已读的不丢
         per = max(1, settings.VISION_FRAMES_PER_REQUEST)
         for s in range(0, len(part), per):
             # 说明里的帧号从 1 数(给人看),回填下标仍从 0 数
             got = reader._read_chunk(part[s : s + per], first + s + 1, len(paths))
-            batch = {s + j: v for j, v in got.items()}
+            batch = {
+                s + j: [(src, _clean_tr(tr, zh_out)) for src, tr in pairs]
+                for j, pairs in got.items()
+            }
             with lock:
                 out.update({first + k: v for k, v in batch.items()})
                 if on_batch:
@@ -477,11 +524,13 @@ def cache_meta(cfg: dict | None, geom: dict | None = None) -> dict:
     return meta
 
 
-def load_cache(path: Path | None, force: bool, meta: dict) -> dict[str, list[str]]:
+def load_cache(
+    path: Path | None, force: bool, meta: dict
+) -> dict[str, list[list[str]]]:
     """读视觉整读缓存;--force 或元数据不符时返回空(整批重读)。
 
-    空结果(该帧无字幕)以哨兵存,读回后还原成空串:它同样是「已读」,
-    重跑时不再送模型,与 pipeline 的 OCR 缓存同一约定。
+    值是该帧的句对列表 [[原文, 译文], ...],空列表=该帧确认没有字幕(同样是「已读」,
+    重跑时不再送模型)。旧版缓存每帧只有一条 [原文, 译文],读入时当作该帧一句。
     """
     if not path or force or not path.exists():
         return {}
@@ -500,22 +549,31 @@ def load_cache(path: Path | None, force: bool, meta: dict) -> dict[str, list[str
     )
     if have != want:
         return {}
-    out: dict[str, list[str]] = {}
+    out: dict[str, list[list[str]]] = {}
     for k, v in data.items():
+        if not isinstance(v, list):
+            continue
         if isinstance(v, list) and len(v) == 2 and all(isinstance(x, str) for x in v):
-            out[k] = ["" if x == _NONE else x for x in v]
+            v = [v]  # 旧格式:整帧一条
+        if all(
+            isinstance(x, list) and len(x) == 2 and all(isinstance(y, str) for y in x)
+            for x in v
+        ):
+            out[k] = [["" if y == _NONE else y for y in x] for x in v]
     return out
 
 
-def save_cache(path: Path | None, cache: dict[str, list[str]], meta: dict) -> None:
+def save_cache(
+    path: Path | None, cache: dict[str, list[list[str]]], meta: dict
+) -> None:
     """落盘(原子写由 utils 负责);空 cache 也写,好让旧元数据彻底失效。"""
     if not path:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     body = {
-        k: [x if x else _NONE for x in v]
+        k: [[x if x else _NONE for x in pair] for pair in v]
         for k, v in cache.items()
-        if isinstance(v, list) and len(v) == 2
+        if isinstance(v, list)
     }
     utils.atomic_write_text(
         path, json.dumps({**body, "__meta__": meta}, ensure_ascii=False)

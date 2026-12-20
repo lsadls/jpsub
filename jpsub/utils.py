@@ -82,6 +82,7 @@ LOG_KEEP_DAYS = 7  # 按天日志、.1 备份与 logs/debug/ 拼接图的保留�
 
 DEBUG = False  # 由 cli --debug 打开;关闭时 dbg() 零开销
 RUN_ID = ""  # 本次运行标识,写进每条 debug 事件,便于把一次运行 grep 出来
+_AI_SEQ = 0  # 本次运行第几次 AI 回答(debug 落盘文件序号)
 _DBG_MAX = 200  # 列表类字段保留的最大条数
 _DBG_STR = 200  # 单个字符串保留的最大字符数
 _DBG_LONG = ("traceback", "stderr", "error", "cmd")  # 排查必需,单独放宽上限
@@ -217,6 +218,48 @@ def dbg(evt) -> None:
         }
     )
     _append(_daily("debug"), json.dumps(rec, ensure_ascii=False, default=str))
+
+
+def debug_ai_reply(
+    reply: str,
+    *,
+    model: str = "",
+    usage: dict | None = None,
+    meta: dict | None = None,
+) -> None:
+    """--debug 时把一次 AI 的完整原始回答落盘到 logs/debug/ai-*.txt,再记一行索引。
+
+    回答正文远超 debug 事件的摘要上限(如视觉整读一次 4–5k token),压成
+    len/head/sha 就看不出块数为什么对不上;原文单独成文件,JSONL 里只放
+    路径、模型、用量与批次摘要。落盘失败吞掉,日志绝不挡主流程。
+    """
+    if not DEBUG:
+        return
+    global _AI_SEQ
+    with _LOCK:
+        _AI_SEQ += 1
+        seq = _AI_SEQ
+    day = time.strftime("%Y%m%d")
+    name = f"ai-{day}-{RUN_ID or 'x'}-{seq:03d}.txt"
+    path = logs_dir() / "debug" / name
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(reply, encoding="utf-8")
+    except OSError:
+        return
+    u = usage or {}
+    dbg(
+        {
+            "stage": "ai",
+            "evt": "reply",
+            "file": str(path),
+            "chars": len(reply),
+            "model": model,
+            "prompt_tokens": u.get("prompt_tokens"),
+            "completion_tokens": u.get("completion_tokens"),
+            **(meta or {}),
+        }
+    )
 
 
 def rotate_logs(root: Path | None = None) -> None:
