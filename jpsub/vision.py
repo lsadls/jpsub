@@ -13,9 +13,10 @@
 - 视觉按图像 token 计费,不按张数/次数:0.077MP 小图 ≈ 87 token/张,2.6MP ≈ 2668 token;
 - 5 帧拼一张 640x800 花 597 token,同样 5 帧分 5 张只要 500 token —— 拼图的编号带与
   分隔带纯属白花 token,且拼得越多每帧有效像素越低,小字越糊;
-- 一次请求只发一张图:每张图读完立即校验格式,不合格时不重发图、只让模型按错误
-  提示重排上一次输出;多图一起发时模型少一块就整批白花,单图校验把损失限在一帧。
-故:每帧原图直送,同一对话里逐帧按顺序读,需要速度时可开 VISION_CONCURRENCY 个对话,
+- 一次请求发一批(默认 4 张,VISION_BATCH_IMAGES):多图共用一轮历史,system 与已读
+  历史只发一次;整批校验格式,不合格先不带图重排一次,仍不合格就把这轮往返删掉、
+  这一批退回逐帧单发(每帧自己再校验重试),过完这批下一个批照旧整批发。
+故:每帧原图直送,同一对话里按顺序读,需要速度时可开 VISION_CONCURRENCY 个对话,
 各自负责连续的一段。
 
 图片上限(2026-11 查证/实测,配置项在 settings.VISION_*):
@@ -214,6 +215,16 @@ def _frame_note(first: int, total: int) -> str:
     return f"这是第 {first}/{total} 帧(只 1 张图),按上面的读图模式输出这一帧。"
 
 
+def _batch_note(firsts: list[int], total: int) -> str:
+    """这一批图的说明:讲清覆盖哪几帧、共几张图(图序即块序)。"""
+    if len(firsts) == 1:
+        return _frame_note(firsts[0], total)
+    return (
+        f"这是第 {firsts[0]}~{firsts[-1]}/{total} 帧,共 {len(firsts)} 张图"
+        f"(图序即块序,每张图一个块),按上面的读图模式输出这 {len(firsts)} 帧。"
+    )
+
+
 # ---------- 回复解析 ----------
 
 
@@ -331,38 +342,53 @@ def parse_blocks(reply: str, count: int) -> list[list[tuple[str, str]]] | None:
     return out
 
 
-def _check_single(reply: str) -> tuple[list[tuple[str, str]] | None, str]:
-    """校验单图回答:返回 (句对列表, 失败原因)。空列表=这一帧没有字幕。"""
+def _check_block(srcs: list[str], trs: list[str], empty_seen: bool) -> str:
+    """校验一块(一张图)的 S/T 行,返回失败原因;空串=通过。"""
+    has_text = any(s.strip() for s in srcs) or any(t.strip() for t in trs)
+    if empty_seen and has_text:
+        return "同一块里同时写了无字幕标记和字幕行"
+    if not has_text:
+        return ""
+    if not any(s.strip() for s in srcs):
+        return "块里没有原文行"
+    if not any(t.strip() for t in trs):
+        return f"块里有 {len(srcs)} 句原文,但没有译文行"
+    if len(srcs) != len(trs):
+        return f"块里原文 {len(srcs)} 句、译文 {len(trs)} 句,数量不相等,必须逐句按顺序一一对应"
+    for i, (src, tr) in enumerate(zip(srcs, trs), 1):
+        if not src.strip():
+            return f"第 {i} 句原文为空"
+        if not tr.strip():
+            return f"第 {i} 句译文为空"
+    return ""
+
+
+def _check_batch(
+    reply: str, count: int
+) -> tuple[list[list[tuple[str, str]]] | None, str]:
+    """校验 count 张图(一批)的回答:返回 (每张图一份句对列表, 失败原因)。"""
     raw = _parse_reply_blocks(reply)
     if not raw:
         return None, "输出里没有可识别的字幕块"
-    if len(raw) != 1:
+    if len(raw) != count:
+        what = f"这一批有 {count} 张图" if count > 1 else "这一批只有 1 张图"
         return None, (
-            f"输出了 {len(raw)} 个块,但这一批只有 1 张图;一张图只能输出一个块,块内不要空行"
+            f"输出了 {len(raw)} 个块,但{what};每张图只能输出一个块,块内不要空行"
         )
-    srcs, trs, empty_seen = raw[0]
-    has_text = any(s.strip() for s in srcs) or any(t.strip() for t in trs)
-    if empty_seen and has_text:
-        return None, "同一块里同时写了无字幕标记和字幕行"
-    if not has_text:
-        return [], ""
-    if not any(s.strip() for s in srcs):
-        return None, "块里没有原文行"
-    if not any(t.strip() for t in trs):
-        return None, f"块里有 {len(srcs)} 句原文,但没有译文行"
-    if len(srcs) != len(trs):
-        return None, (
-            f"块里原文 {len(srcs)} 句、译文 {len(trs)} 句,数量不相等,必须逐句按顺序一一对应"
-        )
-    for i, (src, tr) in enumerate(zip(srcs, trs), 1):
-        if not src.strip():
-            return None, f"第 {i} 句原文为空"
-        if not tr.strip():
-            return None, f"第 {i} 句译文为空"
-    parsed = parse_blocks(reply, 1)
+    for i, (srcs, trs, empty_seen) in enumerate(raw, 1):
+        err = _check_block(srcs, trs, empty_seen)
+        if err:
+            return None, (f"第 {i} 张图:{err}" if count > 1 else err)
+    parsed = parse_blocks(reply, count)
     if parsed is None:
         return None, "输出块格式不对"
-    return parsed[0], ""
+    return parsed, ""
+
+
+def _check_single(reply: str) -> tuple[list[tuple[str, str]] | None, str]:
+    """校验单图回答:返回 (句对列表, 失败原因)。空列表=这一帧没有字幕。"""
+    parsed, err = _check_batch(reply, 1)
+    return (parsed[0] if parsed is not None else None), err
 
 
 def _clean_tr(tr: str, zh_out: bool) -> str:
@@ -409,15 +435,17 @@ class _Reader:
         self.chat = chat
         self.messages: list[dict] = [{"role": "system", "content": system}]
 
-    def _ask(self, content: list[dict]) -> str:
+    def _ask(self, content: list[dict], *, n_images: int = 1) -> str:
         self.messages.append({"role": "user", "content": content})
         # temperature=0:这一路是「照抄画面」,要的是稳定复现,不是文采
+        # 输出上限按本批图数放大:多图一批要输出 N 个块
         reply = self.chat(
             self.messages,
             self.cfg,
             quiet=self.quiet,
             timeout=settings.VISION_TIMEOUT,
             temperature=0.0,
+            max_tokens=settings.MAX_OUTPUT_TOKENS * n_images,
         )
         self.messages.append({"role": "assistant", "content": reply})
         return reply
@@ -456,6 +484,49 @@ class _Reader:
         # 成功才把较早帧的原图换成占位文本:重试要靠上一条带图消息
         _drop_old_images(self.messages, max(1, settings.VISION_HISTORY_IMAGES))
         return pairs
+
+    def _read_batch(
+        self, frames: list[tuple[Path, int]], total: int
+    ) -> list[list[tuple[str, str]] | None]:
+        """一批图(≤VISION_BATCH_IMAGES 张)一次请求;整批不合格退回逐帧单发。
+
+        返回与 frames 等长的列表:每项该帧的句对列表,None=该帧重试仍不合格(跳过)。
+        逐帧单发只适用于这一批,过完这批下一个批仍整批发。
+        """
+        n = len(frames)
+        if n == 1:
+            return [self._read_frame(frames[0][0], frames[0][1], total)]
+        content: list[dict] = [
+            {"type": "text", "text": _batch_note([f for _, f in frames], total)}
+        ]
+        for path, _first in frames:
+            content.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": load_frame(path).data_url()},
+                }
+            )
+        mark = len(self.messages)
+        pairs, err = _check_batch(self._ask(content, n_images=n), n)
+        if pairs is None:
+            fix = (
+                f"你上面的输出不合格:{err}。不要再看图,按上面的读图契约把这 {n} 张图重新输出一遍:"
+                f"只输出这 {n} 帧的字幕内容,不要解释。"
+            )
+            pairs, err = _check_batch(
+                self._ask([{"type": "text", "text": fix}], n_images=n), n
+            )
+        if pairs is not None:
+            # 成功才把较早批次的图换成占位:重试要靠上一条带图消息
+            _drop_old_images(self.messages, max(1, settings.VISION_HISTORY_IMAGES))
+            return list(pairs)
+        # 整批两轮都不合格:把本批往返从历史里删掉,退回逐帧单发(每帧各自带重试)
+        del self.messages[mark:]
+        if not self.quiet:
+            print(
+                f"  视觉整读:第 {frames[0][1]}~{frames[-1][1]} 帧整批不合格({err}),改逐帧单发"
+            )
+        return [self._read_frame(path, first, total) for path, first in frames]
 
 
 def read_translate(
@@ -499,15 +570,17 @@ def read_translate(
     def run(idx: int, part: list[Path]) -> None:
         first = idx * size
         reader = _Reader(cfg, system, quiet=quiet, chat=chat)
-        # 每读完一帧就回调,而不是整段读完:中断时已读的不丢
-        for s, path in enumerate(part):
+        step = max(1, settings.VISION_BATCH_IMAGES)
+        # 每读完一批就回调,而不是整段读完:中断时已读的不丢
+        for s in range(0, len(part), step):
+            chunk = part[s : s + step]
             # 说明里的帧号从 1 数(给人看),回填下标仍从 0 数
-            pairs = reader._read_frame(path, first + s + 1, len(paths))
-            batch = (
-                {s: [(src, _clean_tr(tr, zh_out)) for src, tr in pairs]}
-                if pairs is not None
-                else {}
-            )
+            frames = [(p, first + s + k + 1) for k, p in enumerate(chunk)]
+            results = reader._read_batch(frames, len(paths))
+            batch: dict[int, list[tuple[str, str]]] = {}
+            for k, pairs in enumerate(results):
+                if pairs is not None:
+                    batch[s + k] = [(src, _clean_tr(tr, zh_out)) for src, tr in pairs]
             with lock:
                 out.update({first + k: v for k, v in batch.items()})
                 if on_batch:
@@ -515,8 +588,8 @@ def read_translate(
             if not quiet:
                 print(
                     f"  视觉整读 对话{idx + 1}/{n_conv}:"
-                    f"第 {first + s + 1} 帧,"
-                    f"{len(batch)} 帧有字幕"
+                    f"第 {first + s + 1}~{first + s + len(chunk)} 帧,"
+                    f"{len(batch)}/{len(chunk)} 帧有字幕"
                 )
 
     if n_conv == 1:

@@ -23,8 +23,6 @@ canvas,video{display:block;background:#000;width:min(46vw,80vh);height:auto}
 #tl .blk.unt{background:var(--tl-unt);background-image:repeating-linear-gradient(45deg,rgba(0,0,0,.35) 0 3px,transparent 3px 7px)}
 #ph{position:absolute;top:0;bottom:0;width:2px;background:var(--sub);pointer-events:none}
 #right{flex:1;min-width:0;max-height:calc(100vh - 90px);overflow-y:auto}
-/* 列表显示切换:嵌套(按屏折叠表头) ↔ 平铺(全部字幕逐条);放在行表上方 */
-#vbar{display:flex;gap:8px;align-items:center;padding:2px 0 4px}
 input[type=text]{width:100%}
 table{table-layout:fixed}
 td,th{padding:3px 6px;vertical-align:top}
@@ -58,6 +56,7 @@ tr.unt .tr{color:var(--warn)}
 .vrow.inScr{padding-left:20px}
 #msg{position:fixed;top:4px;left:50%;transform:translateX(-50%);background:var(--surface);
   border:1px solid var(--line);border-radius:6px;padding:4px 14px;z-index:999;color:var(--warn);max-width:70vw}
-#quit{position:fixed;top:4px;right:10px;z-index:999}
+/* 顶部固定按钮组:列表显示切换(嵌套/平铺)与退出并排 */
+#topbtns{position:fixed;top:4px;right:10px;display:flex;gap:6px;z-index:999}
 .trow{display:flex;gap:3px;align-items:center;flex-wrap:wrap}
 input.tin{width:60px}
