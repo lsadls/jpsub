@@ -447,8 +447,13 @@ function scrollList(){
   if(idx<0)idx=rows.findIndex(r=>r.start>=t);
   if(idx<0)return;
   if(!off)buildOff();
-  // 行在折叠的屏里时滚到屏表头(子行不在列表里)
+  // 嵌套视图:当前行所在的屏折叠着就先展开(播放到/跳到该句都能看见该行)
   let p=viewIdxOfRow(idx);
+  if(p<0&&nested&&screens.length){
+    const si=scrIdxFor(rows[idx]);
+    if(si>=0&&!folds[si]){folds[si]=true;rebuildView({row:idx});p=viewIdxOfRow(idx)}
+  }
+  // 仍在折叠的屏里(如屏外行):滚到屏表头(子行不在列表里)
   if(p<0){const it=view.find(v=>v.k==='s'&&v.kids.includes(idx));p=it?view.indexOf(it):-1}
   if(p>=0)rightBox.scrollTop=(off[p]||0)-40; // 滚动事件触发 renderWindow
   updateAct();
