@@ -82,9 +82,6 @@ OCR_MODEL = ""  # openai 视觉模型名,必填(openai 引擎时)
 VISION_MAX_SIDE = 4096  # 单帧长边上限,超过才缩放(千问建议 8K 内,OpenAI 高清档长边 2000)
 VISION_MAX_BYTES = 8000000  # 单帧字节上限,超过才重编码(千问 base64 单图 ≤10MB)
 VISION_QUALITY = 90  # 需要重编码时的 JPEG 质量
-VISION_FRAMES_PER_REQUEST = (
-    10  # 每次请求带几帧(20 帧实测常块数对不上,拆半/重问白花一次整批 token)
-)
 # 对话数:1=整篇同一个对话(术语/剧情最连贯);>1 把关键帧按顺序切成 N 段并行,各自一个对话,
 # 只提速不改顺序,段与段之间不共享上下文(术语靠术语表与提示词保证)
 VISION_CONCURRENCY = 1

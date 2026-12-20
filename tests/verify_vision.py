@@ -166,6 +166,12 @@ def test_parse_blocks() -> None:
         got == [[("あ", "啊"), ("い", "咦")], []],
         str(got),
     )
+    got = vision.parse_blocks("S:あ\nS:い\nS:う\nT:啊\nT:咦\nT:呜", 1)
+    check(
+        "整块先列完 S 再列 T 也能逐句配对",
+        got == [[("あ", "啊"), ("い", "咦"), ("う", "呜")]],
+        str(got),
+    )
     got = vision.parse_blocks("1. S:あ\nT:啊\n---\n2. S:い\nT:咦", 2)
     check(
         "字段行编号前缀与分隔线能认",
@@ -272,107 +278,107 @@ def _fake_chat(frames_per_batch: list[int], replies: list[str]):
 
 def test_read_translate_sequential(tmp: Path) -> None:
     paths = make_frames(tmp, 3)
-    chat, calls = _fake_chat([3], ["原: あ\n译: 啊\n\n空\n\n原: う\n译: 呜"])
-    old = settings.VISION_FRAMES_PER_REQUEST
-    settings.VISION_FRAMES_PER_REQUEST = 10
-    try:
-        got = vision.read_translate(paths, {}, quiet=True, chat=chat)
-    finally:
-        settings.VISION_FRAMES_PER_REQUEST = old
+    chat, calls = _fake_chat([1], ["原: あ\n译: 啊", "空", "原: う\n译: 呜"])
+    got = vision.read_translate(paths, {}, quiet=True, chat=chat)
     check(
         "按顺序回填帧下标,无字帧记空列表",
         got == {0: [("あ", "啊")], 1: [], 2: [("う", "呜")]},
         str(got),
     )
-    check("一次请求带 3 张图", calls[0]["images"] == 3, str(calls))
     check(
-        "说明里讲了顺序与块数", "3 张图" in calls[0]["texts"][0], calls[0]["texts"][0]
+        "每帧单独请求,一次只带 1 张图",
+        [c["images"] for c in calls] == [1, 1, 1],
+        str([c["images"] for c in calls]),
+    )
+    check(
+        "说明里讲了帧号与只 1 张图",
+        "第 1/3 帧" in calls[0]["texts"][0] and "只 1 张图" in calls[0]["texts"][0],
+        calls[0]["texts"][0],
     )
 
 
 def test_batches_share_one_conversation(tmp: Path) -> None:
     paths = make_frames(tmp, 4)
-    chat, calls = _fake_chat([2, 2], ["原: あ\n译: 啊\n\n原: い\n译: 咦"] * 2)
+    chat, calls = _fake_chat(
+        [1], ["原: あ\n译: 啊", "原: い\n译: 咦", "原: あ\n译: 啊", "原: い\n译: 咦"]
+    )
     batches: list[dict] = []
-    old = settings.VISION_FRAMES_PER_REQUEST
-    settings.VISION_FRAMES_PER_REQUEST = 2
-    try:
-        got = vision.read_translate(
-            paths, {}, quiet=True, chat=chat, on_batch=batches.append
-        )
-    finally:
-        settings.VISION_FRAMES_PER_REQUEST = old
-    check("跨批仍是一个对话(两次请求)", len(calls) == 2, str(len(calls)))
+    got = vision.read_translate(
+        paths, {}, quiet=True, chat=chat, on_batch=batches.append
+    )
+    check("跨帧仍是一个对话(四次请求)", len(calls) == 4, str(len(calls)))
     check(
-        "每批读完就回调一份增量(逐帧句对列表)",
-        len(batches) == 2 and batches[0] == {0: [("あ", "啊")], 1: [("い", "咦")]},
+        "每读完一帧就回调一份增量(逐帧句对列表)",
+        len(batches) == 4
+        and batches[0] == {0: [("あ", "啊")]}
+        and batches[3] == {3: [("い", "咦")]},
         str(batches),
     )
     check(
-        "每批 2 张图",
-        [c["images"] for c in calls] == [2, 2],
+        "每次请求 1 张图",
+        [c["images"] for c in calls] == [1, 1, 1, 1],
         str([c["images"] for c in calls]),
     )
     check("四帧都回填", sorted(got) == [0, 1, 2, 3], str(sorted(got)))
     check(
-        "第二批说明里的帧号接着往下数",
-        "第 3–4 帧" in calls[1]["texts"][-1],
-        calls[1]["texts"][-1],
+        "帧号接着往下数",
+        "第 4/4 帧" in calls[3]["texts"][-1],
+        calls[3]["texts"][-1],
     )
 
 
 def test_split_retry(tmp: Path) -> None:
-    paths = make_frames(tmp, 4)
-    bad = "乱答一气"  # 4 张图只回 0 块
-    good2 = "原: あ\n译: 啊\n\n原: い\n译: 咦"
-    chat, calls = _fake_chat([4], [bad, good2, good2])
-    old = settings.VISION_FRAMES_PER_REQUEST
-    settings.VISION_FRAMES_PER_REQUEST = 4
-    try:
-        got = vision.read_translate(paths, {}, quiet=True, chat=chat)
-    finally:
-        settings.VISION_FRAMES_PER_REQUEST = old
+    paths = make_frames(tmp, 2)
+    bad = "乱答一气"
+    good = "原: あ\n译: 啊"
+    chat, calls = _fake_chat([1], [bad, good, "原: い\n译: 咦"])
+    got = vision.read_translate(paths, {}, quiet=True, chat=chat)
     check(
-        "块数不符→直接拆半重读后全齐",
-        sorted(got) == [0, 1, 2, 3],
+        "不合格重试成功,后续帧继续",
+        got == {0: [("あ", "啊")], 1: [("い", "咦")]},
         str(got),
     )
     check(
-        "多帧批次不整批重问,直接各带 2 张图",
-        [c["images"] for c in calls] == [4, 2, 2],
+        "重试不带图(1 张图后 0 张图)",
+        [c["images"] for c in calls] == [1, 0, 1],
         str([c["images"] for c in calls]),
     )
     check(
-        "失败往返不留历史(拆半时看不到错答)",
-        not any("乱答一气" in h for h in calls[1]["history"]),
-        str(calls[1]["history"]),
+        "重试提示带具体错误原因",
+        any("不合格" in t and "没有可识别的字幕块" in t for t in calls[1]["texts"]),
+        str(calls[1]["texts"]),
     )
     check(
-        "右半的历史里也没有错答",
-        not any("乱答一气" in h for h in calls[2]["history"]),
+        "重试成功后历史清掉错答与纠正提示",
+        not any("乱答一气" in h or "不合格" in h for h in calls[2]["history"]),
         str(calls[2]["history"]),
     )
 
 
 def test_single_frame_failure(tmp: Path) -> None:
     paths = make_frames(tmp, 1)
-    chat, calls = _fake_chat([1], ["原: あ\n译: 啊\n\n原: い\n译: 咦"])
-    old = settings.VISION_FRAMES_PER_REQUEST
-    settings.VISION_FRAMES_PER_REQUEST = 1
-    try:
-        got = vision.read_translate(paths, {}, quiet=True, chat=chat)
-    finally:
-        settings.VISION_FRAMES_PER_REQUEST = old
-    check("单帧块数不符时放弃这一帧(不硬贴)", got == {}, str(got))
-    check("单帧带图重问一次", [c["images"] for c in calls] == [1, 1], str(calls))
+    two = "原: あ\n译: 啊\n\n原: い\n译: 咦"
+    chat, calls = _fake_chat([1], [two, two])
+    got = vision.read_translate(paths, {}, quiet=True, chat=chat)
+    check("重试仍不合格则放弃这一帧(不硬贴)", got == {}, str(got))
+    check(
+        "不合格重试不带图",
+        [c["images"] for c in calls] == [1, 0],
+        str([c["images"] for c in calls]),
+    )
+    check(
+        "提示说明多块与单图冲突",
+        any("2 个块" in t and "只有 1 张图" in t for t in calls[1]["texts"]),
+        str(calls[1]["texts"]),
+    )
 
     chat, calls = _fake_chat([1], ["乱答一气", "S:あ\nT:啊"])
-    settings.VISION_FRAMES_PER_REQUEST = 1
-    try:
-        got = vision.read_translate(paths, {}, quiet=True, chat=chat)
-    finally:
-        settings.VISION_FRAMES_PER_REQUEST = old
-    check("单帧重问成功可用", got == {0: [("あ", "啊")]}, str(got))
+    got = vision.read_translate(paths, {}, quiet=True, chat=chat)
+    check(
+        "无图重试成功可用",
+        got == {0: [("あ", "啊")]} and [c["images"] for c in calls] == [1, 0],
+        str((got, [c["images"] for c in calls])),
+    )
 
 
 def test_concurrency(tmp: Path) -> None:
@@ -380,14 +386,11 @@ def test_concurrency(tmp: Path) -> None:
     replies = ["原: あ\n译: 啊"] * 8
     chat, calls = _fake_chat([1], replies)
     old_c = settings.VISION_CONCURRENCY
-    old_p = settings.VISION_FRAMES_PER_REQUEST
     settings.VISION_CONCURRENCY = 2
-    settings.VISION_FRAMES_PER_REQUEST = 1
     try:
         got = vision.read_translate(paths, {}, quiet=True, chat=chat)
     finally:
         settings.VISION_CONCURRENCY = old_c
-        settings.VISION_FRAMES_PER_REQUEST = old_p
     check(
         "两个对话各自只负责一段(共 4 次单图请求)",
         len(calls) == 4 and all(c["images"] == 1 for c in calls),
@@ -402,13 +405,11 @@ def test_concurrency(tmp: Path) -> None:
 def test_history_images_dropped(tmp: Path) -> None:
     paths = make_frames(tmp, 4)
     chat, calls = _fake_chat([1], ["原: あ\n译: 啊"] * 4)
-    old_p, old_h = settings.VISION_FRAMES_PER_REQUEST, settings.VISION_HISTORY_IMAGES
-    settings.VISION_FRAMES_PER_REQUEST = 1
+    old_h = settings.VISION_HISTORY_IMAGES
     settings.VISION_HISTORY_IMAGES = 1
     try:
         vision.read_translate(paths, {}, quiet=True, chat=chat)
     finally:
-        settings.VISION_FRAMES_PER_REQUEST = old_p
         settings.VISION_HISTORY_IMAGES = old_h
     check(
         "历史批次的图片被换成占位文本",
@@ -416,17 +417,16 @@ def test_history_images_dropped(tmp: Path) -> None:
         str(calls[-1]["texts"]),
     )
 
-    # VISION_HISTORY_IMAGES=0 也不能把刚发的这批图删掉:块数不对要同对话重问
+    # VISION_HISTORY_IMAGES=0 也不能把刚发的这张图删掉:重试要靠它
     chat, calls = _fake_chat([1], ["原: あ\n译: 啊"] * 4)
     settings.VISION_HISTORY_IMAGES = 0
     try:
         vision.read_translate(paths, {}, quiet=True, chat=chat)
     finally:
-        settings.VISION_FRAMES_PER_REQUEST = old_p
         settings.VISION_HISTORY_IMAGES = old_h
     last = calls[-1]
     check(
-        "HISTORY_IMAGES=0 时最新一批原图仍在",
+        "HISTORY_IMAGES=0 时最新一张原图仍在",
         last["images"] >= 1,
         str(last["images"]),
     )
@@ -616,7 +616,7 @@ def test_vision_segments_flush(tmp: Path) -> None:
         cfg,
         {"crop": str(settings.CROP), "fps": settings.FPS, "start": None, "end": None},
     )
-    chat, _ = _fake_chat([2], ["S:あ\nT:啊\nS:い\nT:咦\n\n0"])
+    chat, _ = _fake_chat([1], ["S:あ\nT:啊\nS:い\nT:咦", "0"])
     import jpsub.frames as frames_mod
 
     old_chat, old_sel, old_frame = (
