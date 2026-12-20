@@ -7,7 +7,7 @@
 - 识别准确率:模型能靠上下文与剧情推断糊掉的小字,不必逐帧硬认;
 - 一致性:整篇在同一对话里,人物称呼、术语、语气不会前后漂;
 - 代价:视觉 token 比文本贵一个量级(实测 ≈ 像素/1000,640x360 帧约 230 token/帧),
-  只适合「准确率优先」的素材,见 docs/vision.md。
+  只适合「准确率优先」的素材,见 docs/learn/07-视觉整读.md。
 
 为什么一帧一张图、不拼图(2026-11 实测本机端点):
 - 视觉按图像 token 计费,不按张数/次数:0.077MP 小图 ≈ 87 token/张,2.6MP ≈ 2668 token;
@@ -378,13 +378,17 @@ def _drop_old_images(messages: list[dict], keep: int) -> None:
     """把较早批次的原图换成占位文本:历史里每批图片都要重发,不换掉会爆 token。
 
     保留最近 keep 批的图(紧邻上下文),更早的批只留文字。
+    已是占位文本的消息直接跳过:重复追加占位句会让每轮的历史前缀都不一样,
+    提示词缓存从被改写处起全部失效(实测只剩固定 system 段 1536 token 命中)。
     """
     if keep < 0:
         return
     users = [i for i, m in enumerate(messages) if m.get("role") == "user"]
     for i in users[: max(0, len(users) - keep)]:
         content = messages[i]["content"]
-        if not isinstance(content, list):
+        if not isinstance(content, list) or not any(
+            c.get("type") == "image_url" for c in content
+        ):
             continue
         texts = [c.get("text", "") for c in content if c.get("type") == "text"]
         messages[i]["content"] = [

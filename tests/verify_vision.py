@@ -236,7 +236,12 @@ def test_system_prompt() -> None:
         comment="拓也的日常", glossary={"ホモ": "木毛"}, tags="AI拓也"
     )
     check("含翻译硬规则(不调序)", "不调序" in p or "原文" in p)
-    check("含读图契约(每张图一个块)", "块" in p and "空" in p, p[-200:])
+    check("含读图契约(每张图一个块)", "块" in p and "0" in p, p[-200:])
+    check(
+        "读图契约要求块内逐句拆(S:/T:/0 标记)",
+        "S:" in p and "T:" in p and "逐句拆开" in p,
+        p[-200:],
+    )
     check(
         "背景/术语/标签都插进去了",
         "拓也的日常" in p and "ホモ = 木毛" in p and "AI拓也" in p,
@@ -416,6 +421,12 @@ def test_history_images_dropped(tmp: Path) -> None:
         "(这一批的图片已省略" in calls[-1]["texts"][0],
         str(calls[-1]["texts"]),
     )
+    n_ph = sum(t.count("(这一批的图片已省略") for t in calls[-1]["texts"])
+    check(
+        "占位句只追加一次(重复追加会让每轮历史前缀都变,提示词缓存全失效)",
+        n_ph == 2,  # 4 帧里前 2 帧已换占位,第 3 帧留图做上下文
+        f"占位句 {n_ph} 处:{calls[-1]['texts']}",
+    )
 
     # VISION_HISTORY_IMAGES=0 也不能把刚发的这张图删掉:重试要靠它
     chat, calls = _fake_chat([1], ["原: あ\n译: 啊"] * 4)
@@ -480,7 +491,7 @@ def test_vision_segments_from_cache(tmp: Path) -> None:
     extract_dir.mkdir(parents=True, exist_ok=True)
     paths = make_frames(extract_dir, 6)
     wd = pipeline.workdir.WorkDir.at(work)
-    wd.segments.parent.mkdir(parents=True, exist_ok=True)
+    wd.screens.parent.mkdir(parents=True, exist_ok=True)
     spans = [(0, 1, 1), (2, 3, 3), (4, 5, 5)]
     key_idx = [k for _, _, k in spans]
     keys = [paths[k] for k in key_idx]
@@ -526,7 +537,7 @@ def test_vision_segments_from_cache(tmp: Path) -> None:
             fps=settings.FPS,
             vision=True,
         )
-        segs = pipeline.vision_segments(req, extract_dir, work)
+        segs, screens = pipeline.vision_segments(req, extract_dir, work)
     finally:
         pipeline.select_keyframes, frames_mod.extract_frames = old_sel, old_frame
         ai_mod.chat = old_chat
@@ -543,6 +554,23 @@ def test_vision_segments_from_cache(tmp: Path) -> None:
         [round(s.start, 2) for s in segs] == [0.0, 1.0, 2.0],
         str([round(s.start, 2) for s in segs]),
     )
+    check(
+        "屏一帧一条:屏带自己的区间,单句字幕是子项",
+        [
+            (
+                round(sc.start, 2),
+                round(sc.end, 2),
+                [(round(s.start, 2), round(s.end, 2), s.text) for s in sc.segments],
+            )
+            for sc in screens
+        ]
+        == [
+            (0.0, 1.0, [(0.0, 1.0, "あ")]),
+            (1.0, 2.0, [(1.0, 2.0, "い")]),
+            (2.0, 3.0, [(2.0, 3.0, "う")]),
+        ],
+        str([(round(sc.start, 2), round(sc.end, 2)) for sc in screens]),
+    )
 
 
 def test_multi_sentence_frame(tmp: Path) -> None:
@@ -552,7 +580,7 @@ def test_multi_sentence_frame(tmp: Path) -> None:
     extract_dir.mkdir(parents=True, exist_ok=True)
     paths = make_frames(extract_dir, 2)
     wd = pipeline.workdir.WorkDir.at(work)
-    wd.segments.parent.mkdir(parents=True, exist_ok=True)
+    wd.screens.parent.mkdir(parents=True, exist_ok=True)
     spans = [(0, 0, 0), (1, 1, 1)]
     meta = vision.cache_meta(
         {"model": settings.MODEL},
@@ -586,7 +614,7 @@ def test_multi_sentence_frame(tmp: Path) -> None:
             fps=settings.FPS,
             vision=True,
         )
-        segs = pipeline.vision_segments(req, extract_dir, work)
+        segs, screens = pipeline.vision_segments(req, extract_dir, work)
     finally:
         pipeline.select_keyframes, frames_mod.extract_frames = old_sel, old_frame
     check(
@@ -600,6 +628,90 @@ def test_multi_sentence_frame(tmp: Path) -> None:
         segs[1].start == 0.25 and segs[1].end == 1.0 and segs[1].tr == "咦",
         str((segs[1].start, segs[1].end, segs[1].tr)),
     )
+    check(
+        "屏的子项是同帧单句字幕:屏时间不随拆句变,跨帧合并的段归重叠最长的屏",
+        [
+            (
+                round(sc.start, 2),
+                round(sc.end, 2),
+                [(round(s.start, 2), round(s.end, 2), s.text) for s in sc.segments],
+            )
+            for sc in screens
+        ]
+        == [
+            (0.0, 0.5, [(0.0, 0.25, "あ")]),
+            (0.5, 1.0, [(0.25, 1.0, "い")]),
+        ],
+        str(
+            [
+                (sc.start, sc.end, [(s.start, s.end, s.text) for s in sc.segments])
+                for sc in screens
+            ]
+        ),
+    )
+
+
+def test_repeated_page_merged(tmp: Path) -> None:
+    """同一页被关键帧筛选切成相邻两段:读出的原句列表相同 → 并入前一屏并延区间。"""
+    work = tmp / "work"
+    extract_dir = tmp / "frames"
+    extract_dir.mkdir(parents=True, exist_ok=True)
+    paths = make_frames(extract_dir, 3)
+    wd = pipeline.workdir.WorkDir.at(work)
+    wd.screens.parent.mkdir(parents=True, exist_ok=True)
+    spans = [(0, 1, 1), (2, 2, 2)]
+    meta = vision.cache_meta(
+        {"model": settings.MODEL},
+        {"crop": str(settings.CROP), "fps": settings.FPS, "start": None, "end": None},
+    )
+    vision.save_cache(
+        wd.vision_cache,
+        {
+            paths[1].name: [["あ", "啊"], ["い", "咦"]],
+            # 后一段是同一页的重复关键帧,首句只带原文没带译文
+            paths[2].name: [["あ", ""], ["い", "咦"]],
+        },
+        meta,
+    )
+    import jpsub.frames as frames_mod
+
+    old_sel, old_frame = pipeline.select_keyframes, frames_mod.extract_frames
+    pipeline.select_keyframes = lambda req, d, quiet: (
+        [p for p in paths],
+        spans,
+        [None] * 3,
+        [None] * 3,
+        0.5,
+        0.0,
+    )
+    frames_mod.extract_frames = lambda *a, **k: [p for p in paths]
+    try:
+        req = pipeline.ExtractRequest(
+            video=Path("v.mp4"),
+            work=work,
+            crop=settings.CROP,
+            fps=settings.FPS,
+            vision=True,
+        )
+        segs, screens = pipeline.vision_segments(req, extract_dir, work)
+    finally:
+        pipeline.select_keyframes, frames_mod.extract_frames = old_sel, old_frame
+    check(
+        "重复页并入一屏且区间延到后段末尾",
+        [(round(sc.start, 2), round(sc.end, 2)) for sc in screens] == [(0.0, 1.5)],
+        str([(sc.start, sc.end) for sc in screens]),
+    )
+    check(
+        "子项在整屏区间按字数重分,不出现 0.038s 碎句",
+        [(round(s.start, 2), round(s.end, 2), s.text) for s in segs]
+        == [(0.0, 0.75, "あ"), (0.75, 1.5, "い")],
+        str([(round(s.start, 2), round(s.end, 2), s.text) for s in segs]),
+    )
+    check(
+        "重复页上缺的译文字段被前一段补齐",
+        [s.tr for s in segs] == ["啊", "咦"],
+        str([s.tr for s in segs]),
+    )
 
 
 def test_vision_segments_flush(tmp: Path) -> None:
@@ -609,7 +721,7 @@ def test_vision_segments_flush(tmp: Path) -> None:
     extract_dir.mkdir(parents=True, exist_ok=True)
     paths = make_frames(extract_dir, 2)
     wd = pipeline.workdir.WorkDir.at(work)
-    wd.segments.parent.mkdir(parents=True, exist_ok=True)
+    wd.screens.parent.mkdir(parents=True, exist_ok=True)
     spans = [(0, 0, 0), (1, 1, 1)]
     cfg = {"model": f"{settings.MODEL}", "api_key": "k", "api_base": "u"}
     meta = vision.cache_meta(
@@ -659,6 +771,74 @@ def test_vision_segments_flush(tmp: Path) -> None:
     )
 
 
+def test_screen_written(tmp: Path) -> None:
+    """屏结构写进 screens.json:屏是父项带起止秒,单句字幕是子项。
+
+    视觉整读屏没有 text(模型拼不回整条);OCR 链路每段一屏且 text=段原文。"""
+    import json
+
+    from jpsub import handoff, workdir
+    from jpsub.segment import Segment
+
+    work = tmp / "work"
+    segs = [Segment(0.0, 0.25, "あ", tr="啊"), Segment(0.25, 1.0, "い", tr="咦")]
+    screens = [
+        handoff.Screen(0.0, 0.5, segs[:1]),
+        handoff.Screen(0.5, 1.0, segs[1:]),
+    ]
+    req = pipeline.ExtractRequest(video=Path("v.mp4"), work=work, quiet=True)
+    pipeline.save_work(req, segs, work, fresh=True, screens=screens)
+    wd = workdir.WorkDir.at(work)
+    check(
+        "screens.json 是屏套子项的结构",
+        json.loads(wd.screens.read_text(encoding="utf-8"))
+        == {
+            "screens": [
+                {
+                    "start": 0.0,
+                    "end": 0.5,
+                    "segments": [{"start": 0.0, "end": 0.25, "text": "あ", "tr": "啊"}],
+                },
+                {
+                    "start": 0.5,
+                    "end": 1.0,
+                    "segments": [{"start": 0.25, "end": 1.0, "text": "い", "tr": "咦"}],
+                },
+            ]
+        },
+        wd.screens.read_text(encoding="utf-8"),
+    )
+    check(
+        "视觉整读屏不带 text(模型拼不回整条)",
+        [sc.text for sc in handoff.read_screens(wd.screens)] == [None, None],
+        str([sc.text for sc in handoff.read_screens(wd.screens)]),
+    )
+    check(
+        "展平成单句段(与传入的 segs 同内容)",
+        [(s.start, s.end, s.text, s.tr) for s in handoff.read_segments(wd.screens)]
+        == [(0.0, 0.25, "あ", "啊"), (0.25, 1.0, "い", "咦")],
+    )
+    # 换回 OCR 链路重识别:每段一屏、text=段原文;同键同原文的旧译文仍保留
+    reocr = [Segment(0.0, 0.25, "あ"), Segment(0.25, 1.0, "い")]
+    pipeline.save_work(req, reocr, work, fresh=True)
+    ocr_screens = handoff.read_screens(wd.screens)
+    check(
+        "OCR 链路每段一屏且 text=段原文",
+        [(sc.start, sc.end, sc.text, len(sc.segments)) for sc in ocr_screens]
+        == [(0.0, 0.25, "あ", 1), (0.25, 1.0, "い", 1)],
+        str([(sc.start, sc.end, sc.text) for sc in ocr_screens]),
+    )
+    check(
+        "重识别同键同原文保留旧译文",
+        [s.tr for s in handoff.flatten(ocr_screens)] == ["啊", "咦"],
+        str([s.tr for s in handoff.flatten(ocr_screens)]),
+    )
+    check(
+        "覆盖前备份了 screens.json",
+        bool(wd.backup_names("screens.json")),
+    )
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
@@ -683,8 +863,12 @@ def main() -> int:
         test_vision_segments_from_cache(tmp / "seg")
         (tmp / "multi").mkdir(exist_ok=True)
         test_multi_sentence_frame(tmp / "multi")
+        (tmp / "rep").mkdir(exist_ok=True)
+        test_repeated_page_merged(tmp / "rep")
         (tmp / "flush").mkdir(exist_ok=True)
         test_vision_segments_flush(tmp / "flush")
+        (tmp / "sorig").mkdir(exist_ok=True)
+        test_screen_written(tmp / "sorig")
     print(f"\n{_passed} passed, {_failed} failed")
     return 1 if _failed else 0
 
