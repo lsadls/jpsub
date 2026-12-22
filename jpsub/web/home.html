@@ -262,11 +262,7 @@ crop参数 <input id=cropval type=text readonly style="width:260px;background:#1
 <div class=hint id=uppreview></div>
 <label style="display:block;margin-top:8px">简介</label>
 <textarea id=updesc rows=6></textarea>
-<div class=field>
-<label>标签(逗号/空格分隔,手写优先)</label>
-<input id=uptags type=text placeholder="逗号/空格分隔,手写优先">
-</div>
-<div class=uprow id=upgrouprow><label>标签组</label><select id=uptaggroup onchange=useTagGroup()></select></div>
+<div class=uprow><label>标签</label><input id=uptags type=text title="逗号/空格分隔,手写优先" placeholder="逗号/空格分隔,手写优先"><span id=upgroupcell><label>标签组</label><select id=uptaggroup onchange=useTagGroup()></select></span></div>
 <div class=uprow><label>分区</label><select id=uptid>
 <option value=22>鬼畜调教</option>
 <option value=26>音MAD</option>
@@ -276,8 +272,7 @@ crop参数 <input id=cropval type=text readonly style="width:260px;background:#1
 <option value=24>MAD·AMV(动画)</option>
 <option value=27>综合(动画)</option>
 <option value=21>日常(生活)</option>
-</select></div>
-<div class=uprow><label>定时</label><button id=updelaybtn type=button onclick=openDelayPicker() title="发布时刻,未选=立即;定时范围 5 分钟~15 天,提交前会打印定时距提交还剩多少秒,投稿后自动回读校验">立即</button><input id=updelay type=datetime-local tabindex=-1 aria-hidden=true onchange=renderDelay()></div>
+</select><span id=uptimecell><label>定时</label><button id=updelaybtn type=button onclick=openDelayPicker() title="发布时刻,未选=立即;定时范围 5 分钟~15 天,提交前会打印定时距提交还剩多少秒,投稿后自动回读校验">立即</button><input id=updelay type=datetime-local tabindex=-1 aria-hidden=true onchange=renderDelay()></span></div>
 <div style="margin-top:10px">
 <button onclick=doUpload()>确认投稿</button>
 <button onclick=$('upbox').style.display='none'>取消</button>

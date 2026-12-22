@@ -80,6 +80,11 @@ details#help b{color:var(--ink-dim)}
 #upbox .uprow{display:flex;gap:8px;align-items:center;margin-top:8px;position:relative}
 #upbox .uprow>label{flex:none;width:52px;text-align:right;color:var(--ink-dim);font-size:12px;white-space:nowrap}
 #upbox .uprow select{width:auto;min-width:120px;max-width:260px}
+#upbox .uprow input[type=text]{flex:1;width:auto;min-width:0}
+#upbox #upgroupcell{display:inline-flex;gap:6px;align-items:center;flex:none}
+#upbox #upgroupcell label{flex:none;width:auto;text-align:right}
+#upbox #uptimecell{display:inline-flex;gap:6px;align-items:center;flex:none}
+#upbox #uptimecell label{flex:none;width:auto;text-align:right}
 /* 定时:只露一个按钮,点它弹浏览器的原生日期时间选择器;真值藏在不可见的 datetime-local 里。
    color-scheme:dark 让原生 picker 走暗色;12/24 小时制由浏览器 locale 定,改不了 */
 #upbox{color-scheme:dark}

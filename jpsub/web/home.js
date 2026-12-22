@@ -393,7 +393,7 @@ async function openUpload(){  // 投稿确认弹窗:预填原标题/简介/标�
   upTagGroups=j.tag_groups||[];
   $('uptaggroup').innerHTML=upTagGroups.map(g=>`<option value="${esc(g.name)}">${esc(g.name)}</option>`).join('');
   $('uptaggroup').value=upTagGroups.some(g=>g.name===j.tag_group)?j.tag_group:(upTagGroups[0]?upTagGroups[0].name:'');
-  $('upgrouprow').style.display=upTagGroups.length?'':'none';
+  $('upgroupcell').style.display=upTagGroups.length?'inline-flex':'none';
   fill($('uptid'),String(j.tid));
   if(!$('uptid').value)$('uptid').value='22';
   setDelayUI(j.delay||0);
