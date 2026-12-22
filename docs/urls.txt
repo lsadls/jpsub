@@ -173,6 +173,7 @@ reference/流水线子命令.md#--force
 reference/流水线子命令.md#--long
 reference/流水线子命令.md#--no-long
 reference/流水线子命令.md#--start
+reference/流水线子命令.md#align
 reference/流水线子命令.md#download
 reference/流水线子命令.md#extract
 reference/流水线子命令.md#render

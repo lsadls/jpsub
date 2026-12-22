@@ -242,6 +242,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     sp.add_argument(
         "--dry-run", action="store_true", help="只打印拆句统计,不写回 screens.json"
     )
+    al = sub.add_parser(
+        "align",
+        help="语音对齐:按视频音轨把 screens.json 子项时间贴到语段(本地,不调模型)",
+    )
+    al.add_argument(
+        "work", type=Path, help="工作目录,或 output/ 下的条目名(读其中的 screens.json)"
+    )
+    al.add_argument(
+        "--dry-run", action="store_true", help="只打印对齐统计,不写回 screens.json"
+    )
     s = sub.add_parser("status", help="查看工作目录进度")
     s.add_argument("work", type=Path)
     s.add_argument(
@@ -816,6 +826,35 @@ def _split_cmd(args) -> None:
     handoff.write_segments(new_segs, work.screens)  # regroup 保留旧屏区间与 text
 
 
+def _align_cmd(args) -> None:
+    """语音对齐的 adapter:按音轨把子项贴到语段,写回前备份(R2),dry-run 不落盘。"""
+    from .voice import align_screens_to_video
+
+    work = _work_named(args.work)
+    try:
+        screens = work.read_screens()
+    except FileNotFoundError:
+        raise SystemExit(f"错误:找不到 screens.json({work.screens})") from None
+    video = work.video()
+    if video is None:
+        raise SystemExit(f"错误:工作目录里没有视频,语音对齐需要音轨({work.root})")
+    stats = align_screens_to_video(
+        screens, video, quiet=False, cache_path=work.voice_rms
+    )
+    if stats is None:
+        raise SystemExit(f"错误:没能从 {video.name} 取到音轨音量,对齐未执行")
+    if not stats.get("applied"):
+        # 有新增违规或整段音轨判为 BGM:保持原时间不写回(原因已由上面打印)
+        print("语音对齐:未写回 screens.json")
+        return
+    if args.dry_run:
+        print("语音对齐:--dry-run,未写回 screens.json")
+        return
+    work.backup(work.screens, name="align")  # R2:覆盖前留备份
+    work.write_screens(screens)
+    print(f"语音对齐:已写回 {work.screens}")
+
+
 def _extract(args) -> Path:
     """extract 子命令的 adapter。"""
     return pipeline.extract(_extract_request(args))
@@ -1281,6 +1320,7 @@ def run(argv: list[str] | argparse.Namespace | None = None) -> Path | None:
         "glossary",
         "archive",
         "unarchive",
+        "align",
     }
     if isinstance(argv, list) and argv and argv[0] not in _SUBS:
         from pathlib import Path as _Path
@@ -1350,6 +1390,8 @@ def _dispatch(args) -> Path | None:
         return _glossary(args)
     if args.command == "split":
         return _split_cmd(args)
+    if args.command == "align":
+        return _align_cmd(args)
     if args.command == "status":
         _status(args)
         return None

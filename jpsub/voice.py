@@ -35,6 +35,7 @@ _MIN_PAUSE_NOISY = (
 _DIGITAL_SILENCE_RATIO = 0.03  # 连续数字静音总时长占全片 >= 此比例才当数字静音素材
 _BGM_DB = -60.0  # 连续高于它的区间当 BGM 底噪
 _BGM_MIN_LEN = 8.0  # 连续这么久才认 BGM(秒)
+_BGM_RATIO_MAX = 0.30  # BGM 覆盖占全片 >= 此比例就改走自适应阈值(素材主体有底噪)
 _ALIGN_ROUNDS = 4  # 语速比例 c 的自估迭代轮数
 _ALIGN_CAP = 1.5  # 单条匹配代价封顶,避免离群时长主导 DP
 
@@ -404,9 +405,15 @@ def _quiet_threshold(frames: list[tuple[float, float]]) -> tuple[float, bool]:
     判据看数字静音的**占比**而不是"有没有":零星几帧 <= -85dB(编码/淡入淡出的偶发,
     实测某条 40822 帧里 81 帧 = 0.2%)会把整片锁死在 -85dB,utterances 于是并成
     整片一两个语段、全落在 BGM 段内,speech 为空,对齐永远不写回。
+    还要看 BGM 覆盖:数字静音占比够但 BGM 垫底占了 >= 30% 时也改走自适应阈值——-85dB
+    下 BGM 段整段算语音切不开,只能靠 BGM 判据整段不猜(实测某条 57% 时间被判 BGM,
+    108/194 子项保持原时间;改走自适应阈值后 183 子项对齐、语音帧占比 0.54→0.72)。
     音量分布过窄(全程等响/全静音,Otsu 抛错)时回退 -85dB(整片一个语段)。
     """
-    if _digital_silence_ratio(frames) >= _DIGITAL_SILENCE_RATIO:
+    if (
+        _digital_silence_ratio(frames) >= _DIGITAL_SILENCE_RATIO
+        and _bgm_ratio(frames) < _BGM_RATIO_MAX
+    ):
         return _QUIET_DB, True
     try:
         return _auto_threshold([db for _, db in frames]), False
@@ -435,6 +442,14 @@ def _digital_silence_ratio(frames: list[tuple[float, float]]) -> float:
     return sil / total if total > 0 else 0.0
 
 
+def _bgm_ratio(frames: list[tuple[float, float]]) -> float:
+    """BGM 段(连续 >= _BGM_MIN_LEN 高于 _BGM_DB)总时长占全片比例。"""
+    if len(frames) < 2:
+        return 0.0
+    total = frames[-1][0] - frames[0][0] + _frame_dt(frames)
+    return sum(b - a for a, b in bgm_spans(frames)) / total if total > 0 else 0.0
+
+
 def _fill_gaps(
     screens: list[handoff.Screen],
     result: dict[tuple[int, int], tuple[float, float]],
@@ -448,7 +463,7 @@ def _fill_gaps(
     匹配的邻居重叠(实测:屏内首个子项是没被念的店名,后面的子项对齐到它原来的
     时间之前) → violations 一票否决整次写回,对齐等于没生效。这里按屏把间隙分给
     未匹配子项,保证同屏单调不重叠;间隙不够(每项 < 0.05s)或分配后某项 < 0.05s
-    时该屏不填充(匹配项原样返回,由上层 violations 判断是否写回),不硬造时间。
+    时该屏整屏放弃(不返回它的匹配,保持原时间),不硬造时间,也不让一屏挡住整次写回。
 
     `reserved`(BGM 内保持原时间的子项)当锚点参与顺序检查、时间不变,不进新表。
     """
@@ -504,7 +519,6 @@ def _fill_gaps(
             idx = j
         if not ok or len(times) != n:
             dropped += 1
-            out.update({(si, k): t for k, t in matched.items()})
             continue
         for k, t in enumerate(times):
             if (si, k) in reserved:
@@ -669,15 +683,16 @@ def align_screens_to_video(
             _save_rms_cache(cache_path, v, frames)
     result, stats = align_screens(screens, frames)
     if not result:
-        # 整段音轨都被判为 BGM 时,统计仍有意义:告诉调用方"不是没音轨,而是
-        # 按不猜 BGM 的规则保持原时间",避免静默跳过。
-        if stats["utterances"] and stats["bgm_utterances"] == stats["utterances"]:
-            stats["violations"] = []
-            stats["applied"] = False
-            if not quiet:
+        # 没有可写回的结果时统计仍有意义:告诉调用方"不是没音轨,而是按不猜 BGM /
+        # 屏内无语音 / 间隙不够的规则保持原时间",避免静默跳过(只有取不到音轨才 None)。
+        stats["violations"] = []
+        stats["applied"] = False
+        if not quiet:
+            if stats["utterances"] and stats["bgm_utterances"] == stats["utterances"]:
                 print("语音对齐:音轨全程判为 BGM,保持原时间未写回")
-            return stats
-        return None
+            else:
+                print("语音对齐:没有可对齐的子项(屏内无语音/间隙不够),保持原时间未写回")
+        return stats
     base = set(violations(screens, {}))
     bad = [v for v in violations(screens, result) if v not in base]
     stats["violations"] = bad

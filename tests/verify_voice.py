@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import re
 import shutil
 import sys
@@ -67,6 +69,17 @@ def grid(
     ]
 
 
+def bgm_mix_frames() -> list[tuple[float, float]]:
+    """数字静音素材(静音占比高)里带一段 8 秒 BGM(覆盖 27% < 30% 判据)与一段语音。"""
+    return [
+        (
+            round(i * 0.5, 6),
+            -50.0 if i * 0.5 < 8 else (-20.0 if 10.0 <= i * 0.5 < 11.0 else -90.0),
+        )
+        for i in range(60)
+    ]
+
+
 def check_rms_fixture() -> None:
     frames = voice.rms_frames(AUDIO_FIXTURE)
     check("rms_frames 解析到帧", len(frames) > 10, str(len(frames)))
@@ -108,15 +121,9 @@ def check_utterances_bgm() -> None:
         pairs_close(edge, [(0.0, 0.05), (0.20, 0.30)], 1e-6),
         str(edge),
     )
-    bgm_frames = [
-        (
-            i * 0.5,
-            -50.0 if i * 0.5 < 10 else (-20.0 if 10.5 <= i * 0.5 <= 11.0 else -90.0),
-        )
-        for i in range(24)
-    ]
+    bgm_frames = bgm_mix_frames()
     bgm = voice.bgm_spans(bgm_frames)
-    check("bgm_spans 连续>=8s 识别", pairs_close(bgm, [(0.0, 10.0)], 1e-6), str(bgm))
+    check("bgm_spans 连续>=8s 识别", pairs_close(bgm, [(0.0, 8.0)], 1e-6), str(bgm))
     check(
         "bgm_spans 短于8s 不认",
         voice.bgm_spans([(0.0, -50.0), (1.0, -50.0), (2.0, -50.0)]) == [],
@@ -240,13 +247,8 @@ def check_align_screens() -> None:
         str((res_away, stats_away)),
     )
 
-    bgm_frames = [
-        (
-            i * 0.5,
-            -50.0 if i * 0.5 < 10 else (-20.0 if 10.5 <= i * 0.5 <= 11.0 else -90.0),
-        )
-        for i in range(24)
-    ]
+    # 30s 数字静音素材里 8s BGM(覆盖 27% < 30% 判据)+ 10~11s 语音
+    bgm_frames = bgm_mix_frames()
     bgm_screen = handoff.Screen(
         0.0,
         12.0,
@@ -260,7 +262,7 @@ def check_align_screens() -> None:
     check(
         "align_screens BGM 内子项保持原时间",
         set(res_bgm) == {(0, 2)}
-        and pairs_close([res_bgm[(0, 2)]], [(10.5, 11.5)], 1e-6),
+        and pairs_close([res_bgm[(0, 2)]], [(10.0, 11.0)], 1e-6),
         str(res_bgm),
     )
     check(
@@ -330,13 +332,7 @@ def check_align_video() -> None:
         str((stats, [(s.start, s.end) for s in flat])),
     )
 
-    bad_frames = [
-        (
-            i * 0.5,
-            -50.0 if i * 0.5 < 10 else (-20.0 if 10.5 <= i * 0.5 <= 11.0 else -90.0),
-        )
-        for i in range(24)
-    ]
+    bad_frames = bgm_mix_frames()
     bad_screens = [
         handoff.Screen(
             0.0,
@@ -352,15 +348,19 @@ def check_align_video() -> None:
     finally:
         voice.rms_frames = orig_rms
     check(
-        "align_to_video 新增违规不写回",
+        "align_to_video 屏内不可行则保持原时间不写回",
         bad_stats is not None
         and bad_stats["applied"] is False
-        and len(bad_stats["violations"]) == 1
+        and bad_stats["dropped_screens"] == 1
+        and bad_stats["violations"] == []
         and [(s.start, s.end) for s in handoff.flatten(bad_screens)] == old_pairs,
         str((bad_stats, [(s.start, s.end) for s in handoff.flatten(bad_screens)])),
     )
 
-    bgm_only_frames = [(i * 0.5, -50.0 if i < 19 else -90.0) for i in range(20)]
+    # 30s 素材:BGM 0~8s(覆盖 27%)、其余数字静音 → 语段全在 BGM 内
+    bgm_only_frames = [
+        (round(i * 0.5, 6), -50.0 if i * 0.5 < 8 else -90.0) for i in range(60)
+    ]
     bgm_only_screen = [handoff.Screen(0.0, 10.0, [segment.Segment(0.0, 10.0, "あ")])]
     orig_rms = voice.rms_frames
     voice.rms_frames = lambda _p: bgm_only_frames
@@ -748,6 +748,78 @@ def check_finish_video() -> None:
     )
 
 
+def check_align_cli() -> None:
+    """align 子命令:dry-run 不落盘、实跑备份写回、条目名解析、无视频报错。"""
+    from jpsub import cli
+
+    tmp = Path(harness.scratch())
+    work = tmp / "火星条目"
+    work.mkdir()
+    shutil.copyfile(AUDIO_FIXTURE, work / AUDIO_FIXTURE.name)
+    wd = workdir.WorkDir.at(work)
+    wd.write_screens(
+        [
+            handoff.Screen(
+                0.0,
+                1.1,
+                [
+                    segment.Segment(0.0, 0.5, "あ", tr="旧A"),
+                    segment.Segment(0.5, 1.0, "ああ"),
+                ],
+            )
+        ]
+    )
+    file = wd.screens
+    before = file.read_bytes()
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        cli.run(["align", str(work), "--dry-run"])
+    check("CLI align dry-run 不写盘", file.read_bytes() == before)
+    check("CLI align 打印对齐统计", "排上" in buf.getvalue(), buf.getvalue())
+    check(
+        "CLI align dry-run 不备份",
+        not list((work / ".jpsub" / "backup").glob("align*.tar.gz")),
+    )
+    with contextlib.redirect_stdout(io.StringIO()):
+        cli.run(["align", str(work)])
+    flat = handoff.flatten(wd.read_screens())
+    check(
+        "CLI align 实跑写回时间",
+        abs(flat[0].end - 0.341) < 1.1e-3 and abs(flat[1].end - 1.022) < 1.1e-3,
+        str(flat),
+    )
+    check(
+        "CLI align 覆盖前备份(R2)",
+        len(list((work / ".jpsub" / "backup").glob("align*.tar.gz"))) == 1,
+    )
+    after = file.read_bytes()
+    with contextlib.redirect_stdout(io.StringIO()):
+        cli.run(["align", str(work)])
+    check("CLI align 幂等不再写盘", file.read_bytes() == after)
+
+    orig_root = workdir.WorkDir.output_root
+    workdir.WorkDir.output_root = classmethod(lambda cls: workdir.WorkDir.at(tmp))
+    named = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(named):
+            cli.run(["align", work.name, "--dry-run"])
+    finally:
+        workdir.WorkDir.output_root = orig_root
+    check("CLI align 支持条目名", "排上" in named.getvalue(), named.getvalue())
+
+    novideo = tmp / "无视频条目"
+    workdir.WorkDir.at(novideo).write_screens(
+        [handoff.Screen(0.0, 1.0, [segment.Segment(0.0, 1.0, "あ")])]
+    )
+    raised = ""
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.run(["align", str(novideo), "--dry-run"])
+    except SystemExit as exc:
+        raised = str(exc)
+    check("CLI align 无视频报错", "视频" in raised, raised)
+
+
 def check_mapping() -> None:
     triggers = harness.triggers("verify_voice.py")
     check(
@@ -874,8 +946,8 @@ def check_fill_gaps() -> None:
     )
     out2, dropped2, filled2 = voice._fill_gaps([sc2], {(0, 2): (0.06, 2.0)})
     check(
-        "间隙不够则该屏不填充(匹配项原样返回)",
-        dropped2 == 1 and filled2 == 0 and out2 == {(0, 2): (0.06, 2.0)},
+        "间隙不够则该屏放弃(不返回匹配,保持原时间)",
+        dropped2 == 1 and filled2 == 0 and out2 == {},
         str((out2, dropped2, filled2)),
     )
     # BGM 内保持原时间的子项(reserved)当锚点,不进新表
@@ -998,6 +1070,7 @@ def main() -> int:
         check_save_work_old_key_fallback,
         check_translate_paths,
         check_finish_video,
+        check_align_cli,
         check_mapping,
     ):
         fn()
