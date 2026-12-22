@@ -201,6 +201,20 @@ def check_solve() -> None:
     spans_none, ratios_none = voice.solve([1.0], [], 1.0, set())
     check("solve 无语段返回 None", spans_none == [None] and ratios_none == [])
 
+    # 1:k:长分句的语音被句中短停顿切成三段,整句仍要跨三段配上(实测该条 4.8s 的
+    # 句子只剩 0.48s 的句中语气停顿可用,是因为 DP 宁丢不配)
+    long_ut = [(35.48, 36.664), (36.966, 37.315), (38.243, 40.705), (41.146, 41.866)]
+    spans_k, _ = voice.solve([38.0, 9.6], long_ut, 0.1274, set())
+    check(
+        "solve 1:k 长句跨三段语段",
+        pairs_close(spans_k, [(35.48, 40.705), (41.146, 41.866)], 1e-6),
+        str(spans_k),
+    )
+    check(
+        "solve 长分句不被丢弃(丢弃代价 > 匹配封顶)",
+        spans_k[0] is not None and voice._ALIGN_DROP > voice._ALIGN_CAP,
+    )
+
 
 def check_align_screens() -> None:
     frames = grid(4.0, 0.05, ((0.0, 1.0), (1.3, 3.3)))
@@ -964,6 +978,50 @@ def check_fill_gaps() -> None:
         dropped3 == 0 and filled3 == 0 and out3 == {(0, 1): (1.0, 2.0)},
         str((out3, dropped3, filled3)),
     )
+    # 给了 c:间隙分给未匹配子项后短于预期时长的一半(长句塞进一小段语气停顿)则该屏放弃
+    sc4 = handoff.Screen(
+        0.0,
+        3.0,
+        [
+            segment.Segment(0.0, 1.5, "あ" * 20),
+            segment.Segment(1.5, 3.0, "あ" * 20),
+        ],
+    )
+    out4, dropped4, filled4 = voice._fill_gaps([sc4], {(0, 1): (2.9, 3.0)}, c=0.3)
+    check(
+        "填缝短于文本预期一半则整屏放弃",
+        dropped4 == 1 and filled4 == 0 and out4 == {},
+        str((out4, dropped4, filled4)),
+    )
+    out5, dropped5, _f5 = voice._fill_gaps([sc4], {(0, 1): (2.9, 3.0)})
+    check(
+        "不给 c 时不查预期时长(旧行为)",
+        dropped5 == 0 and pairs_close([out5[(0, 0)]], [(0.0, 2.9)], 1e-6),
+        str(out5),
+    )
+
+
+def check_align_long_clause_in_tone_pause() -> None:
+    """回归:长句前有一小段语气停顿,长句不能只拿到那点时间。
+
+    语音 1.0~2.2、2.4~2.8、3.6~6.0(句中 0.2s 停顿 + 句前 0.8s 语气停顿),
+    屏 0~6.0 两个子项(权重 30:10 → 预期 3.0s : 1.0s)。长句应跨前两段语段,
+    而不是被压进 0.0~1.0 的句前停顿。
+    """
+    frames = grid(6.0, 0.05, ((1.0, 2.2), (2.4, 2.8), (3.6, 6.0)))
+    sc = handoff.Screen(
+        0.0,
+        6.0,
+        [segment.Segment(0.0, 3.0, "あ" * 30), segment.Segment(3.0, 6.0, "い" * 10)],
+    )
+    result, _stats = voice.align_screens([sc], frames)
+    a, b = result.get((0, 0), (None, None))
+    check(
+        "长句跨语段而非塞进句前语气停顿",
+        a is not None and close(a, 1.0, 1e-6) and close(b, 2.8, 1e-6),
+        str(result),
+    )
+    check("长句回归无违规", voice.violations([sc], result) == [], str(result))
 
 
 def check_align_fill_in_workflow() -> None:
@@ -1065,6 +1123,7 @@ def main() -> int:
         check_noisy_min_pause,
         check_fill_gaps,
         check_align_fill_in_workflow,
+        check_align_long_clause_in_tone_pause,
         check_rms_cache,
         check_save_work_aligns,
         check_save_work_old_key_fallback,

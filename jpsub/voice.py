@@ -38,6 +38,10 @@ _BGM_MIN_LEN = 8.0  # 连续这么久才认 BGM(秒)
 _BGM_RATIO_MAX = 0.30  # BGM 覆盖占全片 >= 此比例就改走自适应阈值(素材主体有底噪)
 _ALIGN_ROUNDS = 4  # 语速比例 c 的自估迭代轮数
 _ALIGN_CAP = 1.5  # 单条匹配代价封顶,避免离群时长主导 DP
+_ALIGN_SPAN_MAX = 4  # 一个分句最多跨几个相邻语段(1:k 匹配)
+_ALIGN_SPAN_PEN = 0.3  # 1:k 每多跨一个语段的代价:跨掉的是停顿,别跨太远
+_ALIGN_DROP = 2.0  # 丢弃一个分句的代价:必须 > _ALIGN_CAP,否则长句宁丢不配
+_ALIGN_DUR_RATIO = 0.5  # 子项时长下限 = 此比例 x 文本预期时长(c x mora)
 
 
 def rms_frames(video: Path) -> list[tuple[float, float]]:
@@ -300,7 +304,12 @@ def solve(
     unsure: set[int],
     cap: float = _ALIGN_CAP,
 ) -> tuple[list[tuple[float, float] | None], list[float]]:
-    """窗内:分句权重 cw ↔ 语段 ut。返回每个分句的 (start,end) 或 None。"""
+    """窗内:分句权重 cw ↔ 语段 ut。返回每个分句的 (start,end) 或 None。
+
+    一个分句可跨 k 个相邻语段(1:k,最多 _ALIGN_SPAN_MAX 个,代价按 k 递增),
+    跨掉的停顿算进它的时长:长句的语音被句中短停顿切成几段语段时仍能整句配上。
+    丢弃分句的代价高于单条匹配封顶 cap,长分句不会被"丢了塞进小间隙"顶掉。
+    """
     n, m = len(cw), len(ut)
     INF = float("inf")
     dp = [[INF] * (m + 1) for _ in range(n + 1)]
@@ -321,21 +330,17 @@ def solve(
             if j < m and v + 1.0 < dp[i][j + 1]:
                 dp[i][j + 1] = v + 1.0
                 bk[i][j + 1] = ("drop_u", i, j)
-            if i < n and v + 1.0 < dp[i + 1][j]:
-                dp[i + 1][j] = v + 1.0
+            if i < n and v + _ALIGN_DROP < dp[i + 1][j]:
+                dp[i + 1][j] = v + _ALIGN_DROP
                 bk[i + 1][j] = ("drop_c", i, j)
             if i < n and j < m:
                 d = ut[j][1] - ut[j][0]
-                cc = v + cost(d, cw[i], i)
-                if cc < dp[i + 1][j + 1]:
-                    dp[i + 1][j + 1] = cc
-                    bk[i + 1][j + 1] = ("1:1", i, j)
-                if j + 1 < m:
-                    d2 = ut[j + 1][1] - ut[j][0]
-                    cc = v + cost(d2, cw[i], i) + 0.6
-                    if cc < dp[i + 1][j + 2]:
-                        dp[i + 1][j + 2] = cc
-                        bk[i + 1][j + 2] = ("1:2", i, j)
+                for k in range(1, min(_ALIGN_SPAN_MAX, m - j) + 1):
+                    dk = ut[j + k - 1][1] - ut[j][0]
+                    cc = v + cost(dk, cw[i], i) + _ALIGN_SPAN_PEN * (k - 1)
+                    if cc < dp[i + 1][j + k]:
+                        dp[i + 1][j + k] = cc
+                        bk[i + 1][j + k] = ("1:k", i, j, k)
                 if i + 1 < n:
                     tag = i if (i in unsure or i + 1 in unsure) else None
                     cc = v + cost(d, cw[i] + cw[i + 1], tag) + 0.6
@@ -353,11 +358,10 @@ def solve(
         i, j = t[1], t[2]
     ops.reverse()
     spans: list[tuple[float, float] | None] = [None] * n
-    for kind, i2, j2 in ops:
-        if kind == "1:1":
-            spans[i2] = ut[j2]
-        elif kind == "1:2":
-            spans[i2] = (ut[j2][0], ut[j2 + 1][1])
+    for t in ops:
+        kind, i2, j2 = t[0], t[1], t[2]
+        if kind == "1:k":
+            spans[i2] = (ut[j2][0], ut[j2 + t[3] - 1][1])
         elif kind == "2:1":
             a, b = ut[j2]
             tot = cw[i2] + cw[i2 + 1]
@@ -375,7 +379,12 @@ def violations(
     screens: list[handoff.Screen],
     result: dict[tuple[int, int], tuple[float, float]],
 ) -> list[str]:
-    """写回前不变量:不越屏窗、时长够、同屏按序不重叠。"""
+    """写回前不变量:不越屏窗、时长够、同屏按序不重叠。
+
+    不在这里比"时长 vs 文本预期":DP 在语段有限时会给出偏短的匹配(实测某条 6 项
+    只有预期的 0.4~0.5 倍),拿它一票否决等于整条不写回。预期时长只在 _fill_gaps
+    里卡"硬塞进语气停顿"的填缝。
+    """
     bad: list[str] = []
     eps = 1e-3
     for si, sc in enumerate(screens):
@@ -454,6 +463,7 @@ def _fill_gaps(
     screens: list[handoff.Screen],
     result: dict[tuple[int, int], tuple[float, float]],
     reserved: frozenset[tuple[int, int]] = frozenset(),
+    c: float = 0.0,
 ) -> tuple[dict[tuple[int, int], tuple[float, float]], int, int]:
     """把未匹配的子项填进已匹配锚点之间的间隙(按原时长比例)。
 
@@ -464,6 +474,9 @@ def _fill_gaps(
     时间之前) → violations 一票否决整次写回,对齐等于没生效。这里按屏把间隙分给
     未匹配子项,保证同屏单调不重叠;间隙不够(每项 < 0.05s)或分配后某项 < 0.05s
     时该屏整屏放弃(不返回它的匹配,保持原时间),不硬造时间,也不让一屏挡住整次写回。
+    给了 `c`(秒/mora)时再加一条:分给未匹配子项的间隙短于 _ALIGN_DUR_RATIO x
+    c x mora(文本)也整屏放弃——长句不能塞进一小段语气停顿(实测 4.8s 的句子被塞进
+    0.48s 的句中停顿)。
 
     `reserved`(BGM 内保持原时间的子项)当锚点参与顺序检查、时间不变,不进新表。
     """
@@ -511,6 +524,10 @@ def _fill_gaps(
             for gi, g in enumerate(range(idx, j)):
                 dur = gap * (w[gi] / tot) if tot > 0 else gap / cnt
                 if dur < 0.05:
+                    ok = False
+                    break
+                exp = c * mora(sc.segments[g].text)
+                if exp > 0 and dur < _ALIGN_DUR_RATIO * exp:
                     ok = False
                     break
                 end = gap_end if g == j - 1 else cur + dur
@@ -598,7 +615,7 @@ def align_screens(
             if ratios:
                 c = statistics.median(ratios)
     anchors_n = len(result)
-    result, dropped, filled = _fill_gaps(screens, result, frozenset(kept_bgm))
+    result, dropped, filled = _fill_gaps(screens, result, frozenset(kept_bgm), c)
     flat = [(si, k) for si, sc in enumerate(screens) for k in range(len(sc.segments))]
     kept = set(kept_bgm)
     same = [key for key in flat if key not in result and key not in kept]
