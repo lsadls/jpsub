@@ -120,6 +120,13 @@ def check_utterances_bgm() -> None:
         "bgm_spans 短于8s 不认",
         voice.bgm_spans([(0.0, -50.0), (1.0, -50.0), (2.0, -50.0)]) == [],
     )
+    dt_frames = [(0.0, -50.0), (0.1, -50.0), (0.2, -50.0)]
+    dt_bgm = voice.bgm_spans(dt_frames, min_len=0.3)
+    check(
+        "bgm_spans 末帧按实际帧间隔",
+        pairs_close(dt_bgm, [(0.0, 0.3)], 1e-6),
+        str(dt_bgm),
+    )
 
 
 def check_mora_clauses() -> None:
@@ -349,6 +356,26 @@ def check_align_video() -> None:
         str((bad_stats, [(s.start, s.end) for s in handoff.flatten(bad_screens)])),
     )
 
+    bgm_only_frames = [(i * 0.5, -50.0) for i in range(20)]
+    bgm_only_screen = [handoff.Screen(0.0, 10.0, [segment.Segment(0.0, 10.0, "あ")])]
+    orig_rms = voice.rms_frames
+    voice.rms_frames = lambda _p: bgm_only_frames
+    try:
+        bgm_stats = voice.align_screens_to_video(
+            bgm_only_screen, AUDIO_FIXTURE, quiet=True
+        )
+    finally:
+        voice.rms_frames = orig_rms
+    bgm_pairs = [(s.start, s.end) for s in handoff.flatten(bgm_only_screen)]
+    check(
+        "align_to_video 全程BGM返回未写回统计",
+        bgm_stats is not None
+        and bgm_stats["applied"] is False
+        and bgm_stats["bgm_utterances"] == bgm_stats["utterances"] == 1
+        and bgm_pairs == [(0.0, 10.0)],
+        str((bgm_stats, bgm_pairs)),
+    )
+
 
 def _copy_audio_work(root: Path, name: str) -> tuple[Path, Path]:
     work = root / name
@@ -485,6 +512,51 @@ def check_save_work_aligns() -> None:
             "save_work OCR 建屏对齐后保留旧译文",
             [s.tr for s in flat3] == ["旧E", "旧F"],
             str([s.tr for s in flat3]),
+        )
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def check_save_work_old_key_fallback() -> None:
+    """对齐后键命中但原文不同时,仍回退对齐前键取旧译文。"""
+    tmp = Path(harness.scratch(prefix="verify_voice_oldkey_"))
+    try:
+        work, video = _copy_audio_work(tmp, "align_oldkey")
+        seg_file = work / ".jpsub" / "screens.json"
+        handoff.write_screens(
+            [
+                handoff.Screen(
+                    0.0,
+                    2.0,
+                    [
+                        segment.Segment(0.0, 0.8, "其他", tr="错译"),
+                        segment.Segment(0.0, 1.0, "あ", tr="旧译"),
+                    ],
+                )
+            ],
+            seg_file,
+        )
+        segs = [segment.Segment(0.0, 1.0, "あ")]
+        orig_rms = voice.rms_frames
+        voice.rms_frames = lambda _p: grid(2.0, 0.05, ((0.0, 0.8),))
+        try:
+            pipeline.save_work(
+                pipeline.ExtractRequest(video=video, work=work, quiet=True),
+                segs,
+                work,
+                fresh=True,
+            )
+        finally:
+            voice.rms_frames = orig_rms
+        flat = handoff.flatten(handoff.read_screens(seg_file))
+        check(
+            "save_work 对齐后键原文不同仍回退对齐前键",
+            len(flat) == 1
+            and flat[0].text == "あ"
+            and close(flat[0].start, 0.0, 1e-3)
+            and close(flat[0].end, 0.8, 1e-3)
+            and flat[0].tr == "旧译",
+            str([(s.start, s.end, s.text, s.tr) for s in flat]),
         )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -659,6 +731,7 @@ def main() -> int:
         check_violations,
         check_align_video,
         check_save_work_aligns,
+        check_save_work_old_key_fallback,
         check_translate_paths,
         check_finish_video,
         check_mapping,

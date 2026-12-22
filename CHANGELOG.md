@@ -8,6 +8,9 @@
 ### Added
 - **语音对齐接入现有工作流（不新增子命令）**：把 `tools/proto_voice_align.py` 的按屏窗局部语音对齐并入 `jpsub/voice.py`，由 `extract`/`translate`/`run`/批量共用路径自动调用，删除丢弃原型脚本。`voice.rms_frames` 修原正则单空格匹配不到 ffmpeg 元数据行的 bug（真实夹具 `withaudio.mp4` 现在能取到 44 帧）；`align_screens_to_video` 从视频音轨取 RMS，无视频/无音轨返回 `None` 跳过；`pipeline.save_work` 在 `fresh=True` 写回前对齐，保留旧译文时兼容对齐前/后的时间键；`translate` 的 `long=False` 塌回整条与长文展开写回前也对齐，`finish` 把 `extract.video` 补进翻译请求。对齐只改子项起止时间（毫秒取整），不动文本与屏窗；BGM 内子项保持原时间；写回前检查不越屏窗、时长、顺序不重叠，只拦本次新增违规；无视频/无音轨跳过。涉及 `jpsub/voice.py`、`jpsub/pipeline.py`、`jpsub/cli.py`、`tools/precommit.py`、删除 `tools/proto_voice_align.py`；验收新增 `tests/verify_voice.py`（53 项：RMS 解析、语段/BGM、mora/分句、DP 1:1/1:2/2:1/不确定句、对齐与违规、视频跳过/真实音频写回/违规不写回、`save_work` 两种建屏路径、`translate` 关长文与长文展开、`finish` 视频传递与映射），文档 [docs/learn/06-识别链路.md](docs/learn/06-识别链路.md#voice-align)、[docs/reference/工作目录.md](docs/reference/工作目录.md#screens.json)、[docs/reference/流水线子命令.md](docs/reference/流水线子命令.md#translate) 与 `docs/urls.txt` 同步。
 
+### Fixed
+- **语音对齐三处边界修正**：`voice._frame_dt` 统一 `utterances`/`bgm_spans` 末帧时长，`bgm_spans` 不再固定 23.22ms；整段音轨判为 BGM 时 `align_screens_to_video` 返回 `applied=False` 的统计并提示「音轨全程判为 BGM，保持原时间未写回」，不再静默返回 `None`；`pipeline.save_work` 保留旧译文时先试对齐后键，原文不符再回退对齐前键，避免新键存在挡住旧键。涉及 `jpsub/voice.py`、`jpsub/pipeline.py`、`tests/verify_voice.py`；验收 `verify_voice` 56 项。
+
 ## 2026-12-21
 
 ### Fixed

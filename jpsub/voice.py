@@ -21,6 +21,7 @@ from .segment import Segment
 from .settings import binary
 
 _WINDOW = 0.25  # 音量统计窗口秒数
+_FRAME_DT = 0.02322  # ffmpeg 音频帧默认间隔(秒)
 _FRAME_RE = re.compile(r"frame:\S+\s+pts:\S+\s+pts_time:(\d+(?:\.\d+)?)")
 _RMS_RE = re.compile(r"lavfi\.astats\.Overall\.RMS_level=(-?\d+(?:\.\d+)?|-inf)")
 _CLAUSE_RE = re.compile(r"[、，,:：…‥・]+")
@@ -202,13 +203,20 @@ def detect_speech_segments(
 # 的中位比自估,无绝对语速参数。BGM 屏(窗内无数字静音 >= 8s)保持原时间不动。
 
 
+def _frame_dt(frames: list[tuple[float, float]]) -> float:
+    """相邻帧时间差;空/单帧用默认音频帧间隔。"""
+    if len(frames) > 1:
+        return frames[-1][0] - frames[-2][0]
+    return _FRAME_DT
+
+
 def utterances(
     frames: list[tuple[float, float]],
     quiet_db: float = _QUIET_DB,
     min_pause: float = _MIN_PAUSE,
 ) -> list[tuple[float, float]]:
     """数字静音 >= min_pause 才算停顿;停顿之间的非静音段是语段。"""
-    dt = frames[-1][0] - frames[-2][0] if len(frames) > 1 else 0.02322
+    dt = _frame_dt(frames)
     out: list[list[float]] = []
     for i, (t, db) in enumerate(frames):
         end = frames[i + 1][0] if i + 1 < len(frames) else t + dt
@@ -227,10 +235,11 @@ def bgm_spans(
     min_len: float = _BGM_MIN_LEN,
 ) -> list[tuple[float, float]]:
     """连续高于 quiet_db 且不短于 min_len 的区间:窗内这样的一段当 BGM。"""
+    dt = _frame_dt(frames)
     spans: list[list[float]] = []
     cur: list[float] | None = None
     for i, (t, db) in enumerate(frames):
-        end = frames[i + 1][0] if i + 1 < len(frames) else t + 0.02322
+        end = frames[i + 1][0] if i + 1 < len(frames) else t + dt
         if db <= quiet_db:
             cur = None
             continue
@@ -469,6 +478,14 @@ def align_screens_to_video(
         return None
     result, stats = align_screens(screens, frames)
     if not result:
+        # 整段音轨都被判为 BGM 时,统计仍有意义:告诉调用方"不是没音轨,而是
+        # 按不猜 BGM 的规则保持原时间",避免静默跳过。
+        if stats["utterances"] and stats["bgm_utterances"] == stats["utterances"]:
+            stats["violations"] = []
+            stats["applied"] = False
+            if not quiet:
+                print("语音对齐:音轨全程判为 BGM,保持原时间未写回")
+            return stats
         return None
     base = set(violations(screens, {}))
     bad = [v for v in violations(screens, result) if v not in base]

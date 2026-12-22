@@ -762,9 +762,12 @@ def save_work(
         # 键用纯秒数表示(0.01s 精度),旧军方时间键体系已废弃
         old = {f"{s.start:.2f}-{s.end:.2f}": s for s in handoff.flatten(old_screens)}
         for i, s in enumerate(flat_out):
-            o = old.get(f"{s.start:.2f}-{s.end:.2f}") or old.get(raw_keys[i])
-            if o and o.text == s.text and not handoff.is_untranslated(o.tr or ""):
-                s.tr = o.tr
+            # 先试对齐后键,再试对齐前键;新键存在但原文已变时不能挡住旧键回退
+            for key in (f"{s.start:.2f}-{s.end:.2f}", raw_keys[i]):
+                o = old.get(key)
+                if o and o.text == s.text and not handoff.is_untranslated(o.tr or ""):
+                    s.tr = o.tr
+                    break
     wd.backup(seg_file)  # 覆盖前备份
     handoff.write_screens(out_screens, seg_file)
     if not req.quiet:
