@@ -1614,6 +1614,160 @@ def check_a17_long_explicit_off() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def check_a19_long_paths_by_workflow() -> None:
+    """读图/OCR × long 开关的四种产物路径:长文收尾只展开 OCR 屏(带 text),
+    视觉整读屏直接用 screens.json 的子项;run/extract 走 finish 时显式 --no-long
+    也会把长文产物塌回整条(与 translate 子命令一致)。"""
+    from jpsub import handoff, segment
+
+    tmp = Path(harness.scratch(prefix="jpsub_pipeline_longpaths_"))
+    work = tmp / "longpaths_sm1"
+    (work / ".jpsub").mkdir(parents=True)
+    seg_file = work / ".jpsub" / "screens.json"
+    src = "第一句。第二句。"
+    orig_par = pipeline.ai.translate_texts_parallel
+    orig_tag = settings.TAG_LONG
+    settings.TAG_LONG = set()
+    cfg = {"api_base": "http://127.0.0.1:1", "api_key": "k", "model": "m"}
+
+    def _fake(todo, cfg, **kw):
+        d = {k: "T:" + k for k, _ in todo}
+        if kw.get("on_batch"):
+            kw["on_batch"](d)
+        return d
+
+    pipeline.ai.translate_texts_parallel = _fake
+    try:
+        # 读图 + 长文:视觉整读屏(无 text)的子项不被本地拆句,译文合并回原条目
+        handoff.write_screens(
+            [handoff.Screen(0.0, 5.0, [segment.Segment(0.0, 5.0, src, tr=None)])],
+            seg_file,
+        )
+        pipeline.translate(
+            pipeline.TranslateRequest(work=work, long=True, quiet=True, cfg=cfg)
+        )
+        after = handoff.read_screens(seg_file)
+        check(
+            "A19 读图+长文:视觉整读屏子项不本地拆句",
+            len(after) == 1
+            and after[0].text is None
+            and [g.text for g in after[0].segments] == [src]
+            and after[0].segments[0].tr == "T:第一句。T:第二句。",
+            str([(sc.text, [(g.text, g.tr) for g in sc.segments]) for sc in after]),
+        )
+        # 缓存里恰有单句键时也不拆(否则会被旧单句译文覆盖改写屏结构)
+        from jpsub.cache import TranslationCache
+
+        cache = TranslationCache(pipeline.workdir.WorkDir.at(work).cache)
+        cache.put("第一句。", "S1")
+        cache.put("第二句。", "S2")
+        cache.save()
+        handoff.write_screens(
+            [handoff.Screen(0.0, 5.0, [segment.Segment(0.0, 5.0, src, tr="整条。")])],
+            seg_file,
+        )
+        pipeline.translate(
+            pipeline.TranslateRequest(work=work, long=True, quiet=True, cfg=cfg)
+        )
+        after = handoff.read_screens(seg_file)
+        check(
+            "A19 读图+长文:有单句缓存键也不改写视觉整读屏",
+            len(after[0].segments) == 1 and after[0].segments[0].tr == "整条。",
+            str([(g.text, g.tr) for g in after[0].segments]),
+        )
+        # OCR + 长文:带整屏 text 的屏照常展开成单句段
+        handoff.write_screens(
+            [
+                handoff.Screen(
+                    0.0, 5.0, [segment.Segment(0.0, 5.0, src, tr=None)], text=src
+                )
+            ],
+            seg_file,
+        )
+        pipeline.translate(
+            pipeline.TranslateRequest(work=work, long=True, quiet=True, cfg=cfg)
+        )
+        after = handoff.read_screens(seg_file)
+        check(
+            "A19 OCR+长文:带 text 屏照常展开单句段",
+            [g.text for g in after[0].segments] == ["第一句。", "第二句。"]
+            and [g.tr for g in after[0].segments] == ["S1", "S2"],
+            str([(g.text, g.tr) for g in after[0].segments]),
+        )
+        # OCR 长文产物 + 显式 --no-long 走 finish(run/extract 路径):塌回整条
+        handoff.write_screens(
+            [
+                handoff.Screen(
+                    0.0,
+                    5.0,
+                    [
+                        segment.Segment(0.0, 2.5, "第一句。", tr="S1"),
+                        segment.Segment(2.5, 5.0, "第二句。", tr="S2"),
+                    ],
+                    text=src,
+                )
+            ],
+            seg_file,
+        )
+        pipeline.finish(
+            pipeline.RunRequest(
+                extract=pipeline.ExtractRequest(
+                    video=tmp / "v.mp4", work=work, quiet=True
+                ),
+                translate=pipeline.TranslateRequest(
+                    work=work, video=tmp / "v.mp4", long=False, quiet=True, cfg=cfg
+                ),
+                open_editor=False,
+            ),
+            work,
+        )
+        after = handoff.read_screens(seg_file)
+        check(
+            "A19 OCR+关长文走 finish:已译长文产物塌回整条",
+            len(after) == 1
+            and [g.text for g in after[0].segments] == [src]
+            and after[0].text == src,
+            str([(sc.text, [(g.text, g.tr) for g in sc.segments]) for sc in after]),
+        )
+        # 视觉整读屏 + 关长文走 finish:屏结构不动
+        handoff.write_screens(
+            [
+                handoff.Screen(
+                    0.0,
+                    5.0,
+                    [
+                        segment.Segment(0.0, 2.5, "第一句。", tr="S1"),
+                        segment.Segment(2.5, 5.0, "第二句。", tr="S2"),
+                    ],
+                )
+            ],
+            seg_file,
+        )
+        pipeline.finish(
+            pipeline.RunRequest(
+                extract=pipeline.ExtractRequest(
+                    video=tmp / "v.mp4", work=work, quiet=True
+                ),
+                translate=pipeline.TranslateRequest(
+                    work=work, video=tmp / "v.mp4", long=False, quiet=True, cfg=cfg
+                ),
+                open_editor=False,
+            ),
+            work,
+        )
+        after = handoff.read_screens(seg_file)
+        check(
+            "A19 读图+关长文走 finish:屏结构不动",
+            [g.text for g in after[0].segments] == ["第一句。", "第二句。"]
+            and after[0].text is None,
+            str([(sc.text, [g.text for g in sc.segments]) for sc in after]),
+        )
+    finally:
+        pipeline.ai.translate_texts_parallel = orig_par
+        settings.TAG_LONG = orig_tag
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def check_a18_long_off_uses_whole_screen_text() -> None:
     """关掉长文(long=False)就与长文无关:上次展开出的单句子项不能拿来翻译,
     带整屏原文(text)的屏换回整条送翻;视觉整读屏(无 text)保持模型拆好的单句。"""
@@ -1831,6 +1985,7 @@ def main() -> int:
         check_a16_inline_run_open_editor,
         check_a17_long_explicit_off,
         check_a18_long_off_uses_whole_screen_text,
+        check_a19_long_paths_by_workflow,
         check_a19_selected_only_crop1_filter,
         check_a20_translate_cache_backfill_saved,
         check_a7_suite,

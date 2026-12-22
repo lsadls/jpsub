@@ -976,6 +976,24 @@ def has_pending(work: Path) -> bool:
     return bool(handoff.pending_texts(segs, cache))
 
 
+def _needs_long_collapse(work: Path) -> bool:
+    """显式 --no-long 时:有没有带整屏原文的屏仍是拆句形态(需塌回整条)。
+
+    `translate` 的 long=False 分支会做这个塌回;`run`/`download`/`extract` 走
+    `finish` 时若只看 has_pending,已译的长文产物不会被塌回,与 translate 子命令
+    不一致(长文产物子项都有译文,has_pending 为假)。视觉整读屏没有 text,不算。
+    """
+    wd = workdir.WorkDir.at(work)
+    try:
+        screens = handoff.read_screens(wd.screens)
+    except FileNotFoundError:
+        return False
+    return any(
+        sc.text and not (len(sc.segments) == 1 and sc.segments[0].text == sc.text)
+        for sc in screens
+    )
+
+
 # ---- 烧录 ----
 
 
@@ -1206,11 +1224,18 @@ def translate(req: TranslateRequest) -> Path:
                 print(f"关闭长文:段落已回到整条原文({len(segs)} 条)")
 
     def _expand_and_write() -> None:
-        """长文模式收尾:把拆句翻译的段展开成单句段并落盘(已展开则为空操作)。"""
-        new, n = expand_long_segments(segs, cache)
+        """长文模式收尾:把拆句翻译的段展开成单句段并落盘(已展开则为空操作)。
+
+        只展开带整屏原文(屏 text)的 OCR 屏;视觉整读屏的子项就是 screens.json
+        的字幕,长文模式也直接用子项,不本地拆句改写屏结构。"""
+        ocr = [sc for sc in screens if sc.text]
+        if not ocr:
+            return
+        new, n = expand_long_segments(handoff.flatten(ocr), cache)
         if not n:
             return
-        new_screens = handoff.regroup(screens, new)
+        new_screens = [sc for sc in screens if not sc.text] + handoff.regroup(ocr, new)
+        new_screens.sort(key=lambda sc: sc.start)
         _align_voice_screens(new_screens, req.video, work, quiet=quiet)
         wd.backup(seg_file)  # 展开结构会覆盖 screens.json,先备份
         handoff.write_screens(new_screens, seg_file)
@@ -1468,7 +1493,7 @@ def finish(req: RunRequest, work: Path) -> Path:
     # 旧译文,只看 has_pending 会判成"无待译"而整条跳过,用户点了重跑却什么都没重翻
     t_tr = time.monotonic()
     pending = tr.force or has_pending(work)
-    if pending:
+    if pending or (tr.long is False and _needs_long_collapse(work)):
         translate(tr)
     # 没待翻的句子时不附用时(否则会显示「用时 0.0s」,看起来像翻译失败了)
     tr_dur = f"(用时 {time.monotonic() - t_tr:.1f}s)" if pending else ""

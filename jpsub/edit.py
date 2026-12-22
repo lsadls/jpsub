@@ -24,9 +24,13 @@ from .frames import video_duration
 
 def _read_rows(work: Path) -> list[dict]:
     """读 .jpsub/screens.json 的子项为行列表,按时间排序;未译段显示占位标记。
-    另附 sents(长文切句+缓存单句译文),供页面勾「长文」时展开显示。"""
+
+    另附 sents(长文切句+缓存单句译文),供页面勾「长文」时展开显示:只给带整屏
+    原文(屏 text)的 OCR 屏。视觉整读屏的子项就是模型按句拆好的字幕,长文模式
+    也直接用 screens.json 的子项,不再按缓存单句键另拆一遍(视觉整读只把整条原文
+    →整条译文写缓存,另拆会每句都显示 [[原句]] 占位)。"""
     wd = workdir.WorkDir.at(work)
-    segs = handoff.read_segments(wd.screens)
+    screens = handoff.read_screens(wd.screens)
     cache = None
     cp = wd.cache
     if cp.exists():
@@ -34,28 +38,29 @@ def _read_rows(work: Path) -> list[dict]:
 
         cache = TranslationCache(cp)
     rows = []
-    for s in segs:
-        src = s.text or ""
-        parts = handoff.merge_short_sents(handoff.split_sents(src))
-        sents = (
-            [{"s": p, "t": cache.get(p) or ""} for p in parts]
-            if cache is not None and len(parts) > 1
-            else []
-        )
-        unt = not s.tr or handoff.is_bad_tr(s.tr, src)
-        rows.append(
-            {
-                "start": s.start,
-                "end": s.end,
-                "src": src,
-                "unt": unt,  # 未译/占位:页面据此标橙,不再靠比对固定标记文本
-                "text": handoff.orig_mark(src) if unt else (s.tr or ""),
-                "bad": bool(
-                    s.tr and handoff.is_junk_tr(s.tr)
-                ),  # 混入拒绝语:显示原文但标橙,续翻会重翻
-                "sents": sents,
-            }
-        )
+    for sc in screens:
+        for s in sc.segments:
+            src = s.text or ""
+            parts = handoff.merge_short_sents(handoff.split_sents(src))
+            unt = not s.tr or handoff.is_bad_tr(s.tr, src)
+            sents = (
+                [{"s": p, "t": cache.get(p) or ""} for p in parts]
+                if cache is not None and sc.text and len(parts) > 1
+                else []
+            )
+            rows.append(
+                {
+                    "start": s.start,
+                    "end": s.end,
+                    "src": src,
+                    "unt": unt,  # 未译/占位:页面据此标橙,不再靠比对固定标记文本
+                    "text": handoff.orig_mark(src) if unt else (s.tr or ""),
+                    "bad": bool(
+                        s.tr and handoff.is_junk_tr(s.tr)
+                    ),  # 混入拒绝语:显示原文但标橙,续翻会重翻
+                    "sents": sents,
+                }
+            )
     rows.sort(key=lambda r: (r["start"], r["end"]))
     return rows
 

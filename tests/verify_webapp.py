@@ -680,6 +680,55 @@ def check_request_semantics() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def check_edit_long_sents() -> None:
+    """编辑页长文展开:sents 只给带整屏 text 的 OCR 屏,视觉整读屏直接用子项。"""
+    from jpsub import edit as edit_mod
+    from jpsub import handoff, segment, workdir
+    from jpsub.cache import TranslationCache
+
+    tmp = Path(harness.scratch(prefix="webapp-edit-sents-"))
+    try:
+        work = tmp / "work"
+        wd = workdir.WorkDir.at(work)
+        src = "地球の大気に触れて蒸発し、雲となり雨となって降り注いだ。"
+        tr = "接触到地球的大气后蒸发，化作云又变成雨倾注而下。"
+        wd.write_screens(
+            [
+                # 视觉整读屏(无 text):子项就是 screens.json 的字幕,长文不另拆
+                handoff.Screen(0.0, 5.0, [segment.Segment(0.0, 5.0, src, tr=tr)]),
+                # OCR 屏(带整屏 text):sents 用缓存单句译文展开
+                handoff.Screen(
+                    5.0,
+                    10.0,
+                    [
+                        segment.Segment(
+                            5.0, 10.0, "最初の句。次の句。", tr="第一句。第二句。"
+                        )
+                    ],
+                    text="最初の句。次の句。",
+                ),
+            ]
+        )
+        cache = TranslationCache(wd.cache)
+        cache.put(src, tr)  # 视觉整读只写整条键
+        cache.put("最初の句。", "第一句。")
+        cache.put("次の句。", "第二句。")
+        cache.save()
+        rows = edit_mod._read_rows(work)
+        check(
+            "编辑长文视觉整读屏不另拆 sents(直接用 screens.json 子项)",
+            rows[0]["sents"] == [] and rows[0]["text"] == tr,
+            str(rows[0]),
+        )
+        check(
+            "编辑长文 OCR 屏 sents 来自缓存单句译文",
+            [s["t"] for s in rows[1]["sents"]] == ["第一句。", "第二句。"],
+            str(rows[1]["sents"]),
+        )
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def check_home_jobs() -> None:
     """A5:spawn / launch 两条任务路径与状态板 JSON 字段不变。"""
     tmp = Path(harness.scratch(prefix="webapp-jobs-"))
@@ -1469,6 +1518,7 @@ def main() -> int:
     check_home_upload_route()
     if not args.only or "edit" in names:
         check_request_semantics()
+        check_edit_long_sents()
     if not args.only or "home" in names:
         check_home_jobs()
         check_home_inline_queue()
