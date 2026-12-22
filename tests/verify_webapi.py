@@ -40,6 +40,10 @@ _sse.KEEPALIVE = 0.2
 PASSES = 0
 FAILS: list[str] = []
 
+# 验收只看空闲退出的行为,不等默认 1.5s 窗口:把阈值压到 IDLE 秒。
+# 「过了窗口仍该活着」这类断言必须真等过窗口,时长从这里派生,不写裸数字
+IDLE = 0.4
+
 
 def check(name: str, cond: bool, detail: str = "") -> None:
     global PASSES
@@ -82,10 +86,9 @@ class Server:
         self.tmp = Path(harness.scratch(prefix=f"webapi-{kind}-"))
         self.tool = build(self.tmp)
         self.srv = V.srv_of(self.tool)
-        # 验收只看空闲退出的行为,不等默认 1.5s 窗口:把阈值压到 0.4s
         idle = getattr(self.tool, "idle", None)
         if idle is not None:
-            idle.timeout = 0.4
+            idle.timeout = IDLE
         self.addr = f"http://127.0.0.1:{self.srv.server_address[1]}"
         self.thread = threading.Thread(
             target=lambda: self.srv.serve_forever(poll_interval=0.05), daemon=True
@@ -115,7 +118,13 @@ def check_static() -> None:
             status, ctype, body = _get(s.addr, f"/web/{name}")
             check(f"A2 /web/{name} 200", status == 200, str(status))
             check(f"A2 /web/{name} 类型", want in ctype, ctype)
-            check(f"A2 /web/{name} 非空", bool(body.strip()))
+            # 端点吐出的必须是磁盘上那份资源(不是空壳/占位)
+            disk = (ROOT / "jpsub" / "web" / name).read_bytes()
+            check(
+                f"A2 /web/{name} 与磁盘资源一致",
+                body == disk,
+                f"{len(body)} 字节 vs 磁盘 {len(disk)} 字节",
+            )
         # 模板本身不对外(否则占位符 @@TITLE@@ 会漏给浏览器)
         check("A2 模板不对外", _get(s.addr, "/web/home.html")[0] == 404)
         check("A2 未知资源 404", _get(s.addr, "/web/nope.js")[0] == 404)
@@ -538,7 +547,7 @@ def check_stream_lifecycle() -> None:
         _read_first_data(resp)
         check("A8 有订阅者时记录连接", hub.subscribers() >= 1, str(hub.subscribers()))
         # 连接开着没有新请求,也不该自己退出(没有 /quit 就不退)
-        time.sleep(0.5)
+        time.sleep(IDLE * 2)  # 真等过空闲窗口,才能证明没自己退出
         check("A8 连接开着时程序不自己退出", _get(s.addr, "/ping")[0] == 200)
         resp.close()
         # 断开后订阅者要被清掉(否则线程与通道会一直累积)
@@ -633,7 +642,7 @@ def check_quit_semantics() -> None:
         # 模拟重载:旧页关连接的同一瞬间新页连上来(浏览器的实际顺序)
         new = _open_stream(s.addr)
         old.close()
-        time.sleep(0.8)  # 超过 idle 窗口(测试里窗口压到 0.4s)
+        time.sleep(IDLE * 2)  # 真等过空闲窗口(测试里窗口压到 IDLE 秒)
         alive = False
         try:
             alive = _get(s.addr, "/ping")[0] == 200
@@ -668,7 +677,7 @@ def check_quit_semantics() -> None:
         check(
             "A8 /quit 非法 from 返回中文原因", got2.get("ok") is False, str(got2)[:120]
         )
-        time.sleep(0.8)
+        time.sleep(IDLE * 2)  # 真等过空闲窗口:非法 /quit 不该排上退出
         alive = False
         try:
             alive = _get(s.addr, "/ping")[0] == 200
@@ -679,9 +688,18 @@ def check_quit_semantics() -> None:
     # beacon 可能晚于新页面的 SSE 连接到达:连接先、beacon 后也必须不算关页
     with Server(V.build_edit, "quit-late-beacon") as s:
         stream = _open_stream(s.addr)
-        time.sleep(0.2)
+        # 等 SSE 订阅登记完成(而不是猜一个 sleep):beacon 必须晚于连接到达
+        for _ in range(100):
+            if s.tool.app.hub.subscribers() >= 1:
+                break
+            time.sleep(0.02)
+        check(
+            "A8 晚到 beacon 用例:连接先登记",
+            s.tool.app.hub.subscribers() >= 1,
+            str(s.tool.app.hub.subscribers()),
+        )
         _post(s.addr, "/quit", {"from": "pagehide"})
-        time.sleep(0.8)
+        time.sleep(IDLE * 2)
         alive = False
         try:
             alive = _get(s.addr, "/ping")[0] == 200

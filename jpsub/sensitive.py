@@ -108,7 +108,7 @@ def find_words(text: str, words: list[str]) -> list[tuple[int, str]]:
     return kept
 
 
-def _char_width(ch: str) -> float:
+def char_width(ch: str) -> float:
     """字符估算宽度:全角 1.0,半角(半角片假名/拉丁/半角括号)0.5。
 
     日文字幕行混着 `「`、`…`、`。`、半角括号与拉丁字母,一律按等宽切框会让命中词
@@ -174,7 +174,7 @@ def _ink_span(
     return float(right - left), float(left), head, tail
 
 
-def _split_box(
+def split_box(
     box: tuple[int, int, int, int],
     text: str,
     start: int,
@@ -202,7 +202,7 @@ def _split_box(
     ink = "".join(ch for ch in text if not ch.isspace())
     prefix = [0.0]
     for ch in ink:
-        prefix.append(prefix[-1] + _char_width(ch))
+        prefix.append(prefix[-1] + char_width(ch))
     total = prefix[-1] or 1.0
     got = _ink_span(mask, box) if mask is not None else None
     head_units = got[2] if got else 0  # 起点已跳过的窄块(行首 `・` 之类)
@@ -230,18 +230,18 @@ def _split_box(
     )
 
 
-def _word_boxes(
+def word_boxes(
     pairs: list[tuple[str, tuple[int, int, int, int]]], words: list[str], mask=None
 ):
     """[(行文本, 行框)] → 命中词的整词框列表(有文字掩膜时用它精确取行内墨迹范围)。"""
     out: list[tuple[int, int, int, int]] = []
     for text, box in pairs:
         for start, word in find_words(text, words):
-            out.append(_split_box(box, text, start, len(word), mask))
+            out.append(split_box(box, text, start, len(word), mask))
     return out
 
 
-def _mask_of(image):
+def mask_of(image):
     """帧 → 全分辨率文字掩膜(PIL 'L',0/255);无文字时返回 None。
 
     掩膜与下面的投影统计都只用 Pillow:本模块不引入 numpy(`jpsub[auto]` 才是 numpy
@@ -252,10 +252,10 @@ def _mask_of(image):
     return m if m.getbbox() else None
 
 
-def _line_boxes(image) -> list[tuple[int, int, int, int]]:
+def line_boxes(image) -> list[tuple[int, int, int, int]]:
     """算法检测帧内文字行:复用 frames 的文字掩膜(局部对比+亮度门槛)做水平投影分组,
     返回按 y 排序的 (x,y,w,h)。只留高度像字幕行的带,过高的多为图案/色块。"""
-    m = _mask_of(image)
+    m = mask_of(image)
     if m is None:
         return []
     w, h = m.size
@@ -325,7 +325,7 @@ def _in_text(word: str, text: str) -> bool:
     return word in (text or "")
 
 
-def _anchor(
+def anchor(
     rows: list[tuple[str, tuple[int, int, int, int]]],
     words: list[str],
     text: str,
@@ -334,8 +334,8 @@ def _anchor(
 
     一屏多行时每一行都可能有命中词(实测 84~123.5s 整屏段第 2 行有「雄膣/穴/精液」、
     第 4 行有「肛門」):早期版本只返回坐标最靠上的一行,下方各行的命中词整行漏框,
-    与算法路径 `_vote_lines` 的逐行保留行为也不一致。这里收齐所有满足条件的行,
-    由 `_word_boxes` 逐行切框;rows 是同一次识别的返回,不额外消耗额度。
+    与算法路径 `vote_lines` 的逐行保留行为也不一致。这里收齐所有满足条件的行,
+    由 `word_boxes` 逐行切框;rows 是同一次识别的返回,不额外消耗额度。
 
     画面换了内容时 OCR 仍会把旧文字按旧坐标报回来(实测整屏字幕切换后 `股間` 仍报在
     上一屏的位置),故除「画面识别里是否含该词」外,还须核对它是否仍在该段原文里。
@@ -352,17 +352,17 @@ def _anchor(
             # 之于段原文 `性欲`),按行内比例切框仍落在该词上,不必拒绝;真正要拦的是词已
             # 不在段原文里的旧屏结果,上面的 _in_text 已经覆盖。
             found.append((line, box))
-            break  # 一行只收一次,该行所有命中词由 _word_boxes 统一切框
+            break  # 一行只收一次,该行所有命中词由 word_boxes 统一切框
     return found
 
 
-def _pure_ratio(line: str, word: str) -> float:
+def pure_ratio(line: str, word: str) -> float:
     """命中词占该行可见字宽的比例。"""
-    ink = sum(_char_width(c) for c in line if not c.isspace())
-    return sum(_char_width(c) for c in word) / ink if ink else 0.0
+    ink = sum(char_width(c) for c in line if not c.isspace())
+    return sum(char_width(c) for c in word) / ink if ink else 0.0
 
 
-def _short_line_guard(
+def short_line_guard(
     text: str,
     words: list[str],
     boxes: list[tuple[int, int, int, int]],
@@ -371,7 +371,7 @@ def _short_line_guard(
     只保留容量与该词长度相称的行框;画面已换为整屏字幕行时容量不符,该帧不出框。
 
     算法路径没有 OCR 文本可核对,只能凭「行框容量是否与这个词相称」判,所以需配合
-    跨帧投票(`_vote_lines`)一起用:单帧看不出的错位由多帧一致性兜住。"""
+    跨帧投票(`vote_lines`)一起用:单帧看不出的错位由多帧一致性兜住。"""
     lines = [ln for ln in (text or "").splitlines() if ln.strip()]
     if len(lines) != 1:
         return []
@@ -392,7 +392,7 @@ def _short_line_guard(
     return [(line, box) for box in kept]
 
 
-def _vote_lines(
+def vote_lines(
     per_frame: list[list[tuple[str, tuple[int, int, int, int]]]], words: list[str]
 ):
     """跨采样帧投票(按行):同一「命中行 + 同一行框」在至少半数帧里成立才算数。
@@ -464,7 +464,7 @@ def _merge(entries: list[MaskEntry]) -> list[MaskEntry]:
     return sorted(out, key=lambda e: e.start)
 
 
-def _segments_from_frames(video: Path, work: Path, engine, quiet: bool) -> list:
+def segments_from_frames(video: Path, work: Path, engine, quiet: bool) -> list:
     """screens.json 缺失时的兜底:抽全屏帧逐帧 OCR 取画面原文(消耗 OCR 额度)。"""
     from . import frames as frames_mod
     from .segment import Segment
@@ -483,7 +483,7 @@ def _segments_from_frames(video: Path, work: Path, engine, quiet: bool) -> list:
     ]
 
 
-def _ocr_frame_dur(work: Path) -> float:
+def ocr_frame_dur(work: Path) -> float:
     """OCR 抽帧间隔(秒):段边界最多比真实画面晚/早一帧。
 
     读工作目录 OCR 缓存的抽帧几何(`.jpsub/ocr-cache.json` 的 `__meta__.geom.fps`,
@@ -503,7 +503,7 @@ def _ocr_frame_dur(work: Path) -> float:
     return 1.0 / fps if fps > 0 else 0.5
 
 
-def _margin(work: Path, pad: float | None) -> float:
+def margin(work: Path, pad: float | None) -> float:
     """时间余量:--sensitive-pad 优先,其次 .env 的 SENSITIVE_PAD;且不少于一个抽帧间隔。
 
     .env 是手写文件,值写成字符串(`SENSITIVE_PAD = "1.5"`)或写错时不该让整条打码链
@@ -512,10 +512,10 @@ def _margin(work: Path, pad: float | None) -> float:
         base = float(settings.SENSITIVE_PAD if pad is None else pad)
     except TypeError, ValueError:
         base = 0.0
-    return max(base, _ocr_frame_dur(work))
+    return max(base, ocr_frame_dur(work))
 
 
-def _hit_window(
+def hit_window(
     seg,
     spans: list[tuple[float, float]] | None,
     duration: float,
@@ -528,7 +528,7 @@ def _hit_window(
 
     外扩不再夹到相邻段/相邻屏的边界:段边界来自 OCR 抽帧,比真实画面最多晚/早一帧,
     夹到边界就等于「正好从文字出现那一帧开始」,漏一帧就露出没打码的字。margin 由
-    `_margin` 保证不少于一个抽帧间隔,宁可多盖一秒也不漏(相邻内容多盖一点无妨)。"""
+    `margin` 保证不少于一个抽帧间隔,宁可多盖一秒也不漏(相邻内容多盖一点无妨)。"""
     start, end = seg.start, seg.end
     if spans:
         # 只认「整段落在屏内」的屏:跨屏合并段(同句在相邻屏合并过)套任一屏都会变窄,
@@ -586,7 +586,7 @@ def detect(
         segments = handoff.flatten(screens)  # 复用已有原文,不再消耗 OCR 额度
     else:
         engine = ocr.make_engine()
-        segments = _segments_from_frames(video, work, engine, quiet)
+        segments = segments_from_frames(video, work, engine, quiet)
     hits = [
         (i, s, find_words(s.text or "", words))
         for i, s in enumerate(segments)
@@ -595,7 +595,7 @@ def detect(
     if not hits:
         raise SystemExit(f"错误:没有段命中敏感词表({len(words)} 个词),未生成掩膜。")
     # 段被拆过句时(长句模式、视觉整读)段边界是「这句分摊到的秒数」,打码按整屏区间算;
-    # 跨屏合并段落不进任一屏,由 _hit_window 逐段退回段边界(不因一段拖累全片)
+    # 跨屏合并段落不进任一屏,由 hit_window 逐段退回段边界(不因一段拖累全片)
     spans: list[tuple[float, float]] | None = [
         (sc.start, sc.end) for sc in screens
     ] or None
@@ -613,7 +613,7 @@ def detect(
     vw, vh = video_size(video)
     duration = video_duration(video)
     # 余量至少一个抽帧间隔:段边界比真实画面最多差一帧,漏一帧就露字
-    margin = _margin(work, pad)
+    pad_sec = margin(work, pad)
     entries: list[MaskEntry] = []
     if not quiet:
         print(f"敏感词表 {len(words)} 个词,命中 {len(hits)}/{len(segments)} 段")
@@ -648,30 +648,30 @@ def detect(
                             print("[sensitive] 含位置版不可用,降级为算法定位")
                         break
                     # 画面换内容后 OCR 仍会按旧坐标报旧文字:核对命中词是否还在段原文里
-                    found = _anchor(rows, words, seg.text or "")
+                    found = anchor(rows, words, seg.text or "")
                     if found:
                         stamps, stamp_t = found, t
                         break  # 已定位到词,不再多花额度;同屏多行命中全部保留
-            # 时间区间:段(长句模式为该屏)两端各外扩 margin 秒(会越过相邻边界)
-            start_t, end_t = _hit_window(seg, spans, duration, margin)
+            # 时间区间:段(长句模式为该屏)两端各外扩 pad_sec 秒(会越过相邻边界)
+            start_t, end_t = hit_window(seg, spans, duration, pad_sec)
             # 位置版没给出与原文一致的命中时(画面已换内容/一个字都没认到),改用算法逐帧定位
             if not stamps:
                 per_frame: list[list[tuple[str, tuple[int, int, int, int]]]] = []
                 for t in times:  # 算法定位不占额度,多采几帧提高覆盖
                     frame.write_bytes(frame_jpeg(video, t))
                     with Image.open(frame) as im:
-                        lb = _line_boxes(im)
-                    guard = _short_line_guard(seg.text or "", words, lb)
+                        lb = line_boxes(im)
+                    guard = short_line_guard(seg.text or "", words, lb)
                     pairs = guard or _algo_pairs(lb, seg.text or "")
                     per_frame.append(
                         [(ln, bx) for ln, bx in pairs if find_words(ln, words)]
                     )
-                stamps.extend(_vote_lines(per_frame, words))  # 多行各自含词时逐行保留
+                stamps.extend(vote_lines(per_frame, words))  # 多行各自含词时逐行保留
             boxes: list[tuple[int, int, int, int]] = []
             if stamps:
                 frame.write_bytes(frame_jpeg(video, stamp_t))
                 with Image.open(frame) as im:
-                    boxes = _word_boxes(stamps, words, _mask_of(im))
+                    boxes = word_boxes(stamps, words, mask_of(im))
             if boxes and end_t <= start_t and not quiet:
                 print(
                     f"[sensitive] 段 {seg.start:.1f}~{seg.end:.1f} 区间退化(超出片长?),跳过"

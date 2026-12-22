@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import sys
 from itertools import pairwise
@@ -280,12 +281,15 @@ def check_violations() -> None:
     )
     check("violations 合法时间为空", voice.violations([screen], {}) == [])
     bad = voice.violations([screen], {(0, 0): (-0.2, 0.5), (0, 1): (0.4, 0.43)})
+    # 只钉「三条各自成立且报出了越界的数值」,不钉中文文案
+    nums = [float(x) for x in re.findall(r"-?\d+\.\d+", " ".join(bad))]
     check(
         "violations 越窗/过短/重叠三条",
         len(bad) == 3
-        and any("越出屏窗" in x for x in bad)
-        and any("过短" in x for x in bad)
-        and any("早于前项终点" in x for x in bad),
+        and len(set(bad)) == 3
+        and any(abs(n + 0.2) < 1e-3 for n in nums)  # 越窗的起点 -0.2
+        and any(abs(n - 0.03) < 1e-3 for n in nums)  # 过短的时长 0.03
+        and any(abs(n - 0.4) < 1e-3 for n in nums),  # 早于前项终点的起点 0.4
         str(bad),
     )
 

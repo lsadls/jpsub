@@ -14,7 +14,7 @@ from .frames import mask_diff
 #   (旧实现写死 800px,掩膜 128x32 时全画面裁剪只有 87~125px,判定永不触发);
 # - 事后合并的交叠率门槛 0.7:实测同屏 0.998、不同句 0.28(256x64),
 #   旧的 0.5 会把 0.53 的"不同句"误并成同一页。
-_MIN_TEXT_RATIO = 0.01
+MIN_TEXT_RATIO = 0.01
 _MERGE_OVERLAP = 0.7
 
 
@@ -57,7 +57,7 @@ def _nonzero(img: Image.Image) -> int:
     return sum(hist[1:]) if len(hist) > 1 else 0
 
 
-def _overlap_ratio(prev: Image.Image, cur: Image.Image) -> float:
+def overlap_ratio(prev: Image.Image, cur: Image.Image) -> float:
     """两掩膜文字像素的交叠率:交集 / 较大一方的笔画总量(0-1)。
 
     同一页字幕的两次截图文字几乎完全重合(动的只有小人动画等小区域),
@@ -117,17 +117,17 @@ def select_keyframes(
                 # 才判定旧文字被替换——否则视为打字续写继续本段,避免把同一句
                 # 的打字过程切成多段、浪费 OCR。
                 rel, abs_removed = _removed_stats(ref[i - 1], ref[i])
-                # 前帧文字像素占比过低(低于 _MIN_TEXT_RATIO)说明 ref 里几乎没有
+                # 前帧文字像素占比过低(低于 MIN_TEXT_RATIO)说明 ref 里几乎没有
                 # 字、只有雪粒/火花之类的噪声:消失/交叠统计不可信,不在此切分。
                 # 门槛按面积取比例而不是绝对像素:掩膜尺寸改过(128x32->256x64),
                 # 绝对门槛会一路失效(全画面裁剪时文字只占 1~3% 像素)。
                 prev_px = _nonzero(ref[i - 1])
-                min_px = _MIN_TEXT_RATIO * ref[i - 1].width * ref[i - 1].height
+                min_px = MIN_TEXT_RATIO * ref[i - 1].width * ref[i - 1].height
                 if (
                     rel >= 0.5
                     and abs_removed >= 1.5
                     and prev_px >= min_px
-                    and _overlap_ratio(ref[i - 1], ref[i]) < 0.35
+                    and overlap_ratio(ref[i - 1], ref[i]) < 0.35
                 ):
                     key = cand if cand is not None else i - 1
                     spans.append((start, key, key))
@@ -191,7 +191,7 @@ def select_keyframes(
                 and ImageStat.Stat(prev_key).mean[0] >= 0.5  # 空掩膜(纯色帧)不参与合并
                 and (
                     _removed_stats(prev_key, ref[s[2]])[0] < 0.2
-                    or _overlap_ratio(prev_key, ref[s[2]]) >= _MERGE_OVERLAP
+                    or overlap_ratio(prev_key, ref[s[2]]) >= _MERGE_OVERLAP
                 )
             ):
                 merged[-1] = (merged[-1][0], s[1], s[2])

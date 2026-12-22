@@ -101,7 +101,7 @@ def build_filter(
             # luma radius 上限随区域尺寸变化(min(w,h)//2-1,实测),超出即
             # "Invalid luma_param radius" exit 234 让整条打码失败。
             # 区域太小时合法半径不足 2,改用纯色 drawbox 盖掉。
-            radius = _clamp_strength(m.w, m.h, strength)
+            radius = clamp_strength(m.w, m.h, strength)
             if radius >= 2:
                 scramble.append(f"boxblur={radius}:2:0:0")
             else:
@@ -263,7 +263,7 @@ def apply_masks(
 # ---------------------------------------------------------------- 选取器(浏览器)
 
 
-class _Picker:
+class Picker:
     def __init__(self, video: Path, masks_path: Path, work: workdir.WorkDir):
         self.video = video
         self.masks_path = masks_path
@@ -456,7 +456,7 @@ def _entry_dict(m: MaskEntry) -> dict:
     }
 
 
-def _render_page(p: _Picker) -> str:
+def _render_page(p: Picker) -> str:
     return webapp.render_page(
         webassets.page("mask.html"),
         {
@@ -596,7 +596,7 @@ def _h_quit(req: webapp.Request) -> None:
     req.app.idle.on_quit(page_gone=src == "pagehide")
 
 
-def _clamp_strength(w: int, h: int, strength: int) -> int:
+def clamp_strength(w: int, h: int, strength: int) -> int:
     """把模糊强度钳到该区域真正生效的上限,存值即效果。
 
     boxblur 的 luma 半径唯一约束是 <= min(w,h)//2-1(逐尺寸实测:20→9、40→19、
@@ -615,7 +615,7 @@ def _clamp_blur(m: dict) -> str:
     # 非数字/负数/0 一律按默认强度记:0 与负数会让 build_filter 走 drawbox 分支,
     # 存下来就变成「界面写 0 实际涂黑」,与用户意图不符
     strength = int(raw) if raw.isdigit() and int(raw) > 0 else 20
-    return f"blur:{_clamp_strength(int(m['w']), int(m['h']), strength)}"
+    return f"blur:{clamp_strength(int(m['w']), int(m['h']), strength)}"
 
 
 def _clean_items(items: list[dict], dur: float, vw: int, vh: int) -> list[MaskEntry]:
@@ -754,7 +754,7 @@ def _h_cutclip(req: webapp.Request) -> None:
     req.send_json({"ok": True})
 
 
-def _routes(picker: _Picker) -> list[webapp.Route]:
+def _routes(picker: Picker) -> list[webapp.Route]:
     """端点表(顺序与旧 if/elif 链一致);``picker`` 即 ``req.app``。"""
     return [
         webapp.Route("GET", "/", _h_index),
@@ -810,7 +810,7 @@ def picker(video: Path, masks_path: Path | None = None) -> None:
         work = workdir.WorkDir.of(video)
         masks_path = work.masks
     masks_path.parent.mkdir(parents=True, exist_ok=True)
-    p = _Picker(video, masks_path, work)
+    p = Picker(video, masks_path, work)
     webapp.serve(
         p.app,
         "打码选取器:{url}(浏览器未自动打开时手动访问;关闭页面即退出;应用打码完成后自动退出)",

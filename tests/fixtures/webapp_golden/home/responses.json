@@ -5,84 +5,110 @@
    "path": "/ping",
    "status": 200,
    "ctype": "application/json",
-   "body": "{}"
+   "json": {}
   },
   {
    "method": "GET",
    "path": "/list",
    "status": 200,
    "ctype": "application/json",
-   "body": "{\"items\": []}"
+   "json": {
+    "items": []
+   }
   },
   {
    "method": "GET",
    "path": "/crop-meta?name=nope",
    "status": 200,
    "ctype": "application/json",
-   "body": "{\"ok\": false, \"err\": \"该条目没有视频文件\"}"
+   "json": {
+    "ok": false,
+    "err": "<文本>"
+   }
   },
   {
    "method": "GET",
    "path": "/crop-frame?name=nope",
    "status": 404,
    "ctype": "text/html;charset=utf-8",
-   "body": "<!DOCTYPE HTML>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        <style type=\"text/css\">\n            :root {\n                color-scheme: light dark;\n            }\n        </style>\n        <title>Error response</title>\n    </head>\n    <body>\n        <h1>Error response</h1>\n        <p>Error code: 404</p>\n        <p>Message: Not Found.</p>\n        <p>Error code explanation: 404 - Nothing matches the given URI.</p>\n    </body>\n</html>\n"
+   "html_error": true
   },
   {
    "method": "GET",
    "path": "/info?name=nope",
    "status": 200,
    "ctype": "application/json",
-   "body": "{\"ok\": false, \"err\": \"工作目录没有 info.txt\"}"
+   "json": {
+    "ok": false,
+    "err": "<文本>"
+   }
   },
   {
    "method": "GET",
    "path": "/tags?name=nope",
    "status": 200,
    "ctype": "application/json",
-   "body": "{\"ok\": true, \"tags\": []}"
+   "json": {
+    "ok": true,
+    "tags": []
+   }
   },
   {
    "method": "GET",
    "path": "/upload-meta?name=nope",
    "status": 200,
    "ctype": "application/json",
-   "body": "{\"ok\": false, \"err\": \"工作目录不存在,先跑完流水线\"}"
+   "json": {
+    "ok": false,
+    "err": "<文本>"
+   }
   },
   {
    "method": "GET",
    "path": "/glossary-candidates?name=nope",
    "status": 200,
    "ctype": "application/json",
-   "body": "{\"ok\": false, \"err\": \"找不到 screens.json\"}"
+   "json": {
+    "ok": false,
+    "err": "<文本>"
+   }
   },
   {
    "method": "POST",
    "path": "/upload-video?name=a.txt",
    "status": 200,
    "ctype": "application/json",
-   "body": "{\"ok\": false, \"err\": \"不是视频文件:a.txt\"}"
+   "json": {
+    "ok": false,
+    "err": "<文本>"
+   }
   },
   {
    "method": "POST",
    "path": "/kill",
    "status": 200,
    "ctype": "application/json",
-   "body": "{\"ok\": false, \"err\": \"请先在 ④ 选中任务\"}"
+   "json": {
+    "ok": false,
+    "err": "<文本>"
+   }
   },
   {
    "method": "POST",
    "path": "/del",
    "status": 200,
    "ctype": "application/json",
-   "body": "{\"ok\": false, \"err\": \"工作目录不存在\"}"
+   "json": {
+    "ok": false,
+    "err": "<文本>"
+   }
   },
   {
    "method": "GET",
    "path": "/no-such-endpoint",
    "status": 404,
    "ctype": "text/html;charset=utf-8",
-   "body": "<!DOCTYPE HTML>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        <style type=\"text/css\">\n            :root {\n                color-scheme: light dark;\n            }\n        </style>\n        <title>Error response</title>\n    </head>\n    <body>\n        <h1>Error response</h1>\n        <p>Error code: 404</p>\n        <p>Message: Not Found.</p>\n        <p>Error code explanation: 404 - Nothing matches the given URI.</p>\n    </body>\n</html>\n"
+   "html_error": true
   }
  ]
 }

@@ -337,7 +337,7 @@ def _ocr_cache_meta(geom: dict | None = None) -> dict:
     return meta
 
 
-def _load_ocr_cache(path: Path | None, force: bool, geom: dict | None = None) -> dict:
+def load_ocr_cache(path: Path | None, force: bool, geom: dict | None = None) -> dict:
     """读工作目录 OCR 缓存;--force 忽略;元数据(引擎/语言/抽帧几何)不符则作废。
 
     geom 传入时要求缓存里的几何完全一致(缺 geom 键的旧缓存也作废);不传时跳过
@@ -372,7 +372,7 @@ def _load_ocr_cache(path: Path | None, force: bool, geom: dict | None = None) ->
     return data
 
 
-def _save_ocr_cache(path: Path | None, cache: dict, geom: dict | None = None) -> None:
+def save_ocr_cache(path: Path | None, cache: dict, geom: dict | None = None) -> None:
     # 空 cache 也要落盘:几何变了而这一轮没有帧要识别时,只有写出新 __meta__
     # 才能让旧几何的缓存彻底失效,否则文件里留着旧 meta 会被下次误读
     if not path:
@@ -402,7 +402,7 @@ def ocr_segments(
         "start": req.start,
         "end": req.end,
     }
-    ocr_cache: dict[str, str] = _load_ocr_cache(ocr_cache_path, req.force, geom)
+    ocr_cache: dict[str, str] = load_ocr_cache(ocr_cache_path, req.force, geom)
     todo = [
         (masks[k].tobytes(), paths[k])
         for k in key_idx
@@ -413,19 +413,19 @@ def ocr_segments(
     # OCR 前先落盘占位(空串=未完成,中断重跑会重识别),缓存随时反映当前进度
     for _, p in todo:
         ocr_cache.setdefault(p.name, "")
-    _save_ocr_cache(ocr_cache_path, ocr_cache, geom)
+    save_ocr_cache(ocr_cache_path, ocr_cache, geom)
 
     def _flush(p: Path, text: str) -> None:
         """每识别完一帧就落盘缓存,中断重跑不用从头再识别。"""
         ocr_cache[p.name] = _cache_val(text)
-        _save_ocr_cache(ocr_cache_path, ocr_cache, geom)
+        save_ocr_cache(ocr_cache_path, ocr_cache, geom)
 
     fresh = (
         ocr_dedup(engine, todo, on_text=_flush, progress=req.progress) if todo else []
     )
     for (mask, p), text in zip(todo, fresh):
         ocr_cache[p.name] = _cache_val(text)
-    _save_ocr_cache(ocr_cache_path, ocr_cache, geom)
+    save_ocr_cache(ocr_cache_path, ocr_cache, geom)
     texts = [_cache_text(ocr_cache.get(paths[k].name, "")) for k in key_idx]
     saved = 100 * (1 - len(key_idx) / max(1, len(paths)))
     print(f"停顿触发:识别 {len(key_idx)}/{len(paths)} 帧,省 {saved:.0f}% OCR")
@@ -644,14 +644,14 @@ def ocr_batch_stage(
     # 阶段A 已把本批帧固化在 _batch/ 下,帧名固定对应这批画面;抽帧几何取自同批
     # meta(阶段A 写),batch 换过裁剪区/帧率时几何变化即整批作废重识别
     geom = {"crop": meta.get("crop"), "fps": fps, "start": meta.get("start")}
-    ocr_cache: dict[str, str] = _load_ocr_cache(ocr_cache_path, force, geom)
+    ocr_cache: dict[str, str] = load_ocr_cache(ocr_cache_path, force, geom)
     todo = [(h, p) for h, p in zip(hashes, frames_) if p.name not in ocr_cache]
     if len(todo) < len(frames_):
         _say(f"OCR 缓存:复用 {len(frames_) - len(todo)} 帧,新识别 {len(todo)} 帧")
     # OCR 前先落盘占位(空串=未完成,中断重跑会重识别),缓存随时反映当前进度
     for _, p in todo:
         ocr_cache.setdefault(p.name, "")
-    _save_ocr_cache(ocr_cache_path, ocr_cache, geom)
+    save_ocr_cache(ocr_cache_path, ocr_cache, geom)
     # 按掩膜哈希去重:同一画面只识别一次
     uniq: dict[str, Path] = {}
     for h, p in todo:
@@ -662,7 +662,7 @@ def ocr_batch_stage(
     for i, p in enumerate(uniq_paths):
         fresh.append(_ocr_one(engine, p))
         ocr_cache[p.name] = _cache_val(fresh[-1])
-        _save_ocr_cache(ocr_cache_path, ocr_cache, geom)
+        save_ocr_cache(ocr_cache_path, ocr_cache, geom)
         if progress:
             progress(i + 1, len(uniq_paths))
     saved = len(todo) - len(uniq)
@@ -671,7 +671,7 @@ def ocr_batch_stage(
     text_of = dict(zip(uniq.keys(), fresh))
     for h, p in todo:
         ocr_cache[p.name] = _cache_val(text_of[h])
-    _save_ocr_cache(ocr_cache_path, ocr_cache, geom)
+    save_ocr_cache(ocr_cache_path, ocr_cache, geom)
     texts = [_cache_text(ocr_cache.get(p.name, "")) for p in frames_]
 
     timed = []
@@ -1013,7 +1013,7 @@ def burn(video: Path, ass_file: Path) -> Path:
 # ---- 阶段入口 ----
 
 
-def _is_full_frame_crop(crop: str) -> bool:
+def is_full_frame_crop(crop: str) -> bool:
     """是否 crop 1 全屏裁剪(--crop 1 被 cli 展开成 CROP_PRESETS["1"])。
 
     只在全屏裁剪下启用低字数帧过滤:底部裁剪的掩膜像素尺度与全屏不同
@@ -1023,24 +1023,24 @@ def _is_full_frame_crop(crop: str) -> bool:
     return bool(full) and crop == full
 
 
-# 低字数阈值占掩膜面积的比例。掩膜固定缩到 frames._DIFF_SIZE(默认 256×64),
+# 低字数阈值占掩膜面积的比例。掩膜固定缩到 frames.DIFF_SIZE(默认 256×64),
 # 尺寸不随抽帧分辨率变化,故绝对阈值 800px 本就等价于固定比例;写成比例是
-# 为 _DIFF_SIZE 将来变化时自适应。实测正文 ≥800px、标题/淡入 <784px。
-_LOW_TEXT_RATIO = 800 / (frames._DIFF_SIZE[0] * frames._DIFF_SIZE[1])
+# 为 DIFF_SIZE 将来变化时自适应。实测正文 ≥800px、标题/淡入 <784px。
+LOW_TEXT_RATIO = 800 / (frames.DIFF_SIZE[0] * frames.DIFF_SIZE[1])
 
 
-def _filter_low_text_spans(
+def filter_low_text_spans(
     spans: list[tuple[int, int, int]],
     masks: list,
 ) -> list[tuple[int, int, int]]:
     """crop 1 下滤掉标题/空镜/淡入帧:段 key 掩膜像素低于阈值时,
     段内有够字的帧就把 key 重选到该帧(不丢正文),否则整段不产出。
-    阈值按掩膜面积计算(_LOW_TEXT_RATIO × 掩膜面积);掩膜尺寸固定,
+    阈值按掩膜面积计算(LOW_TEXT_RATIO × 掩膜面积);掩膜尺寸固定,
     等价于固定字数阈值,只比字数多少、不比邻居,避免误杀。"""
     if not masks:
         return spans
     px = [sum(m.histogram()[1:]) for m in masks]
-    threshold = masks[0].width * masks[0].height * _LOW_TEXT_RATIO
+    threshold = masks[0].width * masks[0].height * LOW_TEXT_RATIO
     out: list[tuple[int, int, int]] = []
     for s, e, k in spans:
         if px[k] >= threshold:
@@ -1093,9 +1093,9 @@ def extract(req: ExtractRequest) -> Path:
                     masks=masks,
                     cores=cores,
                 )
-                if _is_full_frame_crop(req.crop):
+                if is_full_frame_crop(req.crop):
                     before = len(spans)
-                    spans = _filter_low_text_spans(spans, masks)
+                    spans = filter_low_text_spans(spans, masks)
                     if len(spans) != before:
                         print(f"crop 1 低字数帧过滤: {before} -> {len(spans)} 段")
                 saved_frames = [all_frames[sp[2]] for sp in spans]

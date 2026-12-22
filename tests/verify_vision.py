@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -310,7 +311,10 @@ def test_read_translate_sequential(tmp: Path) -> None:
     )
     check(
         "说明里讲了帧号区间与图数",
-        "第 1~3/3 帧" in calls[0]["texts"][0] and "3 张图" in calls[0]["texts"][0],
+        (nums := [int(x) for x in re.findall(r"\d+", calls[0]["texts"][0])])
+        and nums[0] == 1  # 首帧号
+        and nums.count(3) >= 2  # 末帧号与总帧数/图数
+        and 4 not in nums,
         calls[0]["texts"][0],
     )
     check(

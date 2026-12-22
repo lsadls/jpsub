@@ -18,7 +18,7 @@ from . import settings
 # 128x32 在全画面裁剪(如 TAG_CROP 预设 0.03:0.02:0.02:0.02)下会把不同句子
 # 糊成同样的条块——换段判定实测交叠率 0.53(同屏 0.998),与判据 0.5 只差毫厘,
 # 导致换屏被判成"同页续写"、整屏字幕漏识别。256x64 下同一对帧降到 0.28。
-_DIFF_SIZE = (256, 64)
+DIFF_SIZE = (256, 64)
 
 
 def video_size(video: Path) -> tuple[int, int]:
@@ -284,7 +284,7 @@ def text_mask(image: Image.Image) -> Image.Image:
     半透明底框是低频大面积色块,减法后被抵消,不会再被当成文字;框的灰度
     随背后画面波动也不影响掩膜。局部对比阈值取 25:文字笔画与模糊背景的差
     远高于条纹纹理的差。先按原始分辨率二值化,再按面积平均缩到
-    `_DIFF_SIZE`(见 `_shrink_mask`),掩膜只有 0/255,比较结果稳定。
+    `DIFF_SIZE`(见 `_shrink_mask`),掩膜只有 0/255,比较结果稳定。
     """
     return _shrink_mask(_binary_mask(image))
 
@@ -301,13 +301,13 @@ def core_mask(image: Image.Image) -> Image.Image:
 
 
 def _shrink_mask(binary: Image.Image) -> Image.Image:
-    """二值掩膜缩到 `_DIFF_SIZE`,再按 127 阈值还原成 0/255。
+    """二值掩膜缩到 `DIFF_SIZE`,再按 127 阈值还原成 0/255。
 
     用 LANCZOS 而不是 NEAREST:缩小时 NEAREST 直接丢像素,细笔画(半屏小字)
     整行消失,不同句子在掩膜上长得一样;面积平均后再二值化能保住笔画位置,
     换段判定才分得开。`_pixel_hits`/`mask_diff` 都只依赖 0/255,语义不变。
     """
-    return binary.resize(_DIFF_SIZE, Image.Resampling.LANCZOS).point(
+    return binary.resize(DIFF_SIZE, Image.Resampling.LANCZOS).point(
         lambda p: 255 if p > 127 else 0
     )
 
@@ -369,7 +369,7 @@ def text_residual_fp(image: Image.Image) -> bytes:
     r, g, b = rgb.split()
     vivid = ImageChops.lighter(ImageChops.lighter(r, g), b)
     local = ImageChops.subtract(vivid, vivid.filter(ImageFilter.GaussianBlur(radius=6)))
-    fp = local.resize(_DIFF_SIZE, Image.Resampling.BILINEAR)
+    fp = local.resize(DIFF_SIZE, Image.Resampling.BILINEAR)
     return fp.point(lambda p: p // 16).tobytes()
 
 

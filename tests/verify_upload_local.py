@@ -31,30 +31,8 @@ class UploadLocalTest(unittest.TestCase):
         self.assertIs(upload.Data, bili.Data, "upload 未使用本地 Data")
         self.assertFalse(hasattr(upload, "_require_biliup"), "_require_biliup 未移除")
 
-    def test_retained_methods(self):
-        for name in (
-            "upload_file",
-            "upos",
-            "_upload",
-            "cover_up",
-            "submit",
-            "login_by_cookies",
-        ):
-            self.assertTrue(
-                hasattr(bili.BiliBili, name), f"BiliBili 缺少保留方法 {name}"
-            )
-        for name in ("set_tag", "append", "delay_time"):
-            self.assertTrue(hasattr(bili.Data, name), f"Data 缺少保留方法 {name}")
-
-    def test_trimmed_methods_removed(self):
-        for name in (
-            "login_by_password",
-            "submit_client",
-            "cos",
-            "kodo",
-            "list_seasons",
-        ):
-            self.assertFalse(hasattr(bili.BiliBili, name), f"裁剪项 {name} 仍存在")
+    # 保留/裁剪了哪些符号是 vendored 清单的事,由 tests/verify_bili_vendor.py 的
+    # RETAINED/REMOVED AST 比对覆盖,这里不再列一遍 hasattr 清单(两处会各自漂移)
 
 
 class DelayTest(unittest.TestCase):
@@ -96,7 +74,8 @@ class DelayTest(unittest.TestCase):
         ):
             upload.report_delay(dtime)
         self.assertEqual(d.dtime, dtime, "报数不该改稿件的定时")
-        self.assertIn("剩 7194 秒", buf.getvalue())
+        # 只钉「报出的余秒数 = 定时 - 当前时间」,不钉中文文案
+        self.assertIn(str(dtime - 1_000_006), buf.getvalue())
 
     def test_report_delay_ignores_immediate(self):
         """0 = 立即发布,提交前不该报定时余量。"""

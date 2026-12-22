@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -173,9 +175,12 @@ def check_isolation() -> None:
         "except SystemExit as e:\n print(str(e))"
     )
     r2 = subprocess.run([sys.executable, "-c", code2], capture_output=True, text=True)
-    want = '自动去人需要 numpy(可选依赖)。安装:`pip install "jpsub[auto]"` 或 `pip install numpy`'
+    msg = r2.stdout.strip()
+    # 只钉「说清缺的是 numpy 且给出装法」,不钉整句文案
     check(
-        "A2 缺 numpy 的报错文案逐字不变", r2.stdout.strip() == want, r2.stdout.strip()
+        "A2 缺 numpy 报错点出依赖并给出装法",
+        "numpy" in msg and "pip install" in msg and "jpsub[auto]" in msg,
+        msg,
     )
 
 
@@ -330,7 +335,13 @@ def _check_cli_auto_run() -> None:
         video.parent.mkdir(parents=True)
         shutil.copyfile(ROOT / "tests" / "fixtures" / "media" / "deman.mp4", video)
         out = tmp / "masks.auto.json"
-        env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT)}
+        # 干净环境跑子进程:但 HOME 要留着(Path.home() 之类会用到),指到临时目录
+        env = {
+            **os.environ,
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(tmp),
+            "PYTHONPATH": str(ROOT),
+        }
         r = subprocess.run(
             [
                 sys.executable,
@@ -369,11 +380,15 @@ def _check_cli_auto_run() -> None:
                 all(i["effect"] == "color:000000" for i in items),
                 str(items)[:200],
             )
-        check(
-            "A4 输出文案保留「自动去人:检出」",
-            "自动去人:检出" in r.stdout,
-            r.stdout[-200:],
-        )
+        # 输出必须报出与落盘一致的检出条数与落盘路径(措辞不钉)
+        if out.exists():
+            n = len(json.loads(out.read_text(encoding="utf-8")))
+            check(
+                "A4 输出报出检出条数与落盘路径",
+                re.search(rf"(?<!\d){n}(?!\d)", r.stdout) is not None
+                and str(out) in r.stdout,
+                r.stdout[-200:],
+            )
 
         # 缺 numpy:同一命令在 sys.modules['numpy']=None 下必须给出安装提示并非零退出
         sitecustomize = tmp / "sitecustomize.py"
@@ -394,14 +409,19 @@ def _check_cli_auto_run() -> None:
             capture_output=True,
             text=True,
             cwd=str(tmp),
-            env={"PATH": "/usr/bin:/bin", "PYTHONPATH": f"{tmp}:{ROOT}"},
+            env={
+                **os.environ,
+                "PATH": "/usr/bin:/bin",
+                "HOME": str(tmp),
+                "PYTHONPATH": f"{tmp}:{ROOT}",
+            },
         )
-        want = '自动去人需要 numpy(可选依赖)。安装:`pip install "jpsub[auto]"` 或 `pip install numpy`'
+        msg2 = r.stdout + r.stderr
         check("A4 缺 numpy 时非零退出", r.returncode != 0, str(r.returncode))
         check(
-            "A4 缺 numpy 的 CLI 文案逐字不变",
-            want in (r.stdout + r.stderr),
-            (r.stdout + r.stderr)[-300:],
+            "A4 缺 numpy 的 CLI 报错点出依赖并给出装法",
+            "numpy" in msg2 and "pip install" in msg2 and "jpsub[auto]" in msg2,
+            msg2[-300:],
         )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

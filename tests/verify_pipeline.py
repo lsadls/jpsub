@@ -215,9 +215,32 @@ def check_a6_skip_force() -> None:
             )
         )
         check("A6 force=True 时调用引擎", fake.calls > 0, str(fake.calls))
+        # 不只看文件在不在:假引擎返回空文本,所以正确产物是「空屏 + 落了 OCR 缓存」
+        # (缓存里的几何必须是这次的 crop/fps,才说明 force 真重抽帧重识别了)
+        from jpsub import workdir as _workdir
+
+        out = work / ".jpsub" / "screens.json"
+        cache_path = _workdir.WorkDir.at(work).ocr_cache
+        cache = (
+            json.loads(cache_path.read_text(encoding="utf-8"))
+            if cache_path.is_file()
+            else {}
+        )
+        frames = [k for k in cache if k != "__meta__"]
+        geom = cache.get("__meta__", {}).get("geom", {})
         check(
-            "A6 force=True 产出 screens.json",
-            (work / ".jpsub" / "screens.json").is_file(),
+            "A6 force=True 重抽帧重识别并落盘 OCR 缓存",
+            bool(frames)
+            and all(cache[k] == pipeline._NO_TEXT for k in frames)
+            and geom.get("crop") == "0.25"
+            and geom.get("fps") == 2,
+            f"{geom} / {len(frames)} 帧 / {[cache[k] for k in frames][:2]}",
+        )
+        check(
+            "A6 force=True 写出 screens.json(无字帧→空屏)",
+            out.is_file()
+            and json.loads(out.read_text(encoding="utf-8")).get("screens") == [],
+            out.read_text(encoding="utf-8")[:200] if out.is_file() else "文件不存在",
         )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -347,7 +370,7 @@ def check_a12_robustness() -> None:
         for text, mc in (("ーーーーー", 0.5), ("あ", 0.0), ("テスト", 0.0)):
             _signal.alarm(2)
             try:
-                out = ass._wrap_line(text, mc)
+                out = ass.wrap_line(text, mc)
                 check(f"A12 折行不死循环 {text!r}", "".join(out) == text, str(out))
             except TimeoutError:
                 check(f"A12 折行不死循环 {text!r}", False, "超时,死循环")
@@ -355,8 +378,8 @@ def check_a12_robustness() -> None:
                 _signal.alarm(0)
     finally:
         _signal.signal(_signal.SIGALRM, old)
-    check("A12 折行正常参数不变", ass._wrap_line("あ" * 10, 2.0) == ["ああ"] * 5)
-    check("A12 折行不超宽", ass._wrap_line("あああ", 20) == ["あああ"])
+    check("A12 折行正常参数不变", ass.wrap_line("あ" * 10, 2.0) == ["ああ"] * 5)
+    check("A12 折行不超宽", ass.wrap_line("あああ", 20) == ["あああ"])
 
     # 3) 抽帧参数校验:end<=start / 负数 start 提前报错,不交给 ffmpeg
     tmp2 = Path(harness.scratch(prefix="jpsub_a12f_"))
@@ -450,10 +473,10 @@ def check_a12_robustness() -> None:
     check("A12 拆句时长零跨度", _distribute_dur(["a", "b"], 1.0, 1.0) == [0.0, 0.0])
 
     # 8) 模糊强度钳制:存值即生效值,且钳后半径一定合法
-    from jpsub.mask import _clamp_strength
+    from jpsub.mask import clamp_strength
 
     for w, h in ((2, 2), (4, 4), (6, 6), (10, 10), (20, 20), (200, 100), (1080, 1920)):
-        r = _clamp_strength(w, h, 58)
+        r = clamp_strength(w, h, 58)
         # 半径 <2 时 build_filter 走 drawbox,不把 radius 交给 boxblur,
         # 所以极小区域允许 radius=1(仅作"有强度"的占位),只要不为负/不为 0
         check(
@@ -461,10 +484,10 @@ def check_a12_robustness() -> None:
             1 <= r and (r < 2 or r <= min(w, h) // 2 - 1),
             f"radius={r}",
         )
-    check("A12 强度钳制不小于原值上限", _clamp_strength(1080, 1920, 10) == 10)
+    check("A12 强度钳制不小于原值上限", clamp_strength(1080, 1920, 10) == 10)
     # 上限只由区域尺寸决定:4000 见方最多 1999,但仍尊重用户输入(200)
-    check("A12 强度钳制大区域尊重输入", _clamp_strength(4000, 4000, 200) == 200)
-    check("A12 强度钳制超尺寸被钳", _clamp_strength(400, 400, 5000) == 199)
+    check("A12 强度钳制大区域尊重输入", clamp_strength(4000, 4000, 200) == 200)
+    check("A12 强度钳制超尺寸被钳", clamp_strength(400, 400, 5000) == 199)
     # _clamp_blur 对非 blur 效果原样返回
     from jpsub.mask import _clamp_blur
 
@@ -481,8 +504,8 @@ def check_a12_robustness() -> None:
         "A12 异常强度不与尺寸冲突",
         _clamp_blur({"w": 20, "h": 20, "effect": "blur:999"}) == "blur:9",
     )
-    check("A12 极小区域强度不为负", _clamp_strength(1, 1, 20) >= 1)
-    check("A12 零尺寸强度不为负", _clamp_strength(0, 0, 20) >= 1)
+    check("A12 极小区域强度不为负", clamp_strength(1, 1, 20) >= 1)
+    check("A12 零尺寸强度不为负", clamp_strength(0, 0, 20) >= 1)
 
     # 9) 拆句展开:极短段不得产生 0 时长条目,末句精确落在原段 end
     from jpsub import handoff as _handoff
@@ -637,21 +660,19 @@ def check_a11_ocr_chain() -> None:
         geo_b = {"crop": "1", "fps": 2.0, "start": None, "end": None}
         geo_c = {"crop": "0.78:0.02:0.01:0.01", "fps": 4.0, "start": None, "end": None}
         cp = tmp / "ocr-cache.json"
-        pipeline._save_ocr_cache(cp, {"frame_000001.jpg": "A体裁剪的字"}, geo_a)
+        pipeline.save_ocr_cache(cp, {"frame_000001.jpg": "A体裁剪的字"}, geo_a)
         check(
             "A11 同几何复用缓存",
-            pipeline._load_ocr_cache(cp, False, geo_a)
+            pipeline.load_ocr_cache(cp, False, geo_a)
             == {"frame_000001.jpg": "A体裁剪的字"},
         )
-        check(
-            "A11 改 crop 后缓存作废", pipeline._load_ocr_cache(cp, False, geo_b) == {}
-        )
-        check("A11 改 fps 后缓存作废", pipeline._load_ocr_cache(cp, False, geo_c) == {})
+        check("A11 改 crop 后缓存作废", pipeline.load_ocr_cache(cp, False, geo_b) == {})
+        check("A11 改 fps 后缓存作废", pipeline.load_ocr_cache(cp, False, geo_c) == {})
         check(
             "A11 不传几何时跳过几何校验",
-            pipeline._load_ocr_cache(cp, False) == {"frame_000001.jpg": "A体裁剪的字"},
+            pipeline.load_ocr_cache(cp, False) == {"frame_000001.jpg": "A体裁剪的字"},
         )
-        check("A11 --force 忽略缓存", pipeline._load_ocr_cache(cp, True, geo_a) == {})
+        check("A11 --force 忽略缓存", pipeline.load_ocr_cache(cp, True, geo_a) == {})
         # 旧版(无 geom 键)缓存在带几何校验时必须作废
         old = tmp / "old.json"
         old.write_text(
@@ -671,16 +692,16 @@ def check_a11_ocr_chain() -> None:
         )
         check(
             "A11 无几何的旧缓存在几何校验下作废",
-            pipeline._load_ocr_cache(old, False, geo_a) == {},
+            pipeline.load_ocr_cache(old, False, geo_a) == {},
         )
         # 空 cache 也要落盘:几何变了但这一轮没有帧要识别,只有写出新 __meta__
         # 才能让旧几何的缓存彻底失效
         cp2 = tmp / "empty.json"
-        pipeline._save_ocr_cache(cp2, {"frame_000001.jpg": "A体裁剪的字"}, geo_a)
-        pipeline._save_ocr_cache(cp2, {}, geo_b)
+        pipeline.save_ocr_cache(cp2, {"frame_000001.jpg": "A体裁剪的字"}, geo_a)
+        pipeline.save_ocr_cache(cp2, {}, geo_b)
         check(
             "A11 空缓存落盘使旧几何失效",
-            pipeline._load_ocr_cache(cp2, False, geo_a) == {},
+            pipeline.load_ocr_cache(cp2, False, geo_a) == {},
             cp2.read_text(encoding="utf-8") if cp2.exists() else "文件未写",
         )
     finally:
@@ -694,7 +715,7 @@ def check_a11_ocr_chain() -> None:
             self._exhausted = set()
 
         def _call(self, endpoint: str, b64: str) -> dict:
-            h, sep = 300, self._SEP
+            h, sep = 300, self.SEP
             stride = h + sep
             rows = [
                 {
@@ -710,7 +731,7 @@ def check_a11_ocr_chain() -> None:
     from PIL import Image
 
     eng = _FakePos()
-    canvas = Image.new("RGB", (100, 3 * (300 + BaiduOcrEngine._SEP)))
+    canvas = Image.new("RGB", (100, 3 * (300 + BaiduOcrEngine.SEP)))
     frames = eng._run_stitched(canvas, 3, 300, ["a", "b", "c"])
     check(
         "A11 编号带尾点不混进正文",
@@ -1713,7 +1734,7 @@ def check_a19_selected_only_crop1_filter() -> None:
         (6, 8, 7),  # key 低字(15),段内全低 -> 整段跳过
     ]
     masks = [mask(size, n) for n in (700, 800, 900, 10, 15, 900, 5, 15, 6)]
-    out = pipeline._filter_low_text_spans(spans, masks)
+    out = pipeline.filter_low_text_spans(spans, masks)
     check("a19 够字段保留", out[0] == (0, 2, 2), str(out))
     check("a19 段内有正文重选key", out[1] == (3, 5, 5), str(out))
     check("a19 纯低字段跳过", len(out) == 2, str(out))
@@ -1721,28 +1742,28 @@ def check_a19_selected_only_crop1_filter() -> None:
     # 基准比例×基准面积 = 原绝对阈值 800(证明归一化等价)
     from jpsub import frames as _frames
 
-    base_area = _frames._DIFF_SIZE[0] * _frames._DIFF_SIZE[1]
-    check("a19 归一化等价800px", abs(pipeline._LOW_TEXT_RATIO * base_area - 800) < 1e-9)
+    base_area = _frames.DIFF_SIZE[0] * _frames.DIFF_SIZE[1]
+    check("a19 归一化等价800px", abs(pipeline.LOW_TEXT_RATIO * base_area - 800) < 1e-9)
 
     # 防御性:阈值随掩膜面积缩放(真实掩膜尺寸固定,此处验证函数不硬编码 800)。
     # 面积×4(512×128)时阈值×4=3200,同样 900px 从够字变低字
-    small = pipeline._filter_low_text_spans([(0, 0, 0)], [mask((256, 64), 900)])
-    big = pipeline._filter_low_text_spans([(0, 0, 0)], [mask((512, 128), 900)])
+    small = pipeline.filter_low_text_spans([(0, 0, 0)], [mask((256, 64), 900)])
+    big = pipeline.filter_low_text_spans([(0, 0, 0)], [mask((512, 128), 900)])
     check("a19 基准掩膜900px够字保留", len(small) == 1, str(small))
     check("a19 大面积掩膜900px低字跳过", len(big) == 0, str(big))
     check(
         "a19 空masks不crash",
-        pipeline._filter_low_text_spans([(0, 0, 0)], []) == [(0, 0, 0)],
+        pipeline.filter_low_text_spans([(0, 0, 0)], []) == [(0, 0, 0)],
     )
 
     # crop 1 判定:只认预设 1 的值,底部 crop / 任意值不命中
     full = (settings.CROP_PRESETS or {}).get("1")
-    check("a19 crop1命中", pipeline._is_full_frame_crop(full) is True, str(full))
+    check("a19 crop1命中", pipeline.is_full_frame_crop(full) is True, str(full))
     check(
         "a19 底部crop不命中",
-        pipeline._is_full_frame_crop("0.78:0.02:0.01:0.01") is False,
+        pipeline.is_full_frame_crop("0.78:0.02:0.01:0.01") is False,
     )
-    check("a19 无预设1时安全", pipeline._is_full_frame_crop("whatever") is False)
+    check("a19 无预设1时安全", pipeline.is_full_frame_crop("whatever") is False)
 
 
 def check_a20_translate_cache_backfill_saved() -> None:

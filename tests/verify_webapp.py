@@ -58,11 +58,59 @@ def check(name: str, cond: bool, detail: str = "") -> None:
         fail(name, detail or "条件不成立")
 
 
+def wait_until(pred, timeout: float = 5.0) -> bool:
+    """等某个状态变成期望值(有上限),替代固定 sleep 的定时断言。
+
+    固定 sleep 在慢机器上假失败、在快机器上白等;这里条件一成立就返回。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return True
+        time.sleep(0.01)
+    return bool(pred())
+
+
 # ---------------------------------------------------------------- 源码检查
 
 
 def src(rel: str) -> str:
     return (ROOT / rel).read_text(encoding="utf-8")
+
+
+def _self_path_uses(text: str) -> list[int]:
+    """源码里用到 self.path 的行号(用 AST 找属性访问,不靠缩进/子串匹配)。"""
+    import ast
+
+    hits: list[int] = []
+    for node in ast.walk(ast.parse(text)):
+        if (
+            isinstance(node, ast.Attribute)
+            and node.attr == "path"
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "self"
+        ):
+            hits.append(node.lineno)
+    return sorted(hits)
+
+
+def _func_imports(text: str, mod: str) -> list[int]:
+    """函数体内的 import 行号(AST:顶层导入不随每次调用重跑,函数内导入才是问题)。"""
+    import ast
+
+    hits: list[int] = []
+    for node in ast.walk(ast.parse(text)):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Import):
+                names = [a.name for a in sub.names]
+            elif isinstance(sub, ast.ImportFrom):
+                names = [sub.module or ""]
+            else:
+                continue
+            if any(n == mod or n.startswith(mod + ".") for n in names):
+                hits.append(sub.lineno)
+    return sorted(hits)
 
 
 def check_sources() -> None:
@@ -77,16 +125,13 @@ def check_sources() -> None:
         text = src(rel)
         check(
             f"A1 {name} 无 self.path 比较链",
-            "self.path ==" not in text and "self.path.startswith(" not in text,
-            "仍存在 self.path 比较",
-        )
-        in_func_parse = "\n                    import urllib.parse" in text or (
-            "    import urllib.parse" in text
+            not _self_path_uses(text),
+            f"{rel}:{_self_path_uses(text)}",
         )
         check(
             f"A1 {name} 无函数内 import urllib.parse",
-            not in_func_parse,
-            "仍有函数内 import urllib.parse",
+            not _func_imports(text, "urllib.parse"),
+            f"{rel}:{_func_imports(text, 'urllib.parse')}",
         )
         for sym in ("pick_server", "open_browser", "serve_forever", "IdleQuit"):
             check(f"A2 {name} 不再出现 {sym}", sym not in text, f"{rel} 仍引用 {sym}")
@@ -149,6 +194,39 @@ def post_json(addr: str, path: str, body: dict) -> dict:
         return {"ok": False, "err": f"HTTP {e.code}"}
 
 
+TEXT = "<文本>"  # golden 里的占位符:任意非空文本。只钉结构与数值,不钉中文文案
+
+
+def same_shape(want, got, path: str = "") -> str:
+    """按 golden 校验响应 JSON:结构/布尔/数值必须一致,文本只要求非空。"""
+    where = path or "/"
+    if isinstance(want, dict):
+        if not isinstance(got, dict):
+            return f"{where} 应为对象,实际 {type(got).__name__}"
+        if set(want) != set(got):
+            return f"{where} 键不同:期望 {sorted(want)} 实际 {sorted(got)}"
+        for k, v in want.items():
+            bad = same_shape(v, got[k], f"{path}.{k}")
+            if bad:
+                return bad
+        return ""
+    if isinstance(want, list):
+        if not isinstance(got, list) or len(want) != len(got):
+            return f"{where} 应为长度 {len(want)} 的列表,实际 {got!r}"
+        for i, (w, g) in enumerate(zip(want, got, strict=True)):
+            bad = same_shape(w, g, f"{path}[{i}]")
+            if bad:
+                return bad
+        return ""
+    if want == TEXT:
+        if isinstance(got, str) and got.strip():
+            return ""
+        return f"{where} 应为非空文本,实际 {got!r}"
+    if type(want) is not type(got) or want != got:
+        return f"{where} 期望 {want!r} 实际 {got!r}"
+    return ""
+
+
 def compare_endpoints(name: str, addr: str, endpoints: list) -> None:
     golden = json.loads((GOLDEN / name / "responses.json").read_text(encoding="utf-8"))
     for want, (method, path) in zip(golden["endpoints"], endpoints, strict=True):
@@ -163,7 +241,7 @@ def compare_endpoints(name: str, addr: str, endpoints: list) -> None:
         if ctype != want["ctype"]:
             fail(label, f"Content-Type {ctype!r} != {want['ctype']!r}")
             continue
-        if want["body"] is None:
+        if want.get("file"):
             # 二进制响应(视频字节):直接与 fixture 文件逐字节比对,不钉哈希 ——
             # 哈希只能告诉你"变了",说不出变了什么,也没法一眼看出差多少
             ref = (GOLDEN / name / want["file"]).read_bytes()
@@ -172,8 +250,22 @@ def compare_endpoints(name: str, addr: str, endpoints: list) -> None:
                 data == ref,
                 f"{len(data)} 字节 != {want['file']} 的 {len(ref)} 字节",
             )
+        elif want.get("html_error"):
+            # 404 页由标准库 http.server 生成,正文随 Python 版本变:只钉「是错误页」
+            body = data.decode("utf-8", "replace")
+            check(
+                label,
+                "<html" in body.lower() and str(want["status"]) in body,
+                body[:200],
+            )
         else:
-            check(label, data.decode("utf-8", "replace") == want["body"], "响应体不同")
+            try:
+                got = json.loads(data.decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError) as e:
+                fail(label, f"响应不是 JSON:{e}")
+                continue
+            bad = same_shape(want["json"], got)
+            check(label, not bad, bad)
 
 
 def build_home(tmp: Path):
@@ -181,7 +273,7 @@ def build_home(tmp: Path):
 
     root = tmp / "out"
     root.mkdir(parents=True, exist_ok=True)
-    return home_mod._Home(root)
+    return home_mod.Home(root)
 
 
 def build_mask(tmp: Path):
@@ -192,7 +284,7 @@ def build_mask(tmp: Path):
     shutil.copyfile(GOLDEN / "mask" / "clip.mp4", video)
     masks = tmp / "maskwork" / ".jpsub" / "masks.json"
     masks.parent.mkdir(parents=True, exist_ok=True)
-    return mask_mod._Picker(video, masks, workdir.WorkDir.at(masks.parent.parent))
+    return mask_mod.Picker(video, masks, workdir.WorkDir.at(masks.parent.parent))
 
 
 def build_edit(tmp: Path):
@@ -206,7 +298,7 @@ def build_edit(tmp: Path):
     (work / "info.txt").write_text(
         (fixture / "info.txt").read_text(encoding="utf-8"), encoding="utf-8"
     )
-    return edit_mod._Editor(work)
+    return edit_mod.Editor(work)
 
 
 TOOLS = {
@@ -600,26 +692,36 @@ def check_home_inline_queue() -> None:
         first, second = h.jobs[-2], h.jobs[-1]
         check("A6 第二个任务提示在排队", "排队中" in second["line"], second["line"])
         check("A6 排队任务不冒充在跑", "运行中" not in second["line"], second["line"])
-        time.sleep(0.2)
-        check("A6 运行中任务状态行更新", first["line"] == "运行中…", first["line"])
+        check(
+            "A6 运行中任务状态行更新",
+            wait_until(lambda: first["line"] == "运行中…"),
+            first["line"],
+        )
         check("A6 排队任务保持排队提示", "排队中" in second["line"], second["line"])
         gates["aa"].set()
-        time.sleep(0.2)
-        check("A6 OCR 进度写到状态行", first["line"] == "OCR 2/2 帧", first["line"])
+        check(
+            "A6 OCR 进度写到状态行",
+            wait_until(lambda: first["line"] == "OCR 2/2 帧"),
+            first["line"],
+        )
         fins["aa"].set()
         gates["bb"].set()
-        time.sleep(0.2)
         check(
             "A6 前一个完成后后一个接着跑",
-            second["line"] == "OCR 2/2 帧",
+            wait_until(lambda: second["line"] == "OCR 2/2 帧"),
             second["line"],
         )
         fins["bb"].set()
-        time.sleep(0.4)
-        check("A6 两个任务串行跑完", order == ["aa", "bb"], str(order))
+        check(
+            "A6 两个任务串行跑完",
+            wait_until(lambda: order == ["aa", "bb"]),
+            str(order),
+        )
         check(
             "A6 完成后状态行显示已完成",
-            [j["line"] for j in (first, second)] == ["已完成", "已完成"],
+            wait_until(
+                lambda: [j["line"] for j in (first, second)] == ["已完成", "已完成"]
+            ),
             str([j["line"] for j in (first, second)]),
         )
         check("A6 网页任务不开译文调整器", opened == [False, False], str(opened))
@@ -685,7 +787,7 @@ def check_home_job_labels() -> None:
             )
             for path, payload, _want in cases:
                 _post_json(addr, path, payload)
-            time.sleep(0.6)
+            wait_until(lambda: len(h.jobs) >= 4 and spawned)
             inline = [j["label"] for j in h.jobs]
             for i, (_path, _payload, want) in enumerate(cases[:3]):
                 check(
@@ -711,13 +813,15 @@ def check_home_job_labels() -> None:
 
             auto = _settings.pick_workflow(str(_settings.CROP)) == "vision"
             for wf, want in (("vision", True), ("ocr", False), ("auto", auto)):
+                n0 = len(seen)
                 r = _post_json(addr, "/job/run", {"path": str(video), "workflow": wf})
                 if not r.get("ok"):
                     fail(f"A6 识别下拉 {wf} 提交失败", str(r))
-                time.sleep(0.4)
                 check(
                     f"A6 识别下拉 {wf} → 视觉整读={want}",
-                    seen and seen[-1] == want,
+                    wait_until(
+                        lambda n0=n0, want=want: len(seen) > n0 and seen[-1] == want
+                    ),
                     str(seen),
                 )
             h._spawn_inline = orig_inline
@@ -731,7 +835,7 @@ def check_home_job_labels() -> None:
 
             h.spawn = spy_spawn
             _post_json(addr, "/job/download", {"url": "sm1", "workflow": "vision"})
-            time.sleep(0.4)
+            wait_until(lambda: bool(dl_argv))
             h.spawn = orig_spawn
             check(
                 "A6 下载任务也带上识别下拉",
@@ -745,12 +849,16 @@ def check_home_job_labels() -> None:
                 str(bad),
             )
             # 没有 label(旧前端/命令行调用)时退回子命令默认名,不能变成空名
+            n0 = len(h.jobs)
             _post_json(addr, "/job/run", {"path": str(video)})
-            time.sleep(0.4)
             check(
                 "A6 缺按钮文案时回退默认任务名",
-                h.jobs[-1]["label"].endswith("翻译"),
-                h.jobs[-1]["label"],
+                wait_until(
+                    lambda n0=n0: (
+                        len(h.jobs) > n0 and h.jobs[-1]["label"].endswith("翻译")
+                    )
+                ),
+                h.jobs[-1]["label"] if h.jobs else "无任务",
             )
         finally:
             srv.shutdown()
@@ -867,20 +975,32 @@ def check_api_config() -> None:
             bad3 = _post_json(addr, "/api-config", {"profiles": three, "current": 9})
             check("A5 当前组越界拒绝保存", bad3["ok"] is False, str(bad3))
 
-            t = _post_json(
-                addr,
-                "/api-test",
-                {
-                    "slot": 1,
-                    "api_base": "http://127.0.0.1:1/v1",
-                    "api_key": "k",
-                    "model": "m",
-                },
-            )
+            # 打桩 ai.chat 让它抛连接错误:不去连真 socket(端口 1),
+            # 结果与宿主网络/代理设置无关
+            from jpsub import ai as _ai
+
+            orig_chat = _ai.chat
+
+            def boom(*a, **k):
+                raise OSError("Connection refused")
+
+            _ai.chat = boom
+            try:
+                t = _post_json(
+                    addr,
+                    "/api-test",
+                    {
+                        "slot": 1,
+                        "api_base": "http://api.test/v1",
+                        "api_key": "k",
+                        "model": "m",
+                    },
+                )
+            finally:
+                _ai.chat = orig_chat
             check(
                 "A5 测试连接失败返回可读原因",
-                t["ok"] is False
-                and ("Connection refused" in t["err"] or "urlopen" in t["err"]),
+                t["ok"] is False and "Connection refused" in str(t.get("err", "")),
                 str(t),
             )
             t2 = _post_json(
@@ -931,61 +1051,81 @@ def check_config_paths() -> None:
     )
     ignored = (root / ".gitignore").read_text(encoding="utf-8").splitlines()
     check("A5 data/ 已 gitignore", "/data/" in ignored, str(ignored[-8:]))
-    # 翻译侧与下载侧(写 info.txt 时替换)必须读同一份程序根 glossary.txt
-    empty = root / "no_such_work"
-    check(
-        "A5 翻译侧术语表 = 程序根 glossary.txt",
-        pipeline.load_glossary(empty) == download._load_glossary(),
-        f"{len(pipeline.load_glossary(empty))} vs {len(download._load_glossary())}",
-    )
-    # info.txt 只有原简介与标签过术语表:标题/原作者是源站原文(替换后对不上原投稿)
-    raw_title, raw_tags, raw_uploader = "淫夢を語る", ["淫夢"], "淫夢投稿者"
-    txt = download.render_info(
-        {
-            "title": raw_title,
-            "uploader": raw_uploader,
-            "description": "ホモ\nhttps://mega.nz/x",
-            "tags": raw_tags,
-            "upload_date": "20240102",
-            "webpage_url": "https://www.nicovideo.jp/watch/sm1?track=1",
-        },
-        vid="sm1",
-        url="",
-    )
-    check(
-        "A5 下载 info 的标题/原作者保留原文",
-        f"原标题:{raw_title}" in txt and f"原作者:{raw_uploader}" in txt,
-        txt.replace("\n", " | ")[:160],
-    )
-    check(
-        "A5 下载 info 的原简介/标签过术语表",
-        f"标签:{download.glossary_sub(raw_tags[0])}" in txt
-        and f"原简介:{download.glossary_sub('ホモ')}" in txt,
-        txt.replace("\n", " | ")[:160],
-    )
-    check("A5 下载 info 剔除网盘行", "mega.nz" not in txt, txt)
-    if download.glossary_sub("淫夢") != "淫夢":
+    # 术语表:用自建的程序根 glossary.txt —— 不依赖真实 glossary.txt,
+    # 期望值写死在这里,不用被测的 glossary_sub 算期望(否则永远自证通过)
+    tmp_gl = Path(harness.scratch(prefix="webapp-gloss-"))
+    saved_root = settings.program_root
+    saved_gl_file = settings.GLOSSARY_FILE
+    try:
+        tmp_gl.mkdir(parents=True, exist_ok=True)
+        (tmp_gl / "glossary.txt").write_text(
+            "ホモ\t木毛\n淫夢\t淫梦\n", encoding="utf-8"
+        )
+        settings.program_root = lambda: tmp_gl
+        settings.GLOSSARY_FILE = ""  # 真实 .env 指定的表不参与,否则期望对不上
+        want_gloss = {"ホモ": "木毛", "淫夢": "淫梦"}
+        empty = root / "no_such_work"
+        check(
+            "A5 翻译侧术语表读程序根 glossary.txt",
+            pipeline.load_glossary(empty) == want_gloss,
+            str(pipeline.load_glossary(empty)),
+        )
+        check(
+            "A5 下载侧术语表读同一份 glossary.txt",
+            download._load_glossary() == want_gloss,
+            str(download._load_glossary()),
+        )
+        # info.txt 只有原简介与标签过术语表:标题/原作者是源站原文(替换后对不上原投稿)
+        raw_title, raw_tags, raw_uploader = "淫夢を語る", ["淫夢"], "淫夢投稿者"
+        txt = download.render_info(
+            {
+                "title": raw_title,
+                "uploader": raw_uploader,
+                "description": "ホモ\nhttps://mega.nz/x",
+                "tags": raw_tags,
+                "upload_date": "20240102",
+                "webpage_url": "https://www.nicovideo.jp/watch/sm1?track=1",
+            },
+            vid="sm1",
+            url="",
+        )
+        check(
+            "A5 下载 info 的标题/原作者保留原文",
+            f"原标题:{raw_title}" in txt and f"原作者:{raw_uploader}" in txt,
+            txt.replace("\n", " | ")[:160],
+        )
+        check(
+            "A5 下载 info 的原简介/标签过术语表",
+            "标签:淫梦" in txt and "原简介:木毛" in txt,
+            txt.replace("\n", " | ")[:160],
+        )
+        check("A5 下载 info 剔除网盘行", "mega.nz" not in txt, txt)
         check("A5 下载 info 标签不残留敏感词原文", "淫夢," not in txt, txt)
 
-    # 文本级替换(/info-save 用):只动原简介段与标签行
-    got = download.glossary_sub_info(
-        "https://www.nicovideo.jp/watch/sm1\n"
-        "原标题:淫夢を語る\n"
-        "原作者:淫夢投稿者\n"
-        "投稿时间:2024-01-02\n"
-        "原简介:ホモの話\n"
-        "続きの行 淫夢\n"
-        "标签:淫夢,ホモ\n"
-    )
-    check(
-        "A5 info 文本替换只覆盖原简介段与标签行",
-        "原标题:淫夢を語る" in got
-        and "原作者:淫夢投稿者" in got
-        and "https://www.nicovideo.jp/watch/sm1" in got
-        and download.glossary_sub("原简介:ホモの話") in got
-        and f"标签:{download.glossary_sub('淫夢,ホモ')}" in got,
-        got.replace("\n", " | "),
-    )
+        # 文本级替换(/info-save 用):只动原简介段与标签行
+        got = download.glossary_sub_info(
+            "https://www.nicovideo.jp/watch/sm1\n"
+            "原标题:淫夢を語る\n"
+            "原作者:淫夢投稿者\n"
+            "投稿时间:2024-01-02\n"
+            "原简介:ホモの話\n"
+            "続きの行 淫夢\n"
+            "标签:淫夢,ホモ\n"
+        )
+        check(
+            "A5 info 文本替换只覆盖原简介段与标签行",
+            "原标题:淫夢を語る" in got
+            and "原作者:淫夢投稿者" in got
+            and "https://www.nicovideo.jp/watch/sm1" in got
+            and "原简介:木毛の話" in got
+            and "続きの行 淫梦" in got
+            and "标签:淫梦,木毛" in got,
+            got.replace("\n", " | "),
+        )
+    finally:
+        settings.program_root = saved_root
+        settings.GLOSSARY_FILE = saved_gl_file
+        shutil.rmtree(tmp_gl, ignore_errors=True)
 
     tmp = Path(harness.scratch(prefix="webapp-cfg-"))
     try:

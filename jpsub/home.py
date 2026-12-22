@@ -244,7 +244,7 @@ def _scan_output(root: Path) -> list[dict]:
     return items
 
 
-def _scan_output_cached(home: _Home) -> list[dict]:
+def _scan_output_cached(home: Home) -> list[dict]:
     """带缓存的扫描:用轻量 mtime 签名判断目录树是否变化,未变直接复用上次结果,
     避免每 3 秒轮询都重读全部工作目录的 screens/cache 导致 /list 卡顿。"""
     root = home.root
@@ -311,7 +311,7 @@ def _post_ctx(req: webapp.Request):
     return body, exe, extra
 
 
-def _routes(home: _Home) -> list[webapp.Route]:
+def _routes(home: Home) -> list[webapp.Route]:
     """主页端点表:顺序与改动前的 if/elif 链一致。"""
     return [
         webapp.Route("GET", "/", _h_index),
@@ -1175,7 +1175,7 @@ def _h_job(req: webapp.Request, action: str) -> None:
     req.send_json({"ok": True})
 
 
-class _Home:
+class Home:
     def __init__(self, root: Path):
         import contextlib
         import queue
@@ -1428,7 +1428,7 @@ class _Home:
 
     @property
     def srv(self):
-        """兼容既有调用点(退出流程、验收脚本)对 _Home.srv 的访问。"""
+        """兼容既有调用点(退出流程、验收脚本)对 Home.srv 的访问。"""
         return self.app.srv
 
 
@@ -1437,7 +1437,7 @@ def home_page(root: Path | None = None) -> None:
     root = root or workdir.WorkDir.output_root().root
     root.mkdir(parents=True, exist_ok=True)
     utils.rotate_logs()  # 启动时整理 logs/:超限的日志留一份 .1,旧调试图按保留期删
-    h = _Home(root)
+    h = Home(root)
 
     def _on_exit() -> None:
         h._log("INFO", "主页", "exit")

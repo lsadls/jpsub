@@ -226,7 +226,7 @@ def _ass2bcc(src: Path) -> Path:
     return out
 
 
-def _resolve_file(editor: _Editor, f: str) -> Path:
+def _resolve_file(editor: Editor, f: str) -> Path:
     """按文件选择器的值找文件:只认文件名,在工作目录/其父目录里找。
 
     前端只发 ``files[0].name``;先前"绝对路径直用"等于把 /conv 与烧录的读写
@@ -459,7 +459,7 @@ def _h_burn(req: webapp.Request) -> None:
         req.send_json({"ok": False, "err": webapp.short_err(e)})
 
 
-def _routes(editor: _Editor) -> list[webapp.Route]:
+def _routes(editor: Editor) -> list[webapp.Route]:
     """译文调整器的端点表:顺序与改造前的 if/elif 链一致,兜底 404 由骨架负责。"""
     return [
         webapp.Route("GET", "/ping", _h_ping),
@@ -479,7 +479,7 @@ def _routes(editor: _Editor) -> list[webapp.Route]:
     ]
 
 
-class _Editor:
+class Editor:
     def __init__(self, work: Path):
         self.work = workdir.WorkDir.at(work)
         self.video = _find_video(work)
@@ -544,7 +544,7 @@ class _Editor:
         return pipeline.burn(video, ass)
 
 
-def _render_page(p: _Editor) -> str:
+def _render_page(p: Editor) -> str:
     return webapp.render_page(
         webassets.page("edit.html"),
         {
@@ -568,5 +568,5 @@ def editor(target: Path) -> None:
         workdir.WorkDir.at(target).read_screens()
     except FileNotFoundError:
         raise SystemExit(f"错误:{target} 里没有 screens.json,先运行 extract")
-    e = _Editor(target)
+    e = Editor(target)
     webapp.serve(e.app, "译文调整器:{url}(浏览器未自动打开时手动访问;关闭页面即退出)")

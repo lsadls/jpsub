@@ -18,6 +18,7 @@ import harness
 
 passed = 0
 failed = 0
+skipped = 0
 failures: list[str] = []
 
 
@@ -39,6 +40,53 @@ def check(name: str, cond: bool, detail: str = "") -> None:
         ok(name)
     else:
         fail(name, detail)
+
+
+def skip(name: str) -> None:
+    """环境不满足而跳过:只打印,不计入通过项(否则缺字体的机器会假绿)。"""
+    global skipped
+    skipped += 1
+    print(f"[skip] {name}")
+
+
+# 宿主机日文字体候选:画字幕帧要用真 CJK 字形,否则掩膜/字宽断言没有意义
+_CJK_FONTS = (
+    "/usr/share/fonts/wqy-zenhei/wqy-zenhei.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/ipaexg/ipaexg.ttf",
+    "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+    "C:/Windows/Fonts/msyh.ttc",
+)
+
+
+def cjk_font(size: int = 20):
+    """找一个能画日文的字体;找不到返回 None(调用方据此 skip,不算通过)。"""
+    from PIL import ImageFont
+
+    cands = [
+        *_CJK_FONTS,
+        str(Path.home() / ".local/share/fonts/notosanscjk-regular.ttc"),
+    ]
+    for cand in cands:
+        try:
+            return ImageFont.truetype(cand, size)
+        except OSError:
+            continue
+    fc = shutil.which("fc-match")  # 字体装在别处时的兜底:问 fontconfig 要日文字体
+    if fc:
+        try:
+            r = subprocess.run(
+                [fc, "-f", "%{file}", ":lang=ja"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if r.returncode == 0 and r.stdout.strip():
+                return ImageFont.truetype(r.stdout.strip(), size)
+        except OSError, subprocess.SubprocessError:
+            pass
+    return None
 
 
 def src(rel: str) -> str:
@@ -137,10 +185,10 @@ def check_words_checked_before_ocr() -> None:
         from jpsub import ocr as ocr_mod
 
         real_engine = ocr_mod.make_engine
-        real_segments = sensitive._segments_from_frames
+        real_segments = sensitive.segments_from_frames
         ocr_mod.make_engine = lambda: calls.append("make_engine")
-        sensitive._segments_from_frames = lambda *a, **k: (
-            calls.append("_segments_from_frames") or []
+        sensitive.segments_from_frames = lambda *a, **k: (
+            calls.append("segments_from_frames") or []
         )
         sensitive.program_words_file = lambda: tmp / "没有程序词表.txt"
         try:
@@ -152,7 +200,7 @@ def check_words_checked_before_ocr() -> None:
     finally:
         sensitive.program_words_file = real_prog
         ocr_mod.make_engine = real_engine
-        sensitive._segments_from_frames = real_segments
+        sensitive.segments_from_frames = real_segments
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -233,22 +281,11 @@ def check_tracked() -> None:
 
 def _frame_with_lines(lines, path):
     """画一帧字幕图并返回其文字掩膜,供切框用例使用。"""
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageDraw
 
     from jpsub import sensitive
 
-    font = None
-    for cand in (
-        "/usr/share/fonts/wqy-zenhei/wqy-zenhei.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-        str(Path.home() / ".local/share/fonts/notosanscjk-regular.ttc"),
-        "C:/Windows/Fonts/msyh.ttc",
-    ):
-        try:
-            font = ImageFont.truetype(cand, 20)
-            break
-        except OSError:
-            continue
+    font = cjk_font(20)
     if font is None:
         return None, None
     im = Image.new("RGB", (640, 120), (40, 40, 40))
@@ -261,7 +298,7 @@ def _frame_with_lines(lines, path):
         boxes.append((b[0], b[1], b[2] - b[0], b[3] - b[1]))
     im.save(path)
     with Image.open(path) as im2:
-        return sensitive._mask_of(im2.convert("RGB")), boxes
+        return sensitive.mask_of(im2.convert("RGB")), boxes
 
 
 def check_split_box() -> None:
@@ -279,11 +316,11 @@ def check_split_box() -> None:
             jp = tmp / "f.jpg"
             mask, boxes = _frame_with_lines([line], jp)
             if mask is None:
-                ok("A7 缺少日文字体,跳过切框用例")
+                skip("A7 宿主机无日文字体,切框用例未执行")
                 return
             box = boxes[0]
             i = line.index(word)
-            got = sensitive._split_box(box, line, i, len(word), mask)
+            got = sensitive.split_box(box, line, i, len(word), mask)
             check(
                 f"A7 {word} 切框落在行框内",
                 box[0] <= got[0] and got[0] + got[2] <= box[0] + box[2] + 8,
@@ -296,7 +333,7 @@ def check_split_box() -> None:
                 abs(cap - len(word)) <= 1.2,
                 f"{got} cap={cap:.2f}",
             )
-            plain = sensitive._split_box(box, line, i, len(word), None)
+            plain = sensitive.split_box(box, line, i, len(word), None)
             check(
                 f"A7 {word} 用掩膜后与纯比例不同(掩膜生效)",
                 mask is not None and got != plain,
@@ -311,7 +348,7 @@ def check_split_box_halfwidth() -> None:
     from jpsub import sensitive
 
     text = "ABC媚薬です"
-    units = [sensitive._char_width(c) for c in text]
+    units = [sensitive.char_width(c) for c in text]
     check("A7 半角字母算 0.5 字宽", units[0] == 0.5, str(units[:3]))
     check("A7 全角假名算 1 字宽", units[3] == 1.0, str(units[3]))
 
@@ -321,22 +358,11 @@ def _line_frame(line: str, path, *, pad: int = 6):
 
     行框上下各留 `pad` 像素并左右留 4px,复现含位置版 OCR 的真实行框:它包住字形外加
     描边与留白,比字形高,正是「按 0.9×行高估字宽」系统性偏大的场景。"""
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageDraw
 
     from jpsub import sensitive
 
-    font = None
-    for cand in (
-        "/usr/share/fonts/wqy-zenhei/wqy-zenhei.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-        str(Path.home() / ".local/share/fonts/notosanscjk-regular.ttc"),
-        "C:/Windows/Fonts/msyh.ttc",
-    ):
-        try:
-            font = ImageFont.truetype(cand, 20)
-            break
-        except OSError:
-            continue
+    font = cjk_font(20)
     if font is None:
         return None
     x, y = 30, 150  # 画布按 640x360 真实素材尺寸:算法行框的高度上限按帧高比例算
@@ -352,7 +378,7 @@ def _line_frame(line: str, path, *, pad: int = 6):
     )
     im.save(path)
     with Image.open(path) as im2:
-        mask = sensitive._mask_of(im2.convert("RGB"))
+        mask = sensitive.mask_of(im2.convert("RGB"))
 
     def char_x(k: int) -> float:
         """第 k 个字在画面上的真实 x(等宽 CJK 下逐字累加文本宽度)。"""
@@ -370,7 +396,7 @@ def check_split_box_follows_ink() -> None:
     try:
         got = _line_frame("雄膣山太郎の野望", tmp / "f.jpg")
         if got is None:
-            ok("A8 缺少日文字体,跳过实测字宽用例")
+            skip("A8 宿主机无日文字体,实测字宽用例未执行")
             return
         mask, box, char_x = got
         check("A8 行框内的文字掩膜可用", mask is not None)
@@ -380,11 +406,12 @@ def check_split_box_follows_ink() -> None:
         unit_font = sensitive.FONT_RATIO * box[3]
         unit_true = (truth_r - truth_l) / 2
         if unit_font <= unit_true + 1:
-            ok(
-                f"A8 该字体行框无额外留白({unit_font:.1f} ≤ 真字宽 {unit_true:.1f}),跳过切框用例"
+            skip(
+                f"A8 该字体行框无额外留白({unit_font:.1f} ≤ 真字宽 {unit_true:.1f}),"
+                "切框位置用例未执行"
             )
             return
-        code = sensitive._split_box(box, "雄膣山太郎の野望", 0, 2, mask)
+        code = sensitive.split_box(box, "雄膣山太郎の野望", 0, 2, mask)
         drift = (code[0] + code[2] / 2) - (truth_l + truth_r) / 2
         check(
             f"A8 行框含留白时切框中心与词位偏差 {drift:+.1f}px(≤4)",
@@ -400,10 +427,11 @@ def check_split_box_follows_ink() -> None:
         ):
             frame = _line_frame(line, tmp / "g.jpg")
             if frame is None:
+                skip(f"A8 {line!r} 宿主机无日文字体,该行未执行")
                 continue
             m2, box2, cx = frame
             i = line.index(word)
-            got2 = sensitive._split_box(box2, line, i, len(word), m2)
+            got2 = sensitive.split_box(box2, line, i, len(word), m2)
             tl, tr = cx(i), cx(i + len(word))
             d2 = (got2[0] + got2[2] / 2) - (tl + tr) / 2
             check(
@@ -428,11 +456,11 @@ def check_no_numpy() -> None:
     try:
         got = _line_frame("肛門を見る。", tmp / "f.jpg")
         if got is None:
-            ok("A8 缺少日文字体,跳过无 numpy 用例")
+            skip("A8 宿主机无日文字体,无 numpy 用例未执行")
             return
         check("A8 无 numpy 时文字掩膜可用", got[0] is not None)
         with Image.open(tmp / "f.jpg") as im:
-            boxes = sensitive._line_boxes(im.convert("RGB"))
+            boxes = sensitive.line_boxes(im.convert("RGB"))
         check("A8 无 numpy 时算法行框可用", len(boxes) >= 1, str(boxes))
     finally:
         if saved == "missing":
@@ -459,7 +487,7 @@ def check_long_screen_window() -> None:
     spans = [(0.0, 15.0), (15.0, 53.5), (53.5, 84.0)]
 
     def win(seg, sp, dur=1300.0, margin=0.5):
-        return tuple(round(v, 2) for v in sensitive._hit_window(seg, sp, dur, margin))
+        return tuple(round(v, 2) for v in sensitive.hit_window(seg, sp, dur, margin))
 
     # 区间两端必须外扩:段边界来自 OCR 抽帧,夹到边界就会「正好从文字出现那一帧开始」
     check(
@@ -511,8 +539,8 @@ def check_long_screen_window() -> None:
         try:
             check(
                 "A9 没有 OCR 缓存时余量退回 settings.FPS",
-                abs(sensitive._ocr_frame_dur(tmp) - 0.5) < 1e-9,
-                str(sensitive._ocr_frame_dur(tmp)),
+                abs(sensitive.ocr_frame_dur(tmp) - 0.5) < 1e-9,
+                str(sensitive.ocr_frame_dur(tmp)),
             )
         finally:
             sensitive.settings.FPS = saved_fps
@@ -522,16 +550,16 @@ def check_long_screen_window() -> None:
         )
         check(
             "A9 余量取缓存里的抽帧间隔",
-            sensitive._ocr_frame_dur(tmp) == 1.0,
-            str(sensitive._ocr_frame_dur(tmp)),
+            sensitive.ocr_frame_dur(tmp) == 1.0,
+            str(sensitive.ocr_frame_dur(tmp)),
         )
         saved_pad = sensitive.settings.SENSITIVE_PAD
         try:
             sensitive.settings.SENSITIVE_PAD = 3.0
             check(
                 "A9 未指定 pad 时取 .env 的 SENSITIVE_PAD",
-                sensitive._margin(tmp, None) == 3.0,
-                str(sensitive._margin(tmp, None)),
+                sensitive.margin(tmp, None) == 3.0,
+                str(sensitive.margin(tmp, None)),
             )
         finally:
             sensitive.settings.SENSITIVE_PAD = saved_pad
@@ -542,11 +570,11 @@ def check_long_screen_window() -> None:
             and sensitive.settings.SENSITIVE_PAD > 0,
             str(sensitive.settings.SENSITIVE_PAD),
         )
-        check("A9 命令行 pad 优先于 .env", sensitive._margin(tmp, 2.5) == 2.5)
+        check("A9 命令行 pad 优先于 .env", sensitive.margin(tmp, 2.5) == 2.5)
         check(
             "A9 pad 小于抽帧间隔时按抽帧间隔",
-            sensitive._margin(tmp, 0.2) == 1.0,
-            str(sensitive._margin(tmp, 0.2)),
+            sensitive.margin(tmp, 0.2) == 1.0,
+            str(sensitive.margin(tmp, 0.2)),
         )
         got = [(sc.start, sc.end) for sc in wd.read_screens()]
         check(
@@ -596,19 +624,19 @@ def check_anchor_rejects_stale() -> None:
     rows = [("拓也は22世紀からやってきたネコ型ロボットドラえもん。", (9, 27, 507, 22))]
     check(
         "A7 词不在画面行时锚定失败",
-        sensitive._anchor(rows, words, "のび太は股間に手をやる。") == [],
+        sensitive.anchor(rows, words, "のび太は股間に手をやる。") == [],
     )
     rows = [("のび太は股間に手をやる。", (12, 18, 216, 20))]
-    got = sensitive._anchor(rows, words, "のび太は股間に手をやる。")
+    got = sensitive.anchor(rows, words, "のび太は股間に手をやる。")
     check(
         "A7 词与原文一致时锚定成功", len(got) == 1 and got[0][0] == rows[0][0], str(got)
     )
     # 同屏更长的行中含该词(词后还接正文)照常锚定:切框按字符位置计算,词在长行中同样准确
-    got = sensitive._anchor([("性欲増進剤", (19, 234, 108, 21))], words, "性欲増進剤")
+    got = sensitive.anchor([("性欲増進剤", (19, 234, 108, 21))], words, "性欲増進剤")
     check("A7 长行里的词可锚定", len(got) == 1, str(got))
     # 词条式短行(行首符号/词后括号说明)同样可锚定
     for line in ("●拓也特製媚薬", "拓也特製媚薬", "特製媚薬（ピンク）"):
-        got = sensitive._anchor(
+        got = sensitive.anchor(
             [(line, (19, 99, 200, 20))], words, "・拓也特製媚薬拓也が作った。"
         )
         check(f"A7 词条短行可锚定 {line}", len(got) == 1, str(got))
@@ -617,7 +645,7 @@ def check_anchor_rejects_stale() -> None:
 def check_anchor_keeps_all_lines() -> None:
     """一屏多行、多行各有命中词时含位置版路径必须逐行保留。
 
-    早期 `_anchor` 只返回坐标最靠上的一行,下方各行的命中词整行漏框(实测 sm46329856
+    早期 `anchor` 只返回坐标最靠上的一行,下方各行的命中词整行漏框(实测 sm46329856
     84~123.5s 一屏:第 2 行「雄膣/穴/精液」出框、第 4 行「肛門」没框)。
     """
     from jpsub import sensitive
@@ -632,12 +660,12 @@ def check_anchor_keeps_all_lines() -> None:
         (10, 132, 590, 24),
     )
     text = row2[0] + "\n" + row4[0]
-    got = sensitive._anchor(
+    got = sensitive.anchor(
         [row4, row2], words, text
     )  # 下方行放前面,验证不只取第一条/最靠上一行
     check("A7 含位置版保留所有命中行", len(got) == 2, str(got))
     check("A7 含位置版不只取最靠上一行", any("肛門" in ln for ln, _ in got), str(got))
-    boxes = sensitive._word_boxes(got, words, None)
+    boxes = sensitive.word_boxes(got, words, None)
     check("A7 多行命中逐行切框", len(boxes) >= 3, str(boxes))
     check(
         "A7 下方行的词框落在该行 y 上",
@@ -645,7 +673,7 @@ def check_anchor_keeps_all_lines() -> None:
         str(boxes),
     )
     # 旧屏核对仍生效:段原文不含「肛門」时该行必须被拒
-    check("A7 多行锚定仍拒绝旧屏行", sensitive._anchor([row4], words, "别的内容") == [])
+    check("A7 多行锚定仍拒绝旧屏行", sensitive.anchor([row4], words, "别的内容") == [])
 
 
 def check_vote() -> None:
@@ -654,10 +682,10 @@ def check_vote() -> None:
 
     a = ("拓也は股間に手をやる。", (12, 18, 216, 20))
     b = ("性欲増進剤", (19, 234, 108, 21))
-    voted = sensitive._vote_lines([[a], [a], [b]], ["股間", "性欲"])
+    voted = sensitive.vote_lines([[a], [a], [b]], ["股間", "性欲"])
     check("A7 多数帧一致的框保留", any(v[0] == a[0] for v in voted), str(voted))
     check("A7 单帧孤立的框被丢弃", all(v[0] != b[0] for v in voted), str(voted))
-    single = sensitive._vote_lines([[a]], ["股間"])
+    single = sensitive.vote_lines([[a]], ["股間"])
     check("A7 单帧采样时原样返回", len(single) == 1, str(single))
 
 
@@ -665,11 +693,11 @@ def check_short_line_guard() -> None:
     """算法路径的短行保护:只放行容量与该词相称的行框,整屏行一律不出框。"""
     from jpsub import sensitive
 
-    kept = sensitive._short_line_guard("・奴隷", ["奴隷"], [(0, 0, 40, 20)])
+    kept = sensitive.short_line_guard("・奴隷", ["奴隷"], [(0, 0, 40, 20)])
     check("A7 短行保护放行容量吻合的行", len(kept) == 1, str(kept))
-    kept = sensitive._short_line_guard("・奴隷", ["奴隷"], [(0, 0, 592, 20)])
+    kept = sensitive.short_line_guard("・奴隷", ["奴隷"], [(0, 0, 592, 20)])
     check("A7 短行保护拒绝整屏行", kept == [], str(kept))
-    kept = sensitive._short_line_guard("・奴隷\n二行目", ["奴隷"], [(0, 0, 40, 20)])
+    kept = sensitive.short_line_guard("・奴隷\n二行目", ["奴隷"], [(0, 0, 40, 20)])
     check("A7 多行段不由短行保护接管", kept == [], str(kept))
 
 
@@ -677,10 +705,10 @@ def check_pure_ratio() -> None:
     """短行判据:命中字占该行可见字宽的比例。"""
     from jpsub import sensitive
 
-    check("A7 整行即词比例高", sensitive._pure_ratio("拓也特製媚薬", "媚薬") > 0.3)
+    check("A7 整行即词比例高", sensitive.pure_ratio("拓也特製媚薬", "媚薬") > 0.3)
     check(
         "A7 长行里的词比例低于短行阈值",
-        sensitive._pure_ratio("ジャイアンは全裸のまま床に転がっている。", "全裸")
+        sensitive.pure_ratio("ジャイアンは全裸のまま床に転がっている。", "全裸")
         < sensitive.PURE_LINE_RATIO,
     )
 
@@ -740,7 +768,7 @@ def main() -> int:
             continue
         for fn in fns:
             fn()
-    print(f"\n通过 {passed} 项,失败 {failed} 项")
+    print(f"\n通过 {passed} 项,失败 {failed} 项,跳过 {skipped} 项")
     if failures:
         print("  失败:" + "、".join(failures))
     return 0 if failed == 0 else 1

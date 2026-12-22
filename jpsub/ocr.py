@@ -121,7 +121,7 @@ class BaiduOcrEngine:
 
     # ---------- 多帧合并识别(按次计费,合并成一张图只算一次) ----------
 
-    _SEP = 44  # 帧间黑色分隔带高度(px,内含白色编号供无位置接口切分)
+    SEP = 44  # 帧间黑色分隔带高度(px,内含白色编号供无位置接口切分)
     # 拼接图总高上限:官方硬限长边 4096px(超过报 216202 静默回退到按编号切分,编号误读即整批错帧);
     # 内部检测会对长图整体缩小:3438px 起行数虽稳但框精度下降/行合并增多(字符数 -15%),
     # 3056px 以内质量稳定,取 3100(8 帧/批)
@@ -363,10 +363,10 @@ class BaiduOcrEngine:
             if scale != 1.0:
                 w, h = round(w * scale), round(h * scale)
                 imgs = [im.resize((w, h)) for im in imgs]
-            step = max(1, min(15, (self._MAX_H - self._SEP) // (h + self._SEP)))
+            step = max(1, min(15, (self._MAX_H - self.SEP) // (h + self.SEP)))
             n = min(step, len(imgs))
             try:
-                canvas = self._stitch(
+                canvas = self.stitch(
                     imgs[:n], w, h, [p.name for p in image_paths[i : i + n]]
                 )
                 out[i : i + n] = self._run_stitched(
@@ -382,26 +382,26 @@ class BaiduOcrEngine:
         return out
 
     @classmethod
-    def _marker_font(cls, size: int):
+    def marker_font(cls, size: int):
         """编号绘制字体:实现在 utils.marker_font(OCR 拼接图用)。"""
         return utils.marker_font(size)
 
-    def _stitch(self, imgs, w: int, h: int, names: list[str] | None = None):
+    def stitch(self, imgs, w: int, h: int, names: list[str] | None = None):
         """把若干帧纵向拼成一张图:黑色分隔带内画白色编号(供无位置接口切分)。"""
         from PIL import Image, ImageDraw
 
-        canvas = Image.new("RGB", (w, len(imgs) * (h + self._SEP)), (0, 0, 0))
+        canvas = Image.new("RGB", (w, len(imgs) * (h + self.SEP)), (0, 0, 0))
         draw = ImageDraw.Draw(canvas)
-        font = self._marker_font(34) if len(imgs) > 1 else None
+        font = self.marker_font(34) if len(imgs) > 1 else None
         for j, im in enumerate(imgs):
-            y0 = j * (h + self._SEP)
+            y0 = j * (h + self.SEP)
             if j > 0 and font is not None:  # 第 0 帧上方无编号
                 label = str(j)
                 tw = draw.textlength(label, font=font)
                 draw.text(
                     ((w - tw) / 2, y0 + 4), label, font=font, fill=(255, 255, 255)
                 )
-            canvas.paste(im, (0, y0 + self._SEP))
+            canvas.paste(im, (0, y0 + self.SEP))
         if utils.DEBUG:
             d = settings.program_root() / "logs" / "debug"
             d.mkdir(parents=True, exist_ok=True)
@@ -418,7 +418,7 @@ class BaiduOcrEngine:
                     "n": len(imgs),
                     "w": w,
                     "h": h,
-                    "sep": self._SEP,
+                    "sep": self.SEP,
                     "font": getattr(font, "path", None) if font is not None else None,
                     "canvas": list(canvas.size),
                 }
@@ -470,12 +470,12 @@ class BaiduOcrEngine:
                     continue
                 rows = data.get("words_result", [])
                 if has_pos:
-                    stride = frame_h + self._SEP
+                    stride = frame_h + self.SEP
                     assigns = []
                     for w_row in rows:
                         top = w_row.get("location", {}).get("top", 0)
                         words = w_row["words"].strip()
-                        idx, local = divmod(top - self._SEP, stride)
+                        idx, local = divmod(top - self.SEP, stride)
                         if local < 0:
                             assigns.append((words, top, idx, local, None, "skip_neg"))
                             continue  # 首帧上方的分隔带
@@ -509,7 +509,7 @@ class BaiduOcrEngine:
                             "names": names,
                             "n": n,
                             "frame_h": frame_h,
-                            "sep": self._SEP,
+                            "sep": self.SEP,
                             "stride": stride,
                             "rows": len(rows),
                             "assigns": assigns,

@@ -10,16 +10,15 @@
 
 from __future__ import annotations
 
+import ast
 import atexit
 import importlib.util
 import shutil
-import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PRE_COMMIT = ROOT / "tools" / "precommit.py"
-_MOD_NAME = "jpsub_precommit_map"
 _SCRATCH: list[str] = []
 
 
@@ -36,31 +35,49 @@ def _cleanup() -> None:
         shutil.rmtree(p, ignore_errors=True)
 
 
-def _precommit():
-    """导入 tools/precommit.py 只为取映射常量:模块里只有常量与函数定义。"""
-    if _MOD_NAME in sys.modules:
-        return sys.modules[_MOD_NAME]
-    spec = importlib.util.spec_from_file_location(_MOD_NAME, PRE_COMMIT)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    sys.modules[_MOD_NAME] = mod
-    return mod
+_CONSTS: dict[str, object] | None = None
+_CONST_NAMES = ("MODULE_TESTS", "FALLBACK_TESTS", "OPTIONAL_DEPS")
+
+
+def _precommit_consts() -> dict[str, object]:
+    """从 tools/precommit.py 读出映射常量。
+
+    只解析不执行:``exec_module`` 会把整个脚本(含它的 import 与顶层副作用)跑一遍,
+    为了两个常量把提交钩子的逻辑拉进测试进程并不划算。"""
+    global _CONSTS
+    if _CONSTS is None:
+        tree = ast.parse(PRE_COMMIT.read_text(encoding="utf-8"))
+        out: dict[str, object] = {}
+        for node in tree.body:
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                name, value = node.target.id, node.value
+            elif (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+            ):
+                name, value = node.targets[0].id, node.value
+            else:
+                continue
+            if name in _CONST_NAMES and value is not None:
+                out[name] = ast.literal_eval(value)
+        _CONSTS = out
+    return _CONSTS
 
 
 def triggers(script: str) -> list[str]:
     """会触发该脚本的映射模式(空 = 改对应模块时没人跑它)。"""
-    mod = _precommit()
+    consts = _precommit_consts()
     name = script if script.endswith(".py") else f"{script}.py"
-    out = [pat for pat, tests in mod.MODULE_TESTS if name in tests]
-    if name in mod.FALLBACK_TESTS:
+    out = [pat for pat, tests in consts["MODULE_TESTS"] if name in tests]
+    if name in consts["FALLBACK_TESTS"]:
         out.append("jpsub/*.py 兜底")
     return out
 
 
 def optional_dep_missing(script: str) -> str | None:
     """脚本声明的可选依赖缺失时返回依赖名,否则 None(precommit 同样跳过)。"""
-    mod = _precommit()
-    dep = mod.OPTIONAL_DEPS.get(script)
+    dep = _precommit_consts()["OPTIONAL_DEPS"].get(script)
     if dep is None or importlib.util.find_spec(dep) is not None:
         return None
     return dep

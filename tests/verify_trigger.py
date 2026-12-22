@@ -23,11 +23,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from jpsub import trigger
-from jpsub.frames import _DIFF_SIZE
+from jpsub.frames import DIFF_SIZE
 
 _passed = 0
 _failed = 0
-SIZE = _DIFF_SIZE  # 合成掩膜与真实掩膜同尺寸,判据里的面积比例才等价
+SIZE = DIFF_SIZE  # 合成掩膜与真实掩膜同尺寸,判据里的面积比例才等价
 
 
 def check(name: str, cond: bool, detail: str = "") -> None:
@@ -75,12 +75,10 @@ def main() -> int:
     b = _mask([(0, 60, 12), (1, 90, 20)])
     pa, _pb = _px(a), _px(b)
     total = SIZE[0] * SIZE[1]
-    check("合成掩膜文字占比 3%~8%", 0.03 <= pa / total <= 0.08, f"{pa}/{total}")
-    check(
-        "不同句子的交叠率 < 0.7",
-        trigger._overlap_ratio(a, b) < 0.7,
-        f"{trigger._overlap_ratio(a, b):.3f}",
-    )
+    # 合成掩膜的性质是前置条件(夹具没落在目标区间就没在测想测的场景):
+    # 直接断言而不是记一个「通过」,别把自证算成被测行为
+    assert 0.03 <= pa / total <= 0.08, f"合成掩膜文字占比越界:{pa}/{total}"
+    assert trigger.overlap_ratio(a, b) < 0.7, "两句合成掩膜交叠率过高"
 
     seq_a = [a] * 3 + [b] * 5
     spans = _run(seq_a, seq_a)
@@ -95,22 +93,14 @@ def main() -> int:
     small_a = _mask([(0, 10, 6), (1, 40, 6)])
     small_b = _mask([(0, 120, 6), (1, 150, 6)])
     psa = _px(small_a)
-    check("稀疏掩膜文字占比 ~1%", 0.008 <= psa / total <= 0.02, f"{psa}/{total}")
-    check(
-        "稀疏掩膜换段判定可触发(比例门槛)",
-        psa >= trigger._MIN_TEXT_RATIO * total,
-        f"{psa} vs {trigger._MIN_TEXT_RATIO * total}",
-    )
+    assert 0.008 <= psa / total <= 0.02, f"稀疏掩膜占比越界:{psa}/{total}"
+    assert psa >= trigger.MIN_TEXT_RATIO * total, "稀疏掩膜够不上比例门槛,夹具无效"
     spans2 = _run([small_a] * 2 + [small_b] * 4, [small_a] * 2 + [small_b] * 4)
     check("稀疏文字换屏仍切成 2 段", len(spans2) == 2, str(spans2))
 
     # 同屏:同一屏的抖动(位移 1px)应合并成 1 段
     jitter = _mask([(0, 11, 18), (1, 21, 14), (2, 31, 10)])
-    check(
-        "同屏抖动交叠率 >= 0.7",
-        trigger._overlap_ratio(a, jitter) >= 0.7,
-        f"{trigger._overlap_ratio(a, jitter):.3f}",
-    )
+    assert trigger.overlap_ratio(a, jitter) >= 0.7, "抖动掩膜与本体交叠率过低"
     spans3 = _run([a, jitter] * 3, [a, jitter] * 3)
     check("同屏抖动不切段", len(spans3) == 1, str(spans3))
 

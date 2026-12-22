@@ -42,17 +42,17 @@ from jpsub.ocr import BaiduOcrEngine as E
 
 def check_marker_font() -> str:
     """A6/A15:候选字体全不可用时仍为 j>0 的帧绘制编号(不抛异常)。"""
-    # 候选字体表已收进 utils.marker_font(_marker_font 只是转调),patch 那一份才生效
-    saved = utils._MARKER_FONTS
-    utils._MARKER_FONTS = ("/nonexistent/font-a.ttf", "/nonexistent/font-b.ttf")
+    # 候选字体表已收进 utils.marker_font(marker_font 只是转调),patch 那一份才生效
+    saved = utils.MARKER_FONTS
+    utils.MARKER_FONTS = ("/nonexistent/font-a.ttf", "/nonexistent/font-b.ttf")
     try:
-        assert E._marker_font(34) is not None, "字体回退返回 None"
+        assert E.marker_font(34) is not None, "字体回退返回 None"
         eng = E.__new__(E)
-        h, sep = 60, E._SEP
+        h, sep = 60, E.SEP
         imgs = [Image.new("RGB", (200, h), (30, 30, 30)) for _ in range(3)]
-        canvas = eng._stitch(imgs, 200, h)
+        canvas = eng.stitch(imgs, 200, h)
     finally:
-        utils._MARKER_FONTS = saved
+        utils.MARKER_FONTS = saved
 
     def white(j: int) -> int:
         top = j * (h + sep)
@@ -138,7 +138,7 @@ def check_page_close_ignored() -> str:
     ``/page-close`` 已删除,这里顺带断言它真的不在了。
     """
     tmp = harness.scratch(prefix="jpsub-home-check-")
-    h = home_mod._Home(Path(tmp))
+    h = home_mod.Home(Path(tmp))
     addr = f"http://127.0.0.1:{h.srv.server_address[1]}"
     threading.Thread(
         target=lambda: h.srv.serve_forever(poll_interval=0.05), daemon=True
@@ -176,14 +176,14 @@ def check_page_close_ignored() -> str:
 
         # 关闭一个页面:主页忽略 from=pagehide,程序继续服务
         assert post("/quit", {"from": "pagehide"}) == 200, "关页信号被拒"
-        time.sleep(0.5)
+        assert not getattr(h.app, "quitting", False), "关页信号排上了退出"
         assert alive(), "关闭页面后主页退出了"
         assert get("/ping?page=p2&t=2")[0] == 200, "关闭页面后心跳异常"
 
         # 连续多次关页信号(多开/刷新场景)同样不退出
         for _ in range(3):
             assert post("/quit", {"from": "pagehide"}) == 200, "关页信号被拒"
-        time.sleep(0.5)
+        assert not getattr(h.app, "quitting", False), "多次关页信号排上了退出"
         assert alive(), "多次页面关闭信号后主页退出了"
 
         # 旧的 /page-close 已删除(统一为 /quit + JSON 来源)

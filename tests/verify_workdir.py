@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import io
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -250,28 +251,25 @@ def check_removed() -> None:
                 f"def {name}(" not in text,
             )
     # 全仓不得再引用被删符号
-    pat = "|".join(
-        f"(?:utils|handoff|pipeline|cli)\\.{n}\\b"
-        for names in REMOVED.values()
-        for n in names
+    # 用 Python 自己扫,不依赖宿主机有没有 grep
+    pat = re.compile(
+        "|".join(
+            f"(?:utils|handoff|pipeline|cli)\\.{n}\\b"
+            for names in REMOVED.values()
+            for n in names
+        )
     )
-    r = subprocess.run(
-        [
-            "grep",
-            "-rnE",
-            pat,
-            "--include=*.py",
-            str(ROOT / "jpsub"),
-            str(ROOT / "tests"),
-        ],
-        capture_output=True,
-        text=True,
-    )
-    hits = [
-        ln
-        for ln in r.stdout.splitlines()
-        if "/workdir.py" not in ln and "/verify_workdir.py" not in ln
+    hits: list[str] = []
+    files = [
+        *sorted((ROOT / "jpsub").rglob("*.py")),
+        *sorted((ROOT / "tests").rglob("*.py")),
     ]
+    for p in files:
+        if p.name in ("workdir.py", "verify_workdir.py"):
+            continue  # 定义处与断言处本身会提到这些符号
+        for i, ln in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            if pat.search(ln):
+                hits.append(f"{p.relative_to(ROOT)}:{i}:{ln.strip()[:80]}")
     check("A2 全仓无被删符号的引用", not hits, hits[0] if hits else "")
     check(
         "A2 mask 不再用 parent.parent 反推", "parent.parent" not in src("jpsub/mask.py")
@@ -850,9 +848,15 @@ def check_smoke() -> None:
         check("A4 home 条目带 crop 字段", "crop" in items[0])
 
         # edit 读写 screens/style
-        e = edit_mod._Editor(work)
+        e = edit_mod.Editor(work)
         rows = e.rows()
-        check("A4 edit 读到 screens", len(rows) > 0, str(len(rows)))
+        fx_data = json.loads((fx / "screens.json").read_text(encoding="utf-8"))
+        want_src = [s["text"] for sc in fx_data["screens"] for s in sc["segments"]]
+        check(
+            "A4 edit 读到 screens 的全部子项",
+            [r["src"] for r in rows] == want_src,
+            f"{len(rows)} 行 vs 期望 {len(want_src)} 行:{[r['src'] for r in rows][:3]}",
+        )
         check("A4 edit 读到 style", isinstance(e.save_style(None), dict))
         check("A4 edit 工作目录是 WorkDir", isinstance(e.work, WorkDir))
 
@@ -966,7 +970,7 @@ def check_smoke() -> None:
         # mask 定位 masks.json 与备份目录
         masks = work / ".jpsub" / "masks.json"
         masks.write_text('{"items": []}', encoding="utf-8")
-        p = mask_mod._Picker(work / "条目_sm12345.mp4", masks, WorkDir.at(work))
+        p = mask_mod.Picker(work / "条目_sm12345.mp4", masks, WorkDir.at(work))
         check("A4 mask 工作目录正确", p.work.root == work, str(p.work))
         p.work.backup(masks, name="冒烟")
         check(

@@ -37,7 +37,7 @@ def read_glossary(paths) -> dict[str, str]:
 # ---------- 帧编号字体(OCR 拼接图用) ----------
 
 # 编号字体候选:跨平台系统字体,全缺失时退回 Pillow 内置字体
-_MARKER_FONTS = (
+MARKER_FONTS = (
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
     "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
@@ -53,7 +53,7 @@ def marker_font(size: int):
     """编号绘制字体:依次尝试系统字体,全部不可用则用内置默认字体。"""
     from PIL import ImageFont
 
-    for fp in _MARKER_FONTS:
+    for fp in MARKER_FONTS:
         try:
             return ImageFont.truetype(fp, size)
         except OSError:

@@ -39,7 +39,7 @@ def _wlen(s: str) -> float:
     return sum(_cw(c) for c in s)
 
 
-def _wrap_line(s: str, max_chars: float) -> list[str]:
+def wrap_line(s: str, max_chars: float) -> list[str]:
     """单行按宽度切分:贪心扫描,超宽时回退到最近的优先断点。断行优先级:
     句末标点/闭括号 > 逗号顿号 > 空格;括号内断点降一级(仅无括号外断点
     时才用)。断点不允许落在禁行首字符之前(避头尾);无断点才硬切,硬切
@@ -102,7 +102,7 @@ def _wrap(text: str, max_chars: float) -> str:
     空格使上下行视觉均衡。"""
     out: list[str] = []
     for para in text.split("\n"):
-        parts = _wrap_line(para, max_chars) if para else [""]
+        parts = wrap_line(para, max_chars) if para else [""]
         if len(parts) == 2:
             diff = _wlen(parts[0]) - _wlen(parts[1])
             if diff > 0:

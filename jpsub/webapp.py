@@ -1,7 +1,7 @@
 """本地网页工具的骨架:一份路由表 + 一个服务。
 
-jpsub 的三个网页工具——主页(``home``)、打码选取器(``mask._Picker``)、译文调整器
-(``edit._Editor``)——共用本模块的骨架:挑端口、开浏览器、``serve_forever``、空闲退出、
+jpsub 的三个网页工具——主页(``home``)、打码选取器(``mask.Picker``)、译文调整器
+(``edit.Editor``)——共用本模块的骨架:挑端口、开浏览器、``serve_forever``、空闲退出、
 query/body 解析与响应写出。工具只提供路由表与业务方法。
 
 依赖方向:``home / mask / edit → webapp → utils``。本模块不 import 任何具体工具模块。

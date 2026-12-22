@@ -372,21 +372,11 @@ def check_cli() -> None:
         with contextlib.redirect_stdout(buf):
             cli.run(["split", str(work), "--dry-run"])
         check("CLI dry-run 不写盘", seg_file.read_bytes() == before)
-        check(
-            "CLI 打印三类中文 stats",
-            all(
-                token in buf.getvalue()
-                for token in (
-                    "拆句:",
-                    "拆开 1 段",
-                    "一一对应",
-                    "单调对齐",
-                    "按比例切",
-                    "原样",
-                )
-            ),
-            buf.getvalue(),
-        )
+        # 统计口径与打印:输出必须把 split_translated 的每项数值都报出来(措辞不钉)
+        _, stats = split_mod.split_translated(handoff.flatten(wd.read_screens()))
+        printed = buf.getvalue()
+        missing = [k for k, v in stats.items() if str(v) not in printed]
+        check("CLI 打印拆句统计各项数值", not missing, f"{missing}:{printed}")
 
         with contextlib.redirect_stdout(io.StringIO()):
             cli.run(["split", str(work)])

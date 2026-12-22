@@ -105,6 +105,6 @@ Python 的 `\s` 里，压平后路径就对不上了（只有 `label` 这种纯�
 | --- | --- |
 | `tests/verify_webapi.py` | 静态资源与类型、模板不对外、`/web/../` 穿越、`/api/boot` 结构（含坏数据时的中文原因）、`/job/*` 错误契约、`/cmd` 已删除、SSE 首帧与推送、**前端脚本里的请求路径都在服务端路由表里**、旧端点 404、连接生命周期、package-data |
 | `tests/verify_webapp.py` | 三页 golden 基线（端点状态/类型/正文摘要）、上传链路、任务名与按钮文案、请求语义 |
-| `tests/verify_webapp.py` 的 golden | `GET /` 的响应体按 sha 记录在 `tests/fixtures/webapp_golden/<页>/responses.json`；**改了页面 HTML 必须重算这三处的 `sha_len`**（否则 A3 报响应体不一致） |
+| `tests/verify_webapp.py` 的 golden | `tests/fixtures/webapp_golden/<页>/responses.json` 记端点契约：`status`/`ctype` + JSON 结构（`json`，文本位写 `"<文本>"` 表示任意非空文本）、二进制响应（`file`）、标准库 404 页（`html_error`）。**只钉结构与数值，不钉中文文案**：改文案不用动 golden，改键名/状态码才要同步 |
 | `tests/verify_page_js.py` | `jpsub/web/*.js` 无控制字符/未闭合引号、页面引用的资源 200 且类型正确、`node --check` |
 | `tests/verify_gui_hardening.py` | 同源校验、`js_json`/`html_escape`、`.env` 写入、路径限制、打码条目校验、状态序号、损坏页 |

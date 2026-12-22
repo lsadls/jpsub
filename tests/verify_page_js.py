@@ -68,6 +68,28 @@ def scripts() -> dict[str, str]:
     return {name: webassets.read_text(f"{name}.js") for name in PAGES}
 
 
+def js_function(js: str, name: str) -> str:
+    """截出一个 JS 函数的完整源码(按花括号配对);找不到返回空串。
+
+    断言只在目标函数体内做:同一份脚本里别的段落可以合法地写 ``.value=j.text``,
+    整文件扫会把无关写法当成违规。"""
+    m = re.search(rf"(?:async\s+)?function\s+{re.escape(name)}\s*\(", js)
+    if not m:
+        return ""
+    i = js.find("{", m.end() - 1)
+    if i < 0:
+        return ""
+    depth = 0
+    for k in range(i, len(js)):
+        if js[k] == "{":
+            depth += 1
+        elif js[k] == "}":
+            depth -= 1
+            if depth == 0:
+                return js[m.start() : k + 1]
+    return ""
+
+
 # ---------------------------------------------------------------- 源级检查
 
 
@@ -108,9 +130,11 @@ def check_source_state_writes() -> None:
         f"绕过 set_apply 的赋值 {len(direct) - len(allowed)} 处",
     )
     check(
-        "source mask 进度回调带序号",
-        'set_apply(f"应用打码中 {s}")' in src and 'set_apply(f"导出片段中 {s}")' in src,
-        "进度回调绕过了序号",
+        "source mask 进度回调把序号透传给 set_apply",
+        len(prog := _re.findall(r"progress=lambda s: self\.set_apply\(([^)]*)\)", src))
+        >= 2
+        and all("{s}" in a for a in prog),
+        str(prog),
     )
 
 
@@ -159,17 +183,32 @@ def check_home_upload_prefill() -> None:
     """
     js = scripts()["home"]
     html = templates()["home"]
+    up = js_function(js, "openUpload")
+    # 只钉结构(不直写 .value、加载期禁用表单、标题走 fill),不钉 JS 里的文案
     check(
         "home 投稿预填不再无条件覆盖标题",
-        "t.value=j.title" not in js,
-        "仍有 t.value=j.title",
+        bool(up) and re.search(r"\.value\s*=\s*j\.", up) is None,
+        "仍有 .value = j.* 直写",
     )
-    check("home 投稿加载中禁用表单", "upLoading=true" in js, "缺少 upLoading")
-    check("home 投稿提交前拦加载中", "if(upLoading)return" in js, "提交未拦 upLoading")
-    check("home 投稿标题只在空框里填", "fill(t,j.title)" in js, "标题未走 fill()")
+    check(
+        "home 投稿加载中禁用表单",
+        js.count("disabled=true") >= 1 and js.count("disabled=false") >= 1,
+        "未禁用或未恢复表单",
+    )
+    check(
+        "home 投稿提交前拦加载中",
+        re.search(r"if\s*\(\s*upLoading\s*\)", js) is not None,
+        "提交未拦加载中",
+    )
+    check(
+        "home 投稿标题只在空框里填",
+        re.search(r"fill\s*=\s*\(", up) is not None
+        and re.search(r"fill\(\s*t\s*,\s*j\.title\s*\)", up) is not None,
+        "标题未走 fill()",
+    )
     check(
         "home 投稿打开时先清空表单",
-        "ctl.forEach(el=>el.value='')" in js,
+        re.search(r"forEach\(el\s*=>\s*el\.value\s*=\s*''\)", up) is not None,
         "未清空:上一条目的标题/简介/分区会残留",
     )
     check(
@@ -187,7 +226,7 @@ def build_home(tmp: Path):
 
     root = tmp / "out"
     root.mkdir(parents=True, exist_ok=True)
-    return home_mod._Home(root)
+    return home_mod.Home(root)
 
 
 def build_mask(tmp: Path):
@@ -198,7 +237,7 @@ def build_mask(tmp: Path):
     shutil.copyfile(GOLDEN / "mask" / "clip.mp4", video)
     masks = tmp / "maskwork" / ".jpsub" / "masks.json"
     masks.parent.mkdir(parents=True, exist_ok=True)
-    return mask_mod._Picker(video, masks, workdir.WorkDir.at(masks.parent.parent))
+    return mask_mod.Picker(video, masks, workdir.WorkDir.at(masks.parent.parent))
 
 
 def build_edit(tmp: Path):
@@ -212,7 +251,7 @@ def build_edit(tmp: Path):
     (work / "info.txt").write_text(
         (fixture / "info.txt").read_text(encoding="utf-8"), encoding="utf-8"
     )
-    return edit_mod._Editor(work)
+    return edit_mod.Editor(work)
 
 
 BUILDERS = {"home": build_home, "mask": build_mask, "edit": build_edit}

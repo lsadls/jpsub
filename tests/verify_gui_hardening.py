@@ -366,9 +366,10 @@ def check_a8() -> None:
     idle.srv = srv  # type: ignore[assignment]
     idle.on_quit()
     # 请求仍在到来(心跳):不能退出
-    for _ in range(6):
+    beat_end = time.monotonic() + idle.timeout * 3
+    while time.monotonic() < beat_end:
         idle.touch()
-        time.sleep(0.1)
+        time.sleep(idle.timeout / 4)  # 间隔小于窗口 = 心跳没断
     check("A8 有请求时不退出", not srv.closed.is_set())
     # 请求停下:应在有限时间内退出(先前只检查一次,窗口错过就永远不退)
     deadline = time.time() + 5

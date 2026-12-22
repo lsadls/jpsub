@@ -2,13 +2,14 @@
 
 用法:`.venv/bin/python tests/verify_picker_detect.py [--only <group>]`
 
-全程在进程内起 `_Picker` 的 HTTP 服务(不开浏览器、不跑真实检测):
+全程在进程内起 `Picker` 的 HTTP 服务(不开浏览器、不跑真实检测):
 检测函数用替身,只验证选取器的调用与状态传递。
 """
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 import threading
@@ -87,7 +88,7 @@ class Picker:
         mask_mod.video_size = lambda _v: (320, 180)
         mask_mod.video_duration = lambda _v: 5.0
         try:
-            self.p = mask_mod._Picker(
+            self.p = mask_mod.Picker(
                 self.video, self.masks, workdir.WorkDir.at(self.masks.parent.parent)
             )
         finally:
@@ -290,7 +291,17 @@ def check_incremental() -> None:
         check("A3 masks.json 仍只有 1 条", len(pk.mod.parse_masks(pk.masks)) == 1)
         # 页面把 items 追加到 masks 末尾(等价逻辑)
         js = fetch(pk.addr, "/web/mask.js")[1].decode("utf-8")
-        check("A3 前端追加到 masks", "masks.push(it)" in js)
+        # 只钉「按已见条数增量追加」这个结构:整份脚本里别处也会 masks.push(...),
+        # 只查子串的话把增量逻辑删了照样绿
+        check(
+            "A3 前端把新增 items 增量追加到 masks",
+            re.search(
+                r"j\.items\.slice\(detectN\)\.forEach\(it\s*=>\s*masks\.push\(it\)\)",
+                js,
+            )
+            is not None,
+            "未见按 detectN 增量追加 items 的代码",
+        )
     finally:
         pk.mod.deman.detect_masks = real
         pk.close()

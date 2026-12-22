@@ -176,7 +176,6 @@ def check_examples() -> None:
     cli = (ROOT / "jpsub/cli.py").read_text(encoding="utf-8")
     subs = set(re.findall(r'add_parser\(\s*["\'](\w+)["\']', cli))
     flags = set(re.findall(r'"(--[a-z][a-z0-9-]*)"', cli))
-    legacy_flags = {"--max-chars", "--merge-cap"}  # 旧文档残留，正文已标注
     for name in CANON:
         text, _ = load(name)
         inside = False
@@ -204,7 +203,7 @@ def check_examples() -> None:
                 continue
             # shell 块：校验 jpsub 子命令与 --参数对得上源码（rename 即失败）
             for tok in re.findall(r"\b(--[a-z][a-z0-9-]*)", line):
-                if tok not in flags and tok not in legacy_flags:
+                if tok not in flags:
                     errors.append(f"[examples] {name}: bash 块参数 `{tok}` 源码不存在")
             cm = re.search(r"\bjpsub\s+(\w+)", line)
             if (
@@ -245,18 +244,24 @@ def check_redirects() -> None:
                 errors.append(f"[redirects] {g} 离开 URL 清单但无重定向")
 
 
-for fn in (
-    check_links,
-    check_crosslinks,
-    check_coverage,
-    check_examples,
-    check_redirects,
-):
-    fn()
+def main() -> int:
+    """跑五项检查;模块级不再有副作用(import 本模块不该顺手 sys.exit)。"""
+    for fn in (
+        check_links,
+        check_crosslinks,
+        check_coverage,
+        check_examples,
+        check_redirects,
+    ):
+        fn()
+    if errors:
+        print(f"文档检查失败：{len(errors)} 项")
+        for e in errors[:120]:
+            print("  " + e)
+        return 1
+    print("文档检查通过：links / cross-links / coverage / examples / redirects 全部 OK")
+    return 0
 
-if errors:
-    print(f"文档检查失败：{len(errors)} 项")
-    for e in errors[:120]:
-        print("  " + e)
-    sys.exit(1)
-print("文档检查通过：links / cross-links / coverage / examples / redirects 全部 OK")
+
+if __name__ == "__main__":
+    sys.exit(main())

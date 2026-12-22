@@ -7,7 +7,9 @@
 测试进程内三重隔离(防真实投稿污染账号):清空 BILI_COOKIE、把程序根(.env 真源)
 换成空临时目录、禁掉 requests 发请求;跑前还自检 cookie_doc() 必须为空。任何一层
 失效都让测试自己报错,而不是真的向 B 站投稿。
-覆盖 upload.py 的 read_info/build_meta/_find_upload_video/cookie 检查整条路径。
+覆盖 upload.py 的 read_info 与 cookie 检查,以及 CLI 在未登录时的早退路径;
+build_meta/_find_upload_video 走不到(cookie 检查先返回),它们由
+tests/verify_upload_local.py 覆盖。
 
 运行:.venv/bin/python tests/smoke_upload_cli.py
 """

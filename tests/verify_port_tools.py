@@ -184,7 +184,8 @@ def test_glossary_prompt_constraint() -> None:
         ai._chat = orig
     sysmsg = captured.get("system", "")
     check("A28", captured.get("user") == "1 ⟦呜斯⟧!", repr(captured.get("user")))
-    check("A28", "⟦⟧" in sysmsg and "禁止回译" in sysmsg, sysmsg.splitlines()[-1][:60])
+    # 只钉格式契约(系统提示词里必须交代 ⟦⟧ 标记),不钉提示词的措辞
+    check("A28 系统提示词交代 ⟦⟧ 标记", "⟦" in sysmsg and "⟧" in sysmsg, sysmsg[-120:])
 
 
 # ---------------------------------------------------------------- A9/B2 双协议
@@ -419,7 +420,12 @@ def _usage_persisted_isolated() -> None:
         f"{data}",
     )
     check("A19", "1000" in s and "500" in s, s.replace("\n", " / "))
-    check("A19 汇总标出缓内/缓外", "缓内 200" in s and "缓外 800" in s, s)
+    # 缓内/缓外必须各自成数且不混成一个总数:200 与 800 相邻出现,且都不等于输入总数
+    check(
+        "A19 汇总分开标出缓内/缓外",
+        re.search(r"(?<!\d)200(?!\d)\D{1,8}(?<!\d)800(?!\d)", s) is not None,
+        s,
+    )
     # 费用:200*0.02 + (1000-200)*1.0 + 500*2.0 = 1804 /1e6
     expect_cost = (
         200 * aiassist.PRICE_HIT

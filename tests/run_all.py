@@ -30,10 +30,18 @@ SKIP = "tests/smoke_upload_cli.py"  # 端到端 smoke(子进程),按 AGENTS 手�
 
 def main() -> int:
     scratch = Path(tempfile.mkdtemp(prefix="jpsub_tests_"))
-    # 同时隔离 HOME:子脚本写 $HOME 不得动用户真实家目录
+    # 同时隔离 HOME:子脚本写 $HOME 不得动用户真实家目录。
+    # uv 缓存例外:隔离 HOME 后 uv 找不到构建后端缓存,verify_webapi 的
+    # `uv build` 每次重下 setuptools(42s~73s);把缓存目录指回真实用户缓存(0.9s)。
     home = scratch / "home"
     home.mkdir()
-    env = dict(os.environ, TMPDIR=str(scratch), HOME=str(home))
+    env = dict(
+        os.environ,
+        TMPDIR=str(scratch),
+        HOME=str(home),
+        UV_CACHE_DIR=os.environ.get("UV_CACHE_DIR")
+        or str(Path.home() / ".cache" / "uv"),
+    )
     rows: list[tuple[str, float, int]] = []
     try:
         for p in sorted(TESTS.glob("verify_*.py")):
