@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -516,6 +517,35 @@ def check_home_upload_route() -> None:
             "A7 主页投稿:未确认时不带 --force",
             got.get("ok") is True and "--force" not in tail,
             f"{got} argv={tail}",
+        )
+        # 已投稿条目打开投稿弹窗:不再报错,元信息照给,并带回旧投稿记录
+        from unittest import mock
+
+        from jpsub import upload as upload_mod
+
+        (work / "upload.json").write_text(
+            '{"bvid":"BV1old","aid":7,"time":"2026-01-01"}', encoding="utf-8"
+        )
+        meta = {
+            "title": "T",
+            "orig_title": "T",
+            "desc": "D",
+            "tags": "a",
+            "tid": 22,
+            "delay": 0,
+            "source": "u",
+        }
+        with mock.patch.object(upload_mod, "build_meta", return_value=meta):
+            _, _, body = fetch(
+                addr, "/upload-meta?name=" + urllib.parse.quote("条目A", safe="")
+            )
+        got = json.loads(body)
+        check(
+            "A7 主页投稿:已投稿仍返回元信息并带 uploaded",
+            got.get("ok") is True
+            and (got.get("uploaded") or {}).get("bvid") == "BV1old"
+            and got.get("title") == "T",
+            str(got),
         )
     finally:
         srv.shutdown()

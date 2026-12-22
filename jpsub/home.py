@@ -535,6 +535,8 @@ def _h_upload_meta(req: webapp.Request) -> None:
             uploaded = json.loads(rec.read_text(encoding="utf-8"))
         except json.JSONDecodeError, OSError:
             uploaded = {"bvid": "?"}
+        if not isinstance(uploaded, dict):  # 内容被写坏也要让页面进确认流程
+            uploaded = {"bvid": "?"}
     from .upload import build_meta, default_video, list_videos, load_prefix
 
     try:

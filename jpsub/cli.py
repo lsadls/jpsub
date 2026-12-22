@@ -581,7 +581,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     up.add_argument(
         "--force",
         action="store_true",
-        help="该条目已投稿过仍重新投稿(旧 upload.json 先备份到 .jpsub/backup/)",
+        help=(
+            "该条目已投稿过仍重新投稿"
+            f"(旧 upload.json 先备份到 {workdir.HIDDEN_DIR}/backup/)"
+        ),
     )
     up.add_argument(
         "--login",

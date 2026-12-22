@@ -346,7 +346,7 @@ async function openUpload(){  // 投稿确认弹窗:预填原标题/简介/标�
   upPreview();
   $('upmsg').textContent=(!(j.videos||[]).length?'工作目录里没有视频文件,无法投稿'
     :(j.video?'':'没有打码版/原视频,请在上方选择要投稿的视频'))
-    +(upUploaded?' 该条目已投稿过('+(upUploaded.bvid||'?')+'),再次投稿会弹窗确认':'');
+    +(upUploaded?' 该条目已投稿过('+(upUploaded.bvid||'?')+'),提交前会再次确认':'');
 }
 async function savePrefix(){
   const j=await post('/upload-prefix',{prefix:$('upprefix').value});

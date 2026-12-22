@@ -411,8 +411,14 @@ def upload(
                 f"该条目已投稿过:{old.get('bvid', '?')}"
                 f"(如需重投请加 --force,或删除 {rec})"
             )
-        workdir.WorkDir.at(work).backup(rec, name="upload")
-        print(f"重新投稿:旧记录 {old.get('bvid', '?')} 已备份到 .jpsub/backup/")
+        try:
+            workdir.WorkDir.at(work).backup(rec, name="upload")
+        except OSError as e:  # 覆盖前先备份:备份不成就不重投
+            raise SystemExit(f"备份旧投稿记录失败,已中止:{e}") from None
+        print(
+            f"重新投稿:旧记录 {old.get('bvid', '?')} "
+            f"已备份到 {workdir.HIDDEN_DIR}/backup/"
+        )
 
     doc = cookie_doc()
     if doc is None:
