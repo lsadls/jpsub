@@ -16,7 +16,6 @@
   "bare_video": {
    "ass_path": "output/条目F/条目F.ass",
    "backup_dir": "output/条目F/.jpsub/backup",
-   "cache_path": "output/条目F/.jpsub/cache.json",
    "comment_path": "output/条目F/.jpsub/comment.txt",
    "crop_path": "output/条目F/.jpsub/crop.json",
    "find_video": "output/条目F/条目F.mp4",
@@ -34,7 +33,6 @@
   "cover_only": {
    "ass_path": "output/条目E/条目E.ass",
    "backup_dir": "output/条目E/.jpsub/backup",
-   "cache_path": "output/条目E/.jpsub/cache.json",
    "comment_path": "output/条目E/.jpsub/comment.txt",
    "crop_path": "output/条目E/.jpsub/crop.json",
    "find_video": null,
@@ -52,7 +50,6 @@
   "empty_dir": {
    "ass_path": "output/条目G/条目G.ass",
    "backup_dir": "output/条目G/.jpsub/backup",
-   "cache_path": "output/条目G/.jpsub/cache.json",
    "comment_path": "output/条目G/.jpsub/comment.txt",
    "crop_path": "output/条目G/.jpsub/crop.json",
    "find_video": null,
@@ -70,7 +67,6 @@
   "full": {
    "ass_path": "output/条目A_sm12345/条目A.ass",
    "backup_dir": "output/条目A_sm12345/.jpsub/backup",
-   "cache_path": "output/条目A_sm12345/.jpsub/cache.json",
    "comment_path": "output/条目A_sm12345/.jpsub/comment.txt",
    "crop_path": "output/条目A_sm12345/.jpsub/crop.json",
    "find_video": "output/条目A_sm12345/条目A_sm12345.mp4",
@@ -88,7 +84,6 @@
   "hidden_only": {
    "ass_path": "output/条目B/条目B.ass",
    "backup_dir": "output/条目B/.jpsub/backup",
-   "cache_path": "output/条目B/.jpsub/cache.json",
    "comment_path": "output/条目B/.jpsub/comment.txt",
    "crop_path": "output/条目B/.jpsub/crop.json",
    "find_video": "output/条目B/条目B.mp4",
@@ -106,7 +101,6 @@
   "info_only": {
    "ass_path": "output/条目C/条目C.ass",
    "backup_dir": "output/条目C/.jpsub/backup",
-   "cache_path": "output/条目C/.jpsub/cache.json",
    "comment_path": "output/条目C/.jpsub/comment.txt",
    "crop_path": "output/条目C/.jpsub/crop.json",
    "find_video": "output/条目C/条目C.mp4",
@@ -124,7 +118,6 @@
   "screens_only": {
     "ass_path": "output/条目D/条目D.ass",
     "backup_dir": "output/条目D/.jpsub/backup",
-    "cache_path": "output/条目D/.jpsub/cache.json",
     "comment_path": "output/条目D/.jpsub/comment.txt",
     "crop_path": "output/条目D/.jpsub/crop.json",
     "find_video": "output/条目D/v.mp4",

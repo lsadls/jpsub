@@ -57,7 +57,7 @@ def _make_work() -> Path:
     work = tmp / WORK_NAME
     hidden = work / ".jpsub"
     hidden.mkdir(parents=True)
-    for name in ("screens.json", "cache.json", "style.json"):
+    for name in ("screens.json", "style.json"):
         shutil.copy2(FIX / name, hidden / name)
     shutil.copy2(FIX / "info.txt", work / "info.txt")
     return work
@@ -226,15 +226,16 @@ def check_a6_skip_force() -> None:
             if cache_path.is_file()
             else {}
         )
-        frames = [k for k in cache if k != "__meta__"]
-        geom = cache.get("__meta__", {}).get("geom", {})
+        keys = [k for k in cache if k != "__meta__"]
+        meta = cache.get("__meta__", {})
         check(
             "A6 force=True 重抽帧重识别并落盘 OCR 缓存",
-            bool(frames)
-            and all(cache[k] == pipeline._NO_TEXT for k in frames)
-            and geom.get("crop") == "0.25"
-            and geom.get("fps") == 2,
-            f"{geom} / {len(frames)} 帧 / {[cache[k] for k in frames][:2]}",
+            bool(keys)
+            and all(len(k) == 16 for k in keys)  # 键是帧内容指纹,不是抽帧序号
+            and all(cache[k] == pipeline._NO_TEXT for k in keys)
+            and "geom" not in meta
+            and meta.get("v") == 4,
+            f"{meta} / {len(keys)} 帧 / {keys[:2]}",
         )
         check(
             "A6 force=True 写出 screens.json(无字帧→空屏)",
@@ -277,7 +278,7 @@ def check_a8_translate_without_work() -> None:
         check("A8 缺 work 时按视频推工作目录", out == seg, str(out))
         flat = handoff.flatten(handoff.read_screens(seg))
         check(
-            "A8 推断成功后缓存回填译文落盘",
+            "A8 推断成功后已译句子保持不重翻",
             all(s.tr for s in flat),
             str([s.tr for s in flat]),
         )
@@ -343,21 +344,20 @@ def check_a12_robustness() -> None:
     import multiprocessing as _mp  # noqa: F401  (供 A12 多进程用例)
 
     from jpsub import ass, frames, home, subtitle
-    from jpsub.cache import TranslationCache
 
-    # 1) 缓存文件损坏(半截 JSON / 非 dict / 值非字符串)不得崩,按空缓存继续
+    # 1) OCR 缓存文件损坏(半截 JSON / 非 dict / 值非字符串)不得崩,按空缓存继续
     tmp = Path(harness.scratch(prefix="jpsub_a12_"))
     try:
         for i, content in enumerate(['{"a":"x"', "[]", "null", '{"a":1}', "不是JSON"]):
             cp = tmp / f"c{i}.json"
             cp.write_text(content, encoding="utf-8")
             try:
-                c = TranslationCache(cp)
-                check(f"A12 坏缓存不崩 #{i}", c.get("a") is None)
+                check(f"A12 坏缓存不崩 #{i}", pipeline.load_ocr_cache(cp, False) == {})
             except Exception as e:  # noqa: BLE001
                 check(f"A12 坏缓存不崩 #{i}", False, f"{type(e).__name__}: {e}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True, exist_ok=True)  # 后面的子用例共用这个临时目录
 
     # 2) 折行:max_chars 极小时必须推进,不能死循环
     import signal as _signal
@@ -509,21 +509,19 @@ def check_a12_robustness() -> None:
 
     # 9) 拆句展开:极短段不得产生 0 时长条目,末句精确落在原段 end
     from jpsub import handoff as _handoff
-    from jpsub.cache import TranslationCache
-    from jpsub.pipeline import expand_long_segments
+    from jpsub.pipeline import expand_long_screens
     from jpsub.segment import Segment
 
-    c = TranslationCache(tmp / "expand.json")
     src = "あ。い。う。え。お。"
-    parts = _handoff.split_sents(src)
-    for p_ in parts:
-        c.put(p_, "译")
-    c.save()
     for span in (0.003, 0.05, 8.642):
-        o, _n = expand_long_segments([Segment(1.234, 1.234 + span, src, tr="整")], c)
+        sc = _handoff.Screen(
+            1.234, 1.234 + span, [Segment(1.234, 1.234 + span, src)], text=src
+        )
+        n = expand_long_screens([sc])
+        o = sc.segments
         check(
             f"A12 拆句 span={span} 无零时长",
-            all(x.end > x.start for x in o),
+            n == 1 and all(x.end > x.start for x in o),
             str([round(x.end - x.start, 4) for x in o]),
         )
         check(
@@ -531,15 +529,11 @@ def check_a12_robustness() -> None:
             abs(o[-1].end - (1.234 + span)) < 1e-9,
             f"{o[-1].end} vs {1.234 + span}",
         )
+    sc = _handoff.Screen(0.0, 3.0, [Segment(0.0, 3.0, src)], text=src)
+    expand_long_screens([sc])
     check(
         "A12 拆句不重叠",
-        all(
-            b.start >= a.start
-            for a, b in zip(
-                expand_long_segments([Segment(0.0, 3.0, src, tr="整")], c)[0],
-                expand_long_segments([Segment(0.0, 3.0, src, tr="整")], c)[0][1:],
-            )
-        ),
+        all(b.start >= a.start for a, b in zip(sc.segments, sc.segments[1:])),
     )
 
     # 10) 无 on_error 的 App 也要回 JSON 错误,不能掐断连接
@@ -650,58 +644,72 @@ def check_a11_ocr_chain() -> None:
     import json as _json
 
     from jpsub import handoff
-    from jpsub.cache import TranslationCache
     from jpsub.ocr import BaiduOcrEngine
 
-    # 1) OCR 缓存:抽帧几何变了必须整批作废(帧名是序号,不含几何信息)
+    # 1) OCR 缓存:键是帧内容指纹(内容寻址),元数据只校验引擎/语言/模型
     tmp = Path(harness.scratch(prefix="jpsub_ocr_geo_"))
     try:
-        geo_a = {"crop": "0.78:0.02:0.01:0.01", "fps": 2.0, "start": None, "end": None}
-        geo_b = {"crop": "1", "fps": 2.0, "start": None, "end": None}
-        geo_c = {"crop": "0.78:0.02:0.01:0.01", "fps": 4.0, "start": None, "end": None}
+        key = "0123456789abcdef"
         cp = tmp / "ocr-cache.json"
-        pipeline.save_ocr_cache(cp, {"frame_000001.jpg": "A体裁剪的字"}, geo_a)
+        pipeline.save_ocr_cache(cp, {key: "A体裁剪的字"})
         check(
-            "A11 同几何复用缓存",
-            pipeline.load_ocr_cache(cp, False, geo_a)
-            == {"frame_000001.jpg": "A体裁剪的字"},
+            "A11 内容寻址键复用缓存",
+            pipeline.load_ocr_cache(cp, False) == {key: "A体裁剪的字"},
         )
-        check("A11 改 crop 后缓存作废", pipeline.load_ocr_cache(cp, False, geo_b) == {})
-        check("A11 改 fps 后缓存作废", pipeline.load_ocr_cache(cp, False, geo_c) == {})
-        check(
-            "A11 不传几何时跳过几何校验",
-            pipeline.load_ocr_cache(cp, False) == {"frame_000001.jpg": "A体裁剪的字"},
-        )
-        check("A11 --force 忽略缓存", pipeline.load_ocr_cache(cp, True, geo_a) == {})
-        # 旧版(无 geom 键)缓存在带几何校验时必须作废
+        check("A11 --force 忽略缓存", pipeline.load_ocr_cache(cp, True) == {})
+        # 旧版(键是抽帧序号、带 geom 的 v3)与内容寻址不兼容,整批作废
         old = tmp / "old.json"
         old.write_text(
             _json.dumps(
                 {
                     "frame_000001.jpg": "旧缓存",
                     "__meta__": {
-                        "v": 2,
+                        "v": 3,
                         "provider": pipeline.settings.OCR_PROVIDER,
                         "language": pipeline.settings.ocr_language(),
                         "upscale": bool(pipeline.settings.OCR_UPSCALE),
                         "model": pipeline.settings.OCR_MODEL,
+                        "geom": {"crop": "1", "fps": 2.0, "start": None, "end": None},
                     },
                 }
             ),
             encoding="utf-8",
         )
-        check(
-            "A11 无几何的旧缓存在几何校验下作废",
-            pipeline.load_ocr_cache(old, False, geo_a) == {},
+        check("A11 位置寻址的旧缓存作废", pipeline.load_ocr_cache(old, False) == {})
+        # 引擎/语言/模型变了:整批作废
+        meta = pipeline._ocr_cache_meta()
+        bad = tmp / "bad.json"
+        bad.write_text(
+            _json.dumps({key: "旧", "__meta__": {**meta, "model": "别的模型"}}),
+            encoding="utf-8",
         )
-        # 空 cache 也要落盘:几何变了但这一轮没有帧要识别,只有写出新 __meta__
-        # 才能让旧几何的缓存彻底失效
-        cp2 = tmp / "empty.json"
-        pipeline.save_ocr_cache(cp2, {"frame_000001.jpg": "A体裁剪的字"}, geo_a)
-        pipeline.save_ocr_cache(cp2, {}, geo_b)
+        check("A11 换模型后缓存作废", pipeline.load_ocr_cache(bad, False) == {})
+        # 空串是中断时预写的未完成占位、非字符串值是坏数据:都当作没有,续跑重识别
+        broken = tmp / "broken.json"
+        broken.write_text(
+            _json.dumps(
+                {
+                    "aa": "",
+                    "bb": ["x"],
+                    "cc": pipeline._NO_TEXT,
+                    "__meta__": meta,
+                }
+            ),
+            encoding="utf-8",
+        )
         check(
-            "A11 空缓存落盘使旧几何失效",
-            pipeline.load_ocr_cache(cp2, False, geo_a) == {},
+            "A11 空串占位与非字符串值被丢弃",
+            pipeline.load_ocr_cache(broken, False) == {"cc": pipeline._NO_TEXT},
+            str(pipeline.load_ocr_cache(broken, False)),
+        )
+        # 空 cache 也要落盘:元数据变了但这一轮没有帧要识别,只有写出新 __meta__
+        # 才能让旧缓存彻底失效
+        cp2 = tmp / "empty.json"
+        pipeline.save_ocr_cache(cp2, {key: "A体裁剪的字"})
+        pipeline.save_ocr_cache(cp2, {})
+        check(
+            "A11 空缓存落盘使旧缓存失效",
+            pipeline.load_ocr_cache(cp2, False) == {},
             cp2.read_text(encoding="utf-8") if cp2.exists() else "文件未写",
         )
     finally:
@@ -760,10 +768,9 @@ def check_a11_ocr_chain() -> None:
     check("A11 译文引号内双方括号不算坏", not handoff.is_bad_tr("「[[重要]]」"))
     check("A11 占位+译文不算坏", not handoff.is_bad_tr("[[一。]]正常译文"))
 
-    # 4) 句中双方括号的译文必须能进缓存、能被长文模式采纳
+    # 4) 句中双方括号的译文不得被判废(长文逐句翻译照常采纳)
     tmp2 = Path(harness.scratch(prefix="jpsub_brackets_"))
     try:
-        cache = TranslationCache(tmp2 / "c.json")
         real = pipeline.ai.translate_texts_parallel
 
         def _ok(todo, cfg, **kw):
@@ -775,11 +782,10 @@ def check_a11_ocr_chain() -> None:
         try:
             pipeline.ai.translate_texts_parallel = _ok
             txt = "何か言った。"
-            got = pipeline.long_translate([(txt, txt)], {}, quiet=True, cache=cache)
+            got = pipeline.long_translate([(txt, txt)], {}, quiet=True)
             check(
                 "A11 含双方括号的译文不被判废", got[txt] == "他说了[[什么]]", got[txt]
             )
-            check("A11 含双方括号的译文进缓存", cache.get(txt) == "他说了[[什么]]")
         finally:
             pipeline.ai.translate_texts_parallel = real
     finally:
@@ -790,12 +796,13 @@ def check_a11_ocr_chain() -> None:
 
         return segment.Segment(start=0.0, end=1.0, text=text, tr=tr)
 
-    # 4.5) 重翻必须忽略单句缓存(长文模式以前无条件读缓存,--force 形同虚设)
-    tmp45 = Path(harness.scratch(prefix="jpsub_force_"))
+    # 4.5) 长文 --force 必须重翻:整条已译的屏也要重翻,不沿用旧译文
+    work45 = Path(harness.scratch(prefix="jpsub_force_tr_"))
     try:
-        cache45 = TranslationCache(tmp45 / "c.json")
-        cache45.put("こんにちは。", "旧译文。")
-        cache45.save()
+        wd45 = pipeline.workdir.WorkDir.at(work45)
+        seg_file = wd45.screens
+        seg_file.parent.mkdir(parents=True, exist_ok=True)
+        handoff.write_segments([_seg("こんにちは。", tr="旧译文。")], seg_file)
         sent: list[str] = []
         real = pipeline.ai.translate_texts_parallel
 
@@ -806,55 +813,27 @@ def check_a11_ocr_chain() -> None:
                 kw["on_batch"](d)
             return d
 
-        src = "こんにちは。"
         try:
             pipeline.ai.translate_texts_parallel = _fresh
-            # 续翻(use_cache=True):命中缓存,不发给 AI
-            got = pipeline.long_translate([(src, src)], {}, quiet=True, cache=cache45)
-            check("A11 长文续翻命中单句缓存", got[src] == "旧译文。", got[src])
-            check("A11 长文续翻不发请求", not sent, str(sent))
-            # 重翻(use_cache=False):必须重新翻译,不能拿旧译文凑
-            sent.clear()
-            got2 = pipeline.long_translate(
-                [(src, src)], {}, quiet=True, cache=cache45, use_cache=False
+            pipeline.translate(
+                pipeline.TranslateRequest(
+                    work=work45, force=True, long=True, quiet=True, cfg={}
+                )
             )
-            check("A11 长文重翻重新请求 AI", sent == [src], str(sent))
-            check("A11 长文重翻不采用旧译文", got2[src] == "新译文。", got2[src])
         finally:
             pipeline.ai.translate_texts_parallel = real
-
-        # 端到端:pipeline.translate(force=True) 走长文时也不读缓存
-        work45 = Path(harness.scratch(prefix="jpsub_force_tr_"))
-        try:
-            wd45 = pipeline.workdir.WorkDir.at(work45)
-            seg_file = wd45.screens
-            seg_file.parent.mkdir(parents=True, exist_ok=True)
-            handoff.write_segments(
-                [_seg(src, tr="旧译文。")],
-                seg_file,
-            )
-            sent.clear()
-            try:
-                pipeline.ai.translate_texts_parallel = _fresh
-                pipeline.translate(
-                    pipeline.TranslateRequest(
-                        work=work45, force=True, long=True, quiet=True, cfg={}
-                    )
-                )
-            finally:
-                pipeline.ai.translate_texts_parallel = real
-            segs45 = handoff.read_segments(seg_file)
-            joined = "".join(s.tr for s in segs45)
-            check(
-                "A11 translate --force 长文不沿用旧译文", "旧译文" not in joined, joined
-            )
-            check("A11 translate --force 长文真的请求了 AI", bool(sent), str(sent))
-        finally:
-            shutil.rmtree(work45, ignore_errors=True)
+        segs45 = handoff.read_segments(seg_file)
+        joined = "".join(s.tr for s in segs45)
+        check("A11 translate --force 长文不沿用旧译文", "旧译文" not in joined, joined)
+        check(
+            "A11 translate --force 长文真的请求了 AI",
+            sent == ["こんにちは。"],
+            str(sent),
+        )
     finally:
-        shutil.rmtree(tmp45, ignore_errors=True)
+        shutil.rmtree(work45, ignore_errors=True)
 
-    # 5) 端到端:OCR 文本 -> 分段 -> 翻译 -> 展开,每条译文对得上自己的原文
+    # 5) 端到端:OCR 文本 -> 分段 -> 长文拆屏 -> 逐句翻译,每条译文对得上自己的原文
     fd = 0.5
     timed = (
         [(i * fd, "おはよう。") for i in range(4)]
@@ -865,7 +844,10 @@ def check_a11_ocr_chain() -> None:
     table = {"おはよう。": "早上好。", "さようなら。": "再见。", "またね。": "回头见。"}
     tmp3 = Path(harness.scratch(prefix="jpsub_e2e_"))
     try:
-        cache3 = TranslationCache(tmp3 / "c.json")
+        work3 = tmp3 / "e2e_sm1"
+        (work3 / ".jpsub").mkdir(parents=True)
+        seg_file3 = work3 / ".jpsub" / "screens.json"
+        handoff.write_screens(handoff.wrap_segments(segs), seg_file3)
         real = pipeline.ai.translate_texts_parallel
 
         def _ok2(todo, cfg, **kw):
@@ -876,14 +858,12 @@ def check_a11_ocr_chain() -> None:
 
         try:
             pipeline.ai.translate_texts_parallel = _ok2
-            out = pipeline.long_translate(
-                [(s.text, s.text) for s in segs], {}, quiet=True, cache=cache3
+            pipeline.translate(
+                pipeline.TranslateRequest(work=work3, long=True, quiet=True, cfg={})
             )
         finally:
             pipeline.ai.translate_texts_parallel = real
-        for s in segs:
-            s.tr = out[s.text]
-        expanded, _n = pipeline.expand_long_segments(segs, cache3)
+        expanded = handoff.read_segments(seg_file3)
         pairs = [(e.text, e.tr) for e in expanded]
         check(
             "A11 每条译文对应自己的原文",
@@ -900,9 +880,8 @@ def check_a11_ocr_chain() -> None:
 
 
 def check_a10_long_split() -> None:
-    """A10 长文拆句:碎标点不独立成句、无句末标点的整条不丢译文、未译占位不进缓存。"""
+    """A10 长文拆句:碎标点不独立成句、无句末标点的整条不丢译文、占位算未译。"""
     from jpsub import handoff
-    from jpsub.cache import TranslationCache
     from jpsub.segment import Segment
 
     check(
@@ -1053,20 +1032,22 @@ def check_a10_long_split() -> None:
         pipeline.ai.translate_texts_parallel = _ok
         tmp = Path(harness.scratch(prefix="jpsub_long_"))
         try:
-            cache = TranslationCache(tmp / "cache.json")
-            got = pipeline.long_translate([(txt, txt)], {}, quiet=True, cache=cache)
+            got = pipeline.long_translate([(txt, txt)], {}, quiet=True)
             check(
                 "A10 无句末标点的整条保留译文",
                 got[txt] == "就算你这么说我也很为难啊",
                 got[txt],
             )
-            expanded, _n = pipeline.expand_long_segments(
-                [Segment(0.0, 2.0, txt, tr=got[txt])], cache
+            sc = handoff.Screen(
+                0.0, 2.0, [Segment(0.0, 2.0, txt, tr=got[txt])], text=txt
             )
+            n_exp = pipeline.expand_long_screens([sc])
             check(
-                "A10 单句段不被占位覆盖",
-                len(expanded) == 1 and expanded[0].tr == "就算你这么说我也很为难啊",
-                str(expanded),
+                "A10 拆不出句的屏不拆、译文不被占位覆盖",
+                n_exp == 0
+                and len(sc.segments) == 1
+                and sc.segments[0].tr == "就算你这么说我也很为难啊",
+                str(sc.segments),
             )
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -1075,16 +1056,14 @@ def check_a10_long_split() -> None:
         pipeline.ai.translate_texts_parallel = lambda todo, cfg, **kw: {}
         tmp2 = Path(harness.scratch(prefix="jpsub_long_fail_"))
         try:
-            got2 = pipeline.long_translate(
-                [(txt, txt)], {}, quiet=True, cache=TranslationCache(tmp2 / "c.json")
-            )
+            got2 = pipeline.long_translate([(txt, txt)], {}, quiet=True)
             check("A10 整条翻译失败记占位", got2[txt] == f"[[{txt}]]", got2[txt])
         finally:
             shutil.rmtree(tmp2, ignore_errors=True)
     finally:
         pipeline.ai.translate_texts_parallel = orig
 
-    # 调整器自动保存:[[未译]]/[[原句]] 占位不得写进缓存
+    # 调整器自动保存:[[原句]] 占位落盘后仍算未译(续翻会重翻),不是已译
     from jpsub import edit
 
     tmp = Path(harness.scratch(prefix="jpsub_save_"))
@@ -1122,11 +1101,13 @@ def check_a10_long_split() -> None:
             ],
             backup=False,
         )
-        cache3 = TranslationCache(hidden / "cache.json")
         check("A10 保存写回 3 段", n == 3, str(n))
-        check("A10 已译句进缓存", cache3.get("已译句。") == "已译好。")
-        check("A10 [[原句]] 占位不进缓存", cache3.get("未译句。") is None)
-        check("A10 [[原句]] 占位不进缓存", cache3.get("占位句。") is None)
+        after = handoff.read_segments(hidden / "screens.json")
+        check(
+            "A10 保存后占位仍算待翻",
+            handoff.pending_texts(after) == ["未译句。", "占位句。"],
+            str(handoff.pending_texts(after)),
+        )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1563,28 +1544,23 @@ def check_a17_long_explicit_off() -> None:
     (work / ".jpsub").mkdir(parents=True)
     (work / "info.txt").write_text("标签:例のアレ, 人力拓也\n", encoding="utf-8")
     seg_file = work / ".jpsub" / "screens.json"
+    src = "おはよう。こんにちは。"
     handoff.write_segments(
-        [segment.Segment(start=0.0, end=1.0, text="おはよう。こんにちは。", tr="")],
+        [segment.Segment(start=0.0, end=1.0, text=src, tr="")],
         seg_file,
     )
-    orig_long = pipeline.long_translate
     orig_par = pipeline.ai.translate_texts_parallel
     orig_tag = settings.TAG_LONG
-    seen: list[str] = []
-
-    def _fake_long(items, cfg, **kw):
-        seen.append("long")
-        for k, _ in items:
-            if kw.get("on_item"):
-                kw["on_item"](k, "早上好。你好。")
-        return {}
+    seen: list[list[str]] = []
 
     def _fake_plain(todo, cfg, **kw):
-        seen.append("plain")
-        return {k: "译文" for k, _ in todo}
+        seen.append([k for k, _ in todo])
+        d = {k: "译:" + k for k, _ in todo}
+        if kw.get("on_batch"):
+            kw["on_batch"](d)
+        return d
 
     settings.TAG_LONG = {"拓也"}  # 标签命中「人力拓也」
-    pipeline.long_translate = _fake_long
     pipeline.ai.translate_texts_parallel = _fake_plain
     cfg = {"api_base": "http://127.0.0.1:1", "api_key": "k", "model": "m"}
     try:
@@ -1595,8 +1571,21 @@ def check_a17_long_explicit_off() -> None:
         )
         check(
             "A17 显式长文=False 时标签不启用拆句",
-            seen == ["plain"],
+            seen == [[src]],
             str(seen),
+        )
+        after = handoff.read_screens(seg_file)
+        check(
+            "A17 显式长文=False 时屏仍是整条",
+            len(after) == 1
+            and len(after[0].segments) == 1
+            and after[0].segments[0].text == src
+            and after[0].text == src,
+            str([(sc.text, [(g.text, g.tr) for g in sc.segments]) for sc in after]),
+        )
+        # 清掉译文,long 未指定:标签命中 → 先把屏拆成单句,再逐句翻
+        handoff.write_segments(
+            [segment.Segment(start=0.0, end=1.0, text=src, tr="")], seg_file
         )
         seen.clear()
         pipeline.translate(
@@ -1604,12 +1593,17 @@ def check_a17_long_explicit_off() -> None:
         )
         check(
             "A17 未指定长文时按 TAG_LONG 标签启用拆句",
-            seen == ["long"],
+            seen == [["おはよう。", "こんにちは。"]],
             str(seen),
+        )
+        after = handoff.read_screens(seg_file)
+        check(
+            "A17 标签启用长文后屏已拆成单句子项",
+            [g.text for g in after[0].segments] == ["おはよう。", "こんにちは。"],
+            str([g.text for g in after[0].segments]),
         )
     finally:
         settings.TAG_LONG = orig_tag
-        pipeline.long_translate = orig_long
         pipeline.ai.translate_texts_parallel = orig_par
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1652,16 +1646,10 @@ def check_a19_long_paths_by_workflow() -> None:
             len(after) == 1
             and after[0].text is None
             and [g.text for g in after[0].segments] == [src]
-            and after[0].segments[0].tr == "T:第一句。T:第二句。",
+            and after[0].segments[0].tr == "T:" + src,
             str([(sc.text, [(g.text, g.tr) for g in sc.segments]) for sc in after]),
         )
-        # 缓存里恰有单句键时也不拆(否则会被旧单句译文覆盖改写屏结构)
-        from jpsub.cache import TranslationCache
-
-        cache = TranslationCache(pipeline.workdir.WorkDir.at(work).cache)
-        cache.put("第一句。", "S1")
-        cache.put("第二句。", "S2")
-        cache.save()
+        # 视觉整读屏(无 text)整条已译时也不被拆句改写
         handoff.write_screens(
             [handoff.Screen(0.0, 5.0, [segment.Segment(0.0, 5.0, src, tr="整条。")])],
             seg_file,
@@ -1671,7 +1659,7 @@ def check_a19_long_paths_by_workflow() -> None:
         )
         after = handoff.read_screens(seg_file)
         check(
-            "A19 读图+长文:有单句缓存键也不改写视觉整读屏",
+            "A19 读图+长文:已译视觉整读屏不被拆句改写",
             len(after[0].segments) == 1 and after[0].segments[0].tr == "整条。",
             str([(g.text, g.tr) for g in after[0].segments]),
         )
@@ -1691,7 +1679,7 @@ def check_a19_long_paths_by_workflow() -> None:
         check(
             "A19 OCR+长文:带 text 屏照常展开单句段",
             [g.text for g in after[0].segments] == ["第一句。", "第二句。"]
-            and [g.tr for g in after[0].segments] == ["S1", "S2"],
+            and [g.tr for g in after[0].segments] == ["T:第一句。", "T:第二句。"],
             str([(g.text, g.tr) for g in after[0].segments]),
         )
         # OCR 长文产物 + 显式 --no-long 走 finish(run/extract 路径):塌回整条
@@ -1920,47 +1908,45 @@ def check_a19_selected_only_crop1_filter() -> None:
     check("a19 无预设1时安全", pipeline.is_full_frame_crop("whatever") is False)
 
 
-def check_a20_translate_cache_backfill_saved() -> None:
-    """段上缺 tr 但翻译缓存里全有:回填后即使没有待翻句也要写回 screens.json。"""
+def check_a20_long_keeps_translated_whole_screen() -> None:
+    """长文模式对已译整条屏不拆句(整条译文对应不到单句,拆了等于丢译文):
+    不发 AI 请求、译文保持;要拆开重翻用 --force。"""
     from jpsub import handoff, segment
-    from jpsub.cache import TranslationCache
 
-    tmp = Path(harness.scratch(prefix="jpsub_pipeline_backfill_"))
-    work = tmp / "backfill_sm1"
+    tmp = Path(harness.scratch(prefix="jpsub_pipeline_long_keep_"))
+    work = tmp / "long_keep_sm1"
     hidden = work / ".jpsub"
     hidden.mkdir(parents=True)
     seg_file = hidden / "screens.json"
+    src = "第一句。第二句。"
     handoff.write_screens(
         [
             handoff.Screen(
                 0.0,
                 2.0,
-                [
-                    segment.Segment(0.0, 1.0, "あ"),
-                    segment.Segment(1.0, 2.0, "い"),
-                ],
-                text=None,
+                [segment.Segment(0.0, 2.0, src, tr="整条译文。")],
+                text=src,
             )
         ],
         seg_file,
     )
-    c = TranslationCache(hidden / "cache.json")
-    c.put("あ", "啊")
-    c.put("い", "咦")
-    c.save()
     orig = pipeline.ai.translate_texts_parallel
 
     def boom(*a, **k):
-        raise AssertionError("缓存命中时不该发请求")
+        raise AssertionError("整条已译且长文不拆句时不该发请求")
 
     pipeline.ai.translate_texts_parallel = boom
     try:
-        pipeline.translate(pipeline.TranslateRequest(work=work, quiet=True))
-        flat = handoff.flatten(handoff.read_screens(seg_file))
+        pipeline.translate(
+            pipeline.TranslateRequest(work=work, long=True, quiet=True, cfg={})
+        )
+        after = handoff.read_screens(seg_file)
         check(
-            "A20 无待翻句时缓存回填译文仍落盘",
-            [s.tr for s in flat] == ["啊", "咦"],
-            str([s.tr for s in flat]),
+            "A20 已译整条屏长文不拆句、译文保持",
+            len(after) == 1
+            and [g.text for g in after[0].segments] == [src]
+            and after[0].segments[0].tr == "整条译文。",
+            str([(g.text, g.tr) for g in after[0].segments]),
         )
     finally:
         pipeline.ai.translate_texts_parallel = orig
@@ -1987,7 +1973,7 @@ def main() -> int:
         check_a18_long_off_uses_whole_screen_text,
         check_a19_long_paths_by_workflow,
         check_a19_selected_only_crop1_filter,
-        check_a20_translate_cache_backfill_saved,
+        check_a20_long_keeps_translated_whole_screen,
         check_a7_suite,
     ):
         try:

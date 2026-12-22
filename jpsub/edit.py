@@ -25,18 +25,11 @@ from .frames import video_duration
 def _read_rows(work: Path) -> list[dict]:
     """读 .jpsub/screens.json 的子项为行列表,按时间排序;未译段显示占位标记。
 
-    另附 sents(长文切句+缓存单句译文),供页面勾「长文」时展开显示:只给带整屏
-    原文(屏 text)的 OCR 屏。视觉整读屏的子项就是模型按句拆好的字幕,长文模式
-    也直接用 screens.json 的子项,不再按缓存单句键另拆一遍(视觉整读只把整条原文
-    →整条译文写缓存,另拆会每句都显示 [[原句]] 占位)。"""
+    另附 sents(长文切句),供页面勾「长文」时展开显示:只给带整屏原文(屏 text)
+    的 OCR 屏。单句译文是空的——没有独立翻译缓存,长文单句要翻译后才是 screens.json
+    的子项。视觉整读屏的子项就是模型按句拆好的字幕,不再另拆一遍。"""
     wd = workdir.WorkDir.at(work)
     screens = handoff.read_screens(wd.screens)
-    cache = None
-    cp = wd.cache
-    if cp.exists():
-        from .cache import TranslationCache
-
-        cache = TranslationCache(cp)
     rows = []
     for sc in screens:
         for s in sc.segments:
@@ -44,9 +37,7 @@ def _read_rows(work: Path) -> list[dict]:
             parts = handoff.merge_short_sents(handoff.split_sents(src))
             unt = not s.tr or handoff.is_bad_tr(s.tr, src)
             sents = (
-                [{"s": p, "t": cache.get(p) or ""} for p in parts]
-                if cache is not None and sc.text and len(parts) > 1
-                else []
+                [{"s": p, "t": ""} for p in parts] if sc.text and len(parts) > 1 else []
             )
             rows.append(
                 {
@@ -74,7 +65,6 @@ def _save_rows(
     from .segment import Segment
 
     wd = workdir.WorkDir.at(work)
-    cache = None
     segs: list[Segment] = []
     bad = 0  # 时间无法解析的行数:全部丢光时整份会被写空,必须报错而不是静默成功
     for idx, r in enumerate(rows, 1):
@@ -99,20 +89,11 @@ def _save_rows(
         # 原文留空就写空(不再用 `src or t` 兜底):那样会把「只填译文」的新增行写成
         # 原文=译文,原文被污染后翻译/校对都当它有日文原文。
         segs.append(Segment(start, end, src, tr=t))
-        # 长文拆分句:译文进缓存,长文续翻直接复用。页面展开态会自动保存,
-        # 没句译文的行 text 就是 [[原句]] 占位——占位不是译文,绝不能进缓存。
-        if r.get("long") and src and not handoff.is_bad_tr(t, src):
-            from .cache import TranslationCache
-
-            cache = cache or TranslationCache(wd.cache)
-            cache.put(src, t)
     if bad and not segs:
         # 一行都没解析出来:多半是请求体被截断/老版本页面。此时落盘等于清空
         # screens.json,直接报错让前端提示,不要拿空列表覆盖用户数据。
         raise ValueError(f"{bad} 行时间无法解析,未保存")
     segs.sort(key=lambda s: s.start)
-    if cache is not None:
-        cache.save()
     sp = wd.screens
     if backup:
         wd.backup(sp, name=name)  # 覆盖前备份(自动保存不建)
@@ -359,17 +340,10 @@ def _h_save(req: webapp.Request) -> None:
 
 
 def _h_unt(req: webapp.Request) -> None:
-    # 标为未译:删除缓存里的旧译文,之后主页「续翻」按钮只会重翻这句;
-    # 段落内容由客户端标脏后自动保存落盘
+    # 标为未译:译文置空/占位由客户端标脏后自动保存落盘,之后主页「续翻」只重翻这句
+    # (续翻判据只看 screens.json 子项有没有 tr,服务端无需额外动作)
     try:
-        b = req.json()
-        rows = b["rows"]
-        i = int(b["i"])
-        from .cache import TranslationCache
-
-        cache = TranslationCache(req.app.work.cache)
-        cache.remove(str(rows[i].get("src", "")))
-        cache.save()
+        req.json()  # 校验请求体是合法 JSON;内容由前端标脏后随自动保存写回
         req.send_json({"ok": True})
     except Exception as e:  # noqa: BLE001
         req.send_json({"ok": False, "err": webapp.short_err(e)})
@@ -386,7 +360,7 @@ def _h_translate(req: webapp.Request) -> None:
         force=bool(b.get("force")),
     )
     # tr_busy 由 _tr_worker 置位,线程真正跑起来前的窗口期能挤进第二个请求,
-    # 双击「续翻」就会有两个 translate 并发写 cache.json/screens.json
+    # 双击「续翻」就会有两个 translate 并发写 screens.json
     with req.app.tr_lock:
         if req.app.tr_busy:
             req.send_json({"ok": False, "err": "已有翻译任务在进行"})

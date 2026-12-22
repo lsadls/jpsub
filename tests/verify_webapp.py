@@ -294,7 +294,7 @@ def build_edit(tmp: Path):
     work = tmp / "golden_case_sm99999"
     (work / ".jpsub").mkdir(parents=True, exist_ok=True)
     fixture = ROOT / "tests" / "fixtures" / "pipeline_golden"
-    for f in ("screens.json", "cache.json", "style.json"):
+    for f in ("screens.json", "style.json"):
         (work / ".jpsub" / f).write_bytes((fixture / f).read_bytes())
     (work / "info.txt").write_text(
         (fixture / "info.txt").read_text(encoding="utf-8"), encoding="utf-8"
@@ -684,7 +684,6 @@ def check_edit_long_sents() -> None:
     """编辑页长文展开:sents 只给带整屏 text 的 OCR 屏,视觉整读屏直接用子项。"""
     from jpsub import edit as edit_mod
     from jpsub import handoff, segment, workdir
-    from jpsub.cache import TranslationCache
 
     tmp = Path(harness.scratch(prefix="webapp-edit-sents-"))
     try:
@@ -709,11 +708,6 @@ def check_edit_long_sents() -> None:
                 ),
             ]
         )
-        cache = TranslationCache(wd.cache)
-        cache.put(src, tr)  # 视觉整读只写整条键
-        cache.put("最初の句。", "第一句。")
-        cache.put("次の句。", "第二句。")
-        cache.save()
         rows = edit_mod._read_rows(work)
         check(
             "编辑长文视觉整读屏不另拆 sents(直接用 screens.json 子项)",
@@ -721,8 +715,9 @@ def check_edit_long_sents() -> None:
             str(rows[0]),
         )
         check(
-            "编辑长文 OCR 屏 sents 来自缓存单句译文",
-            [s["t"] for s in rows[1]["sents"]] == ["第一句。", "第二句。"],
+            "编辑长文 OCR 屏 sents 是拆句占位(译文待翻,无独立缓存)",
+            [s["s"] for s in rows[1]["sents"]] == ["最初の句。", "次の句。"]
+            and all(s["t"] == "" for s in rows[1]["sents"]),
             str(rows[1]["sents"]),
         )
     finally:

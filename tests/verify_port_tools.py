@@ -19,7 +19,6 @@ os.environ.setdefault("HOME", harness.scratch(prefix="jpsub-verify-"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from jpsub import ai, aiassist, cli, handoff, settings, subtitle
-from jpsub.cache import TranslationCache
 from jpsub.segment import Segment
 
 PASS: list[str] = []
@@ -294,14 +293,10 @@ def test_resume_skips_done() -> None:
     failed = [k for k, v in r1.items() if handoff.is_untranslated(v)]
     check("A11", failed == ["句3", "句4"], f"失败={failed}")
 
-    cache = TranslationCache(tmpdir() / "c.json")
-    for k, v in r1.items():
-        if not handoff.is_untranslated(v):
-            cache.put(k, v)
     segs = [Segment(0, 1, s) for s in srcs]
     for s in segs:
-        s.tr = cache.get(s.text)
-    todo = handoff.pending_texts(segs, cache)
+        s.tr = r1.get(s.text) or ""
+    todo = handoff.pending_texts(segs)
     check("A11", todo == ["句3", "句4"], f"续翻待办={todo}")
 
     calls.clear()

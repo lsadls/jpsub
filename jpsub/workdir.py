@@ -202,10 +202,6 @@ class WorkDir:
         return self.root / HIDDEN_DIR
 
     @property
-    def cache(self) -> Path:
-        return self.hidden / "cache.json"
-
-    @property
     def comment(self) -> Path:
         return self.hidden / "comment.txt"
 
@@ -219,7 +215,7 @@ class WorkDir:
 
     @property
     def vision_cache(self) -> Path:
-        """视觉整读缓存:帧名 -> [原文, 译文](--vision 工作流用)。"""
+        """视觉整读缓存:帧内容指纹 -> [[原文, 译文], ...](--vision 工作流用)。"""
         return self.hidden / "vision-cache.json"
 
     @property

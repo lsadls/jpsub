@@ -117,11 +117,11 @@ def check_timeline() -> str:
     segs = segment.build_segments(timed, frame_dur=frame_dur)
     assert segs and segs[0].start == 0, segs[:1]
 
-    class Cache:
-        def get(self, _p):
-            return "译文"
+    from jpsub import handoff
 
-    expanded, _ = pipeline.expand_long_segments(segs, Cache())
+    screens = [handoff.Screen(s.start, s.end, [s], text=s.text) for s in segs]
+    pipeline.expand_long_screens(screens)
+    expanded = handoff.flatten(screens)
     starts = [round(s.start, 3) for s in expanded]
     assert starts[0] == 0, starts[:3]
     assert all(b > a for a, b in itertools.pairwise(starts)), "段起点未严格递增"

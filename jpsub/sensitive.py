@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import json
 import shutil
 import tempfile
 from pathlib import Path
@@ -486,14 +485,12 @@ def segments_from_frames(video: Path, work: Path, engine, quiet: bool) -> list:
 def ocr_frame_dur(work: Path) -> float:
     """OCR 抽帧间隔(秒):段边界最多比真实画面晚/早一帧。
 
-    读工作目录 OCR 缓存的抽帧几何(`.jpsub/ocr-cache.json` 的 `__meta__.geom.fps`,
-    改过 --fps 时缓存会整批作废并重写),读不到就用 settings.FPS。"""
-    path = workdir.WorkDir.at(work).ocr_cache
+    读 screens.json 顶层的 fps(识别时写入的抽帧参数),读不到就用 settings.FPS。
+    这个事实来自权威数据,不来自缓存:缓存可删可作废,删了打码余量不能变。"""
+    fps = 0.0
     try:
-        meta = json.loads(path.read_text(encoding="utf-8")).get("__meta__") or {}
-        geom = meta.get("geom") or {}
-        fps = float(geom.get("fps") or 0) if isinstance(geom, dict) else 0.0
-    except OSError, ValueError, TypeError, AttributeError:
+        fps = handoff.read_fps(workdir.WorkDir.at(work).screens) or 0.0
+    except OSError, ValueError, TypeError:
         fps = 0.0
     if fps <= 0:
         try:

@@ -378,7 +378,7 @@ def build_edit(tmp: Path):
     work = tmp / "golden_case_sm99999"
     (work / ".jpsub").mkdir(parents=True, exist_ok=True)
     fixture = ROOT / "tests" / "fixtures" / "pipeline_golden"
-    for f in ("screens.json", "cache.json", "style.json"):
+    for f in ("screens.json", "style.json"):
         (work / ".jpsub" / f).write_bytes((fixture / f).read_bytes())
     (work / "info.txt").write_text(
         (fixture / "info.txt").read_text(encoding="utf-8"), encoding="utf-8"

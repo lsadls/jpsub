@@ -125,7 +125,6 @@ def check_crosslinks() -> None:
                     or token
                     in {
                         "screens.json",
-                        "cache.json",
                         "masks.json",
                         ".env",
                         "WorkDir",

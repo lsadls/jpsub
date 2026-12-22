@@ -249,17 +249,10 @@ def _scan_output(root: Path) -> list[dict]:
         unt = 0
         if work.is_dir():
             wd = workdir.WorkDir.at(work)
-            from .cache import TranslationCache
-
             try:
                 segs = handoff.read_segments(wd.screens)
-                cache = TranslationCache(wd.cache)
                 unt = sum(
-                    1
-                    for s in segs
-                    if s.text
-                    and handoff.is_bad_tr(s.tr or "", s.text)
-                    and cache.get(s.text) is None
+                    1 for s in segs if s.text and handoff.is_bad_tr(s.tr or "", s.text)
                 )
             except Exception:  # noqa: BLE001
                 unt = 0
@@ -272,7 +265,7 @@ def _scan_output(root: Path) -> list[dict]:
 
 def _scan_output_cached(home: Home) -> list[dict]:
     """带缓存的扫描:用轻量 mtime 签名判断目录树是否变化,未变直接复用上次结果,
-    避免每 3 秒轮询都重读全部工作目录的 screens/cache 导致 /list 卡顿。"""
+    避免每 3 秒轮询都重读全部工作目录的 screens 等文件导致 /list 卡顿。"""
     root = home.root
     sig = []
     for base in (root, root / workdir.ARCHIVE_DIR):
@@ -288,10 +281,8 @@ def _scan_output_cached(home: Home) -> list[dict]:
             if p.is_dir():
                 for f in (
                     "screens.json",
-                    "cache.json",
                     "crop.json",
                     workdir.HIDDEN_DIR + "/screens.json",
-                    workdir.HIDDEN_DIR + "/cache.json",
                     workdir.HIDDEN_DIR + "/crop.json",
                 ):
                     fp = p / f

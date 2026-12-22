@@ -7,7 +7,7 @@
 - 失败的往返不留对话历史(不错答示范、不涨 token);
 - 分批仍在同一对话里(系统提示词只发一次),历史批次的原图换成占位文本;
 - VISION_CONCURRENCY>1 时按顺序切段、各自一个对话并行,结果仍按帧序;
-- 逐帧译文能贴回合并后的段;缓存按模型/抽帧几何失效,无字帧记「已读」。
+- 逐帧译文能贴回合并后的段;缓存按模型/读图上下文失效,键是帧内容指纹,无字帧记「已读」。
 
 运行:``.venv/bin/python tests/verify_vision.py``;全部通过时退出码 0。
 """
@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT))
 
 from PIL import Image, ImageDraw
 
-from jpsub import pipeline, settings, vision
+from jpsub import frames, pipeline, settings, vision
 
 _passed = 0
 _failed = 0
@@ -575,7 +575,7 @@ def test_batch_fallback(tmp: Path) -> None:
 
 def test_cache(tmp: Path) -> None:
     p = tmp / "vision-cache.json"
-    meta = vision.cache_meta({"model": "vl"}, {"fps": 2.0})
+    meta = vision.cache_meta({"model": "vl"})
     vision.save_cache(p, {"frame_000001.jpg": [["あ", "啊"]]}, meta)
     check(
         "缓存读回",
@@ -601,13 +601,11 @@ def test_cache(tmp: Path) -> None:
     check("--force 清空缓存", vision.load_cache(p, True, meta) == {})
     check(
         "换模型缓存失效",
-        vision.load_cache(p, False, vision.cache_meta({"model": "x"}, {"fps": 2.0}))
-        == {},
+        vision.load_cache(p, False, vision.cache_meta({"model": "x"})) == {},
     )
     check(
-        "换抽帧几何缓存失效",
-        vision.load_cache(p, False, vision.cache_meta({"model": "vl"}, {"fps": 1.0}))
-        == {},
+        "换读图上下文缓存失效",
+        vision.load_cache(p, False, vision.cache_meta({"model": "vl"}, "ctx-b")) == {},
     )
     bad = tmp / "bad.json"
     bad.write_text("{not json", encoding="utf-8")
@@ -624,18 +622,15 @@ def test_vision_segments_from_cache(tmp: Path) -> None:
     wd.screens.parent.mkdir(parents=True, exist_ok=True)
     spans = [(0, 1, 1), (2, 3, 3), (4, 5, 5)]
     key_idx = [k for _, _, k in spans]
-    keys = [paths[k] for k in key_idx]
-    meta = vision.cache_meta(
-        {"model": settings.MODEL},
-        {"crop": str(settings.CROP), "fps": settings.FPS, "start": None, "end": None},
-    )
+    keys = [frames.frame_key(paths[k]) for k in key_idx]
+    meta = vision.cache_meta({"model": settings.MODEL})
     vision.save_cache(
         wd.vision_cache,
         # 第 3 帧模型只给了原文、没给译文:段文本还在,译文留给文本翻译兜底
         {
-            keys[0].name: [["あ", "啊"]],
-            keys[1].name: [["い", "咦"]],
-            keys[2].name: [["う", ""]],
+            keys[0]: [["あ", "啊"]],
+            keys[1]: [["い", "咦"]],
+            keys[2]: [["う", ""]],
         },
         meta,
     )
@@ -661,6 +656,8 @@ def test_vision_segments_from_cache(tmp: Path) -> None:
     import jpsub.ai as ai_mod
 
     old_chat = ai_mod.chat
+    old_ctx = vision.context_key
+    vision.context_key = lambda **kw: ""
     ai_mod.chat = boom
     try:
         req = pipeline.ExtractRequest(
@@ -674,6 +671,7 @@ def test_vision_segments_from_cache(tmp: Path) -> None:
     finally:
         pipeline.select_keyframes, frames_mod.extract_frames = old_sel, old_frame
         ai_mod.chat = old_chat
+        vision.context_key = old_ctx
     check("缓存命中不出网", boom_calls == [], str(boom_calls))
     check(
         "段数与关键帧跨度一致",
@@ -715,15 +713,12 @@ def test_multi_sentence_frame(tmp: Path) -> None:
     wd = pipeline.workdir.WorkDir.at(work)
     wd.screens.parent.mkdir(parents=True, exist_ok=True)
     spans = [(0, 0, 0), (1, 1, 1)]
-    meta = vision.cache_meta(
-        {"model": settings.MODEL},
-        {"crop": str(settings.CROP), "fps": settings.FPS, "start": None, "end": None},
-    )
+    meta = vision.cache_meta({"model": settings.MODEL})
     vision.save_cache(
         wd.vision_cache,
         {
-            paths[0].name: [["あ", "啊"], ["い", "咦"]],
-            paths[1].name: [["い", "咦"]],
+            frames.frame_key(paths[0]): [["あ", "啊"], ["い", "咦"]],
+            frames.frame_key(paths[1]): [["い", "咦"]],
         },
         meta,
     )
@@ -737,6 +732,8 @@ def test_multi_sentence_frame(tmp: Path) -> None:
 
     ai_mod.chat = _no_ai
     old_sel, old_frame = pipeline.select_keyframes, frames_mod.extract_frames
+    old_ctx = vision.context_key
+    vision.context_key = lambda **kw: ""
     pipeline.select_keyframes = lambda req, d, quiet: (
         [p for p in paths],
         spans,
@@ -758,6 +755,7 @@ def test_multi_sentence_frame(tmp: Path) -> None:
     finally:
         pipeline.select_keyframes, frames_mod.extract_frames = old_sel, old_frame
         ai_mod.chat = old_chat
+        vision.context_key = old_ctx
     check(
         "同帧两句拆成两段",
         [s.text for s in segs] == ["あ", "い"],
@@ -801,16 +799,13 @@ def test_repeated_page_merged(tmp: Path) -> None:
     wd = pipeline.workdir.WorkDir.at(work)
     wd.screens.parent.mkdir(parents=True, exist_ok=True)
     spans = [(0, 1, 1), (2, 2, 2)]
-    meta = vision.cache_meta(
-        {"model": settings.MODEL},
-        {"crop": str(settings.CROP), "fps": settings.FPS, "start": None, "end": None},
-    )
+    meta = vision.cache_meta({"model": settings.MODEL})
     vision.save_cache(
         wd.vision_cache,
         {
-            paths[1].name: [["あ", "啊"], ["い", "咦"]],
+            frames.frame_key(paths[1]): [["あ", "啊"], ["い", "咦"]],
             # 后一段是同一页的重复关键帧,首句只带原文没带译文
-            paths[2].name: [["あ", ""], ["い", "咦"]],
+            frames.frame_key(paths[2]): [["あ", ""], ["い", "咦"]],
         },
         meta,
     )
@@ -824,6 +819,8 @@ def test_repeated_page_merged(tmp: Path) -> None:
 
     ai_mod.chat = _no_ai
     old_sel, old_frame = pipeline.select_keyframes, frames_mod.extract_frames
+    old_ctx = vision.context_key
+    vision.context_key = lambda **kw: ""
     pipeline.select_keyframes = lambda req, d, quiet: (
         [p for p in paths],
         spans,
@@ -845,6 +842,7 @@ def test_repeated_page_merged(tmp: Path) -> None:
     finally:
         pipeline.select_keyframes, frames_mod.extract_frames = old_sel, old_frame
         ai_mod.chat = old_chat
+        vision.context_key = old_ctx
     check(
         "重复页并入一屏且区间延到后段末尾",
         [(round(sc.start, 2), round(sc.end, 2)) for sc in screens] == [(0.0, 1.5)],
@@ -873,10 +871,7 @@ def test_vision_segments_flush(tmp: Path) -> None:
     wd.screens.parent.mkdir(parents=True, exist_ok=True)
     spans = [(0, 0, 0), (1, 1, 1)]
     cfg = {"model": f"{settings.MODEL}", "api_key": "k", "api_base": "u"}
-    meta = vision.cache_meta(
-        cfg,
-        {"crop": str(settings.CROP), "fps": settings.FPS, "start": None, "end": None},
-    )
+    meta = vision.cache_meta(cfg)
     chat, _ = _fake_chat([1], ["S:あ\nT:啊\nS:い\nT:咦\n\n0"])
     import jpsub.frames as frames_mod
 
@@ -885,6 +880,8 @@ def test_vision_segments_flush(tmp: Path) -> None:
         pipeline.select_keyframes,
         frames_mod.extract_frames,
     )
+    old_ctx = vision.context_key
+    vision.context_key = lambda **kw: ""
     vision.ai.chat = chat
     pipeline.select_keyframes = lambda req, d, quiet: (
         [p for p in paths],
@@ -911,11 +908,12 @@ def test_vision_segments_flush(tmp: Path) -> None:
             old_sel,
             old_frame,
         )
+        vision.context_key = old_ctx
     back = vision.load_cache(wd.vision_cache, False, meta)
     check(
         "落盘缓存是逐帧句对列表(多句帧两项、无字帧空列表)",
-        back.get(paths[0].name) == [["あ", "啊"], ["い", "咦"]]
-        and back.get(paths[1].name) == [],
+        back.get(frames.frame_key(paths[0])) == [["あ", "啊"], ["い", "咦"]]
+        and back.get(frames.frame_key(paths[1])) == [],
         str(back),
     )
 
@@ -953,7 +951,8 @@ def test_screen_written(tmp: Path) -> None:
                     "end": 1.0,
                     "segments": [{"start": 0.25, "end": 1.0, "text": "い", "tr": "咦"}],
                 },
-            ]
+            ],
+            "fps": settings.FPS,
         },
         wd.screens.read_text(encoding="utf-8"),
     )

@@ -118,7 +118,6 @@ def check_interface() -> None:
         "stem",
         "hidden",
         "screens",
-        "cache",
         "comment",
         "masks",
         "ocr_cache",
@@ -218,7 +217,6 @@ REMOVED = {
         "hidden_dir",
         "seg_path",
         "orig_path",
-        "cache_path",
         "comment_path",
         "masks_path",
         "ocr_cache_path",
@@ -363,7 +361,6 @@ def check_golden() -> None:
                 "item_stem": wd.name,
                 "hidden_dir": rel(wd.hidden),
                 "screens_path": rel(wd.screens),
-                "cache_path": rel(wd.cache),
                 "comment_path": rel(wd.comment),
                 "masks_path": rel(wd.masks),
                 "ocr_cache_path": rel(wd.ocr_cache),
@@ -834,7 +831,7 @@ def check_smoke() -> None:
         work = out / "条目_sm12345"
         (work / ".jpsub").mkdir(parents=True)
         fx = ROOT / "tests" / "fixtures" / "pipeline_golden"
-        for f in ("screens.json", "cache.json", "style.json"):
+        for f in ("screens.json", "style.json"):
             (work / ".jpsub" / f).write_bytes((fx / f).read_bytes())
         (work / "info.txt").write_text("标签:动画\n", encoding="utf-8")
         (work / "条目_sm12345.mp4").write_bytes(

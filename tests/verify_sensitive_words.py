@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import json
 import shutil
 import subprocess
 import sys
@@ -538,18 +537,17 @@ def check_long_screen_window() -> None:
         sensitive.settings.FPS = 2.0  # 显式固定,不依赖用户 .env 的 FPS
         try:
             check(
-                "A9 没有 OCR 缓存时余量退回 settings.FPS",
+                "A9 screens.json 没记 fps 时余量退回 settings.FPS",
                 abs(sensitive.ocr_frame_dur(tmp) - 0.5) < 1e-9,
                 str(sensitive.ocr_frame_dur(tmp)),
             )
         finally:
             sensitive.settings.FPS = saved_fps
-        wd.ocr_cache.write_text(
-            json.dumps({"__meta__": {"geom": {"fps": 1.0}}}, ensure_ascii=False),
-            encoding="utf-8",
+        handoff.write_screens(
+            [handoff.Screen(15.0, 53.5, segs, text="一二三")], wd.screens, fps=1.0
         )
         check(
-            "A9 余量取缓存里的抽帧间隔",
+            "A9 余量取 screens.json 里的抽帧间隔",
             sensitive.ocr_frame_dur(tmp) == 1.0,
             str(sensitive.ocr_frame_dur(tmp)),
         )

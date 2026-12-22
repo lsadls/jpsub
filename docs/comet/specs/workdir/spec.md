@@ -38,7 +38,7 @@ Acceptance: A1
 
 - `hidden` = `<root>/.jpsub`
 - `segments` = `hidden/segments.json`，`segments_orig` = `hidden/segments.orig.json`
-- `cache` = `hidden/cache.json`，`comment` = `hidden/comment.txt`
+- `comment` = `hidden/comment.txt`
 - `masks` = `hidden/masks.json`，`ocr_cache` = `hidden/ocr-cache.json`
 - `crop_file` = `hidden/crop.json`，`style` = `hidden/style.json`
 - `backups` = `hidden/backup`

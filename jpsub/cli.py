@@ -9,7 +9,6 @@ import sys
 from pathlib import Path
 
 from . import ai, handoff, pipeline, settings, split, utils, workdir
-from .cache import TranslationCache
 
 
 def parse_time(s: str) -> float:
@@ -94,12 +93,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             type=int,
             default=settings.MAX_RUN,
             help="停顿触发:连续变化超过这么多帧未停则强制识别",
-        )
-        a.add_argument(
-            "--cache",
-            type=Path,
-            default=None,
-            help="翻译缓存路径(默认 <工作目录>/cache.json,按视频隔离)",
         )
         a.add_argument(
             "--ocr-boost",
@@ -216,9 +209,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="输出必剪 .bcc(JSON)而不是 .ass(不做自动折行)",
     )
-    r.add_argument(
-        "--cache", type=Path, default=None, help="默认 <工作目录>/cache.json"
-    )
     add_style(r)
 
     u = sub.add_parser("run", help="extract,若有译文则顺带 render")
@@ -254,9 +244,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     s = sub.add_parser("status", help="查看工作目录进度")
     s.add_argument("work", type=Path)
-    s.add_argument(
-        "--cache", type=Path, default=None, help="默认 <工作目录>/cache.json"
-    )
 
     ar = sub.add_parser(
         "archive", help="归档工作目录:删顶层视频,其余工作文件移到 output/archive/"
@@ -287,9 +274,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         dest="long",
         help="把每条原文按「。」拆成单句逐句翻译后拼回,单句有问题不连累整条;"
         "--no-long 显式关闭(压过 settings.TAG_LONG 标签自动启用)",
-    )
-    t.add_argument(
-        "--cache", type=Path, default=None, help="默认 <工作目录>/cache.json"
     )
     add_api(t)
 
@@ -740,7 +724,6 @@ def _extract_request(args) -> pipeline.ExtractRequest:
         diff_threshold=getattr(args, "diff_threshold", settings.DIFF_THRESHOLD),
         settle_frames=getattr(args, "settle_frames", settings.SETTLE_FRAMES),
         max_run=getattr(args, "max_run", settings.MAX_RUN),
-        cache=getattr(args, "cache", None),
         quiet=getattr(args, "batch", False),
         vision=_workflow(args, crop) == "vision",
         api_base=getattr(args, "api_base", None),
@@ -760,7 +743,6 @@ def _translate_request(args) -> pipeline.TranslateRequest:
         api_base=getattr(args, "api_base", None),
         api_key=getattr(args, "api_key", None),
         model=getattr(args, "model", None),
-        cache=getattr(args, "cache", None),
         force=getattr(args, "force", False),
         long=getattr(args, "long", None),
         comment=getattr(args, "comment", None),
@@ -780,7 +762,6 @@ def _render_request(args) -> pipeline.RenderRequest:
         work=args.work,
         output=getattr(args, "output", None),
         bcc=getattr(args, "bcc", False),
-        cache=getattr(args, "cache", None),
         font=getattr(args, "font", settings.FONT),
         font_size=getattr(args, "font_size", settings.FONT_SIZE),
         quiet=getattr(args, "batch", False),
@@ -1019,9 +1000,8 @@ def _status(args) -> None:
         segs = handoff.read_segments(wd.screens)
     except FileNotFoundError:
         raise SystemExit(f"错误:找不到 {wd.screens}") from None
-    cache = TranslationCache(args.cache or workdir.WorkDir.at(work).cache)
     total = len({s.text for s in segs if s.text})
-    missing = len(handoff.pending_texts(segs, cache))
+    missing = len(handoff.pending_texts(segs))
     print(
         f"段数:{len(segs)}  唯一句:{total}  已有译文:{total - missing}  待翻译:{missing}"
     )

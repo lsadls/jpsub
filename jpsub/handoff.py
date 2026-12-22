@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import utils
-from .cache import TranslationCache
 from .segment import Segment
 
 
@@ -424,12 +423,31 @@ class Screen:
     text: str | None = None
 
 
-def write_screens(screens: list[Screen], path: Path) -> None:
+def read_fps(path: Path) -> float | None:
+    """读 screens.json 顶层的抽帧间隔 fps(识别时写入);文件不存在/坏/没有则 None。"""
+    try:
+        fps = json.loads(Path(path).read_text(encoding="utf-8")).get("fps")
+    except OSError, ValueError, TypeError, AttributeError:
+        return None
+    try:
+        v = float(fps)
+    except TypeError, ValueError:
+        return None
+    return v if v > 0 else None
+
+
+def write_screens(
+    screens: list[Screen], path: Path, *, fps: float | None = None
+) -> None:
     """写屏结构 JSON:{"screens": [{"start", "end", "text"?, "segments": [...]}]}。
 
-    子项按开始时间稳定排序(显示顺序只由时间决定);原子写。"""
+    子项按开始时间稳定排序(显示顺序只由时间决定);原子写。
+    顶层 `fps` 是本次识别用的抽帧间隔(打码时间余量要按它算):不传时保留旧文件
+    里的值,所以写回译文/拆句的调用方不必各自记着带。"""
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = {
+    fps_val = fps if fps is not None else read_fps(path)
+    data: dict = {
         "screens": [
             {
                 "start": sc.start,
@@ -448,6 +466,8 @@ def write_screens(screens: list[Screen], path: Path) -> None:
             for sc in screens
         ]
     }
+    if fps_val:
+        data["fps"] = fps_val
     utils.atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=1))
 
 
@@ -584,9 +604,11 @@ def is_symbol_only(text: str) -> bool:
     )
 
 
-def pending_texts(segments: list[Segment], cache: TranslationCache) -> list[str]:
-    """全局去重、且还没有译文的原文(段上无 tr 且缓存未命中),保持首次出现顺序。
-    纯符号原文(如「!!」)不送翻,直接按原样记为译文。"""
+def pending_texts(segments: list[Segment]) -> list[str]:
+    """全局去重、且还没有译文的原文(子项上没有有效 tr),保持首次出现顺序。
+
+    判据只看权威数据(screens.json 的子项 tr):没有独立翻译缓存,「谁待翻」就只
+    取决于 screens.json。纯符号原文(如「!!」)不送翻,直接按原样记为译文。"""
     seen: list[str] = []
     for s in segments:
         if not s.text:
@@ -596,23 +618,20 @@ def pending_texts(segments: list[Segment], cache: TranslationCache) -> list[str]
         if is_symbol_only(s.text):
             s.tr = s.text  # 符号串原样通过,不算未译
             continue
-        if s.text not in seen and cache.get(s.text) is None:
+        if s.text not in seen:
             seen.append(s.text)
     return seen
 
 
-def resolve(segments: list[Segment], cache: TranslationCache) -> list[str]:
-    """按段序返回每段译文(空串=无译文,渲染时跳过)。优先段上快照的 tr
-    (用户在调整器里编辑后最新),其次翻译缓存;只跳过空/[[原句]]占位,
+def resolve(segments: list[Segment]) -> list[str]:
+    """按段序返回每段译文(空串=无译文,渲染时跳过)。只认段上的 tr——它是唯一
+    译文来源(译文编辑器改的也是它);只跳过空/[[原句]]占位,
     混入拒绝语的译文照常渲染(是否重翻是翻译侧的事,渲染侧不负责丢弃)。
     必须与段一一对应,不能用原文文本做字典键:重复原文段会被后段覆盖,
     渲染出张冠李戴的字幕。"""
     out: list[str] = []
     for s in segments:
-        cand = ""
-        for c in (s.tr, cache.get(s.text)):
-            if c and not is_untranslated(c) and not has_own_placeholder(c, s.text):
-                cand = c
-                break
-        out.append(cand)
+        c = s.tr or ""
+        ok = c and not is_untranslated(c) and not has_own_placeholder(c, s.text)
+        out.append(c if ok else "")
     return out

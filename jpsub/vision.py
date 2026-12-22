@@ -33,6 +33,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import re
@@ -633,22 +634,58 @@ def read_translate(
 _NONE = "\x00"
 
 
-def cache_meta(cfg: dict | None, geom: dict | None = None) -> dict:
-    """缓存元数据:换模型/换抽帧几何都会让旧结果失效。
+def context_key(
+    *,
+    comment: str | None = None,
+    glossary: dict[str, str] | None = None,
+    prompt_file: str | None = None,
+    src_lang: str | None = None,
+    to_lang: str | None = None,
+    tags: str | None = None,
+    long: bool = False,
+) -> str:
+    """读图上下文指纹:实际系统提示词(翻译规则 + 读图契约 + 背景 + 术语)与长文模式。
 
-    与 OCR 缓存同理:帧名只是抽帧序号,不含裁剪区与帧率,几何变了同一帧名
-    指向完全不同的画面,沿用旧文本会让整片字幕错位。
+    这些都会改变模型输出(拆句数量、译名、语气、批大小),必须进缓存元数据,
+    否则改了提示词/术语表仍复用旧结果。提示词文件缺失时用路径名占位,真正的
+    报错留给 read_translate(缓存全命中时不必读文件)。
     """
-    meta = {"v": 2, "model": (cfg or {}).get("model") or ""}
-    if geom:
-        meta["geom"] = geom
-    return meta
+    try:
+        sys_text = system_prompt(
+            comment=comment,
+            glossary=glossary,
+            prompt_file=prompt_file,
+            src_lang=src_lang,
+            to_lang=to_lang,
+            tags=tags,
+        )
+    except OSError:
+        sys_text = f"missing:{prompt_file or settings.VISION_PROMPT_FILE}"
+    blob = json.dumps([sys_text, bool(long)], ensure_ascii=False)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
+def cache_meta(cfg: dict | None, ctx: str = "") -> dict:
+    """缓存元数据:模型、单图编码参数与读图上下文任一变化,旧结果整批作废。
+
+    帧键是帧内容指纹(frames.frame_key):换视频/改 crop 后同序号帧内容不同,键
+    自然不同,不必再把抽帧几何写进 meta。这里只放**无法内容寻址**的参数。"""
+    return {
+        "v": 3,
+        "model": (cfg or {}).get("model") or "",
+        "image": {
+            "max_side": settings.VISION_MAX_SIDE,
+            "max_bytes": settings.VISION_MAX_BYTES,
+            "quality": settings.VISION_QUALITY,
+        },
+        "ctx": ctx,
+    }
 
 
 def load_cache(
     path: Path | None, force: bool, meta: dict
 ) -> dict[str, list[list[str]]]:
-    """读视觉整读缓存;--force 或元数据不符时返回空(整批重读)。
+    """读视觉整读缓存(键是帧内容指纹);--force 或元数据不符时返回空(整批重读)。
 
     值是该帧的句对列表 [[原文, 译文], ...],空列表=该帧确认没有字幕(同样是「已读」,
     重跑时不再送模型)。旧版缓存每帧只有一条 [原文, 译文],读入时当作该帧一句。

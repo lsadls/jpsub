@@ -337,7 +337,6 @@ def run_script(args) -> None:
                         Path(work),
                         force=getattr(ns, "force", False),
                         similarity=getattr(ns, "similarity", None),
-                        cache=getattr(ns, "cache", None),
                         quiet=True,
                         progress=lambda d, t, _l=line: board.update(
                             _l, None, f"{d}/{t} 帧"

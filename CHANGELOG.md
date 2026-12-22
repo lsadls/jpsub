@@ -6,7 +6,12 @@
 ## 2026-12-22
 
 ### Removed
+- **翻译缓存 `cache.json` 全链路删除**：不再有独立翻译缓存，`screens.json` 子项的 `tr` 是唯一译文来源，续翻判据只看它（`handoff.pending_texts`/`resolve` 去掉 cache 参数）。删 `jpsub/cache.py`（`TranslationCache`）与 `WorkDir.cache`、`cli` 的 `--cache`、`pipeline` 的请求 `cache` 字段与 `long_translate(cache)`；`expand_long_segments` 改名 `expand_long_screens`（翻译前拆屏，屏结构即开关键）。译文编辑页 `/unt` 不再有服务端删缓存动作，长文 `sents` 单句译文恒空（要译文先翻进 `screens.json`）。
 - **主页「③ 批量脚本」区**：删掉主页下方整行的脚本框（`textarea#stext`、`运行脚本` 按钮、`home.js` 的 `runScript()` 与 `home.css` 的 `.pane.script`），批量任务改用命令行 `jpsub -s jobs.txt`；`POST /script` 路由与 `home._h_script` 保留（接口仍在，页面不再调用）。原脚本区里的「自定义参数」`input#extra` 移到左列「自定义命令」下方单独一行（`job()`/`runSub()` 仍读它），任务输出框 `#sout` 移进「③ 任务」面板（原「④ 任务」顺延为 ③，`home.js`、`home.py` 的提示文案同步），`.outbox` 高度上限 45vh→22vh（右列空间有限）。涉及 `jpsub/web/home.{html,js,css}`、`jpsub/home.py`；文档 `docs/learn/21-批量脚本.md`、`docs/learn/20-网页协议.md`、`docs/guides/批量跑视频.md` 同步。
+
+### Changed
+- **OCR/视觉缓存改内容寻址**：键从抽帧序号换成帧图字节的 sha256 前 16 位（`frames.frame_key`），换视频或改 `--crop`/`--fps`/`--start`/`--end` 后旧条目自然不命中，不必再把抽帧几何枚举进元数据。OCR 缓存元数据丢掉失真的几何字段、版本升 v4，加载时过滤非字符串值并用原子写；视觉缓存元数据升 v3，除模型/单图编码参数外还纳入读图上下文指纹（`vision.context_key`：提示词、术语表、背景、标签、长文模式），改这些也让旧结果整批作废。
+- **抽帧 `fps` 迁入 `screens.json` 顶层**：识别时写入，写回译文/拆句不带则保留旧值；打码整屏余量 `sensitive.ocr_frame_dur` 改读它，不再寄生 OCR 缓存的 `geom.fps`（删缓存不改打码余量）。
 
 ### Added
 - **语音对齐 CLI `jpsub align <work> [--dry-run]`**：对已有 `screens.json` 单独按音轨重做对齐（本地，不调模型），`work` 支持工作目录路径或 `output/` 下的条目名；`--dry-run` 只打印统计，实跑覆盖前备份到 `.jpsub/backup/align.tar.gz`，无视频/无音轨报中文短原因。`voice.align_screens_to_video` 在没有可写回结果时（整段音轨判为 BGM、屏内无语音、间隙不够）统一返回 `applied=False` 的统计并打印中文原因，不再只在「全程 BGM」时返回统计、其余静默返回 `None`。另修两处使 BGM 垫底素材也能对齐：数字静音判据加 BGM 覆盖条件（BGM 段占全片 >= 30% 时改走自适应阈值，实测某条 57% 时间被判 BGM、108/194 子项未对齐；改后 183 子项对齐、语音帧占比 0.54→0.70）；`_fill_gaps` 间隙不够时整屏放弃匹配（保持原时间，不让一屏触发 violations 挡住整次写回）。涉及 `jpsub/cli.py`、`jpsub/voice.py`、`tests/verify_voice.py`（81 项，新增 align CLI 六项、BGM 夹具与占比阈值同步）；文档 [docs/learn/06-识别链路.md](docs/learn/06-识别链路.md#voice-align)、[docs/reference/流水线子命令.md](docs/reference/流水线子命令.md#align) 与 `docs/urls.txt` 同步。

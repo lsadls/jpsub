@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import multiprocessing
 import subprocess
@@ -19,6 +20,17 @@ from . import settings
 # 糊成同样的条块——换段判定实测交叠率 0.53(同屏 0.998),与判据 0.5 只差毫厘,
 # 导致换屏被判成"同页续写"、整屏字幕漏识别。256x64 下同一对帧降到 0.28。
 DIFF_SIZE = (256, 64)
+
+
+def frame_key(path: Path) -> str:
+    """帧内容指纹(OCR/视觉整读缓存的键):帧图字节的 sha256 前 16 位。
+
+    缓存键必须是**内容**而不是抽帧序号(frame_000001.jpg):序号只在「同一视频 +
+    同一 crop/fps/start/end」下指向同一画面,换视频或改裁剪区后同序号帧内容完全
+    不同。按内容寻址后旧条目自然不命中,不必再把影响画面的参数一项项枚举进缓存
+    元数据(枚举不完备就会静默错配)。
+    """
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16]
 
 
 def video_size(video: Path) -> tuple[int, int]:
