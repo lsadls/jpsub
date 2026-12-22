@@ -19,7 +19,6 @@ async function delVid(){
 }
 async function archiveWork(){
   if(!selName)return toast('请先在 ② 选中条目');
-  if(!confirm('确定归档 '+selName+'?\n视频文件会被删除(不可恢复),字幕/译文等工作文件保留,\n目录移到 output/archive/'))return;
   const j=await post('/archive',{name:selName});
   if(!j.ok)toast('失败:'+j.err);else{setSel(null);toast('已归档,删除 '+j.n+' 个视频','ok');refresh()}
 }

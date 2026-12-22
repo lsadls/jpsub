@@ -234,6 +234,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--cache", type=Path, default=None, help="默认 <工作目录>/cache.json"
     )
 
+    ar = sub.add_parser(
+        "archive", help="归档工作目录:删顶层视频,其余工作文件移到 output/archive/"
+    )
+    ar.add_argument("work", type=Path, help="工作目录路径,或 output/ 下的条目名")
+
+    un = sub.add_parser("unarchive", help="反归档:把归档条目移回 output/")
+    un.add_argument(
+        "work", type=Path, help="归档条目路径(output/archive/<条目>),或条目名"
+    )
+
     t = sub.add_parser("translate", help="调用 AI API 翻译 screens.json(可续翻)")
     t.add_argument("work", type=Path, help="工作目录(含 screens.json)")
     t.add_argument(
@@ -963,6 +973,46 @@ def _status(args) -> None:
     )
 
 
+def _work_named(work: Path, prefer_archive: bool = False) -> workdir.WorkDir:
+    """把命令行给的工作目录参数解析成 `WorkDir`:路径优先,其次按条目名找。
+
+    名字按 `output/<名>` 找;`prefer_archive` 时先试 `output/archive/<名>`
+    (反归档用),名字里自带 `archive/` 前缀的两种顺序都能命中。找不到就退出。
+    """
+    wd = workdir.WorkDir.at(work)
+    if wd.exists():
+        return wd
+    name = str(work)
+    root = workdir.WorkDir.output_root().root
+    cands = [root / name, root / workdir.ARCHIVE_DIR / name]
+    if prefer_archive:
+        cands.reverse()
+    for c in cands:
+        if c.is_dir():
+            return workdir.WorkDir.at(c)
+    raise SystemExit(f"错误:找不到工作目录 {work}")
+
+
+def _archive(args) -> None:
+    """归档:删顶层视频、保留其余工作文件、移到 output/archive/。"""
+    wd = _work_named(args.work)
+    try:
+        removed = wd.archive()
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"错误:{e}") from None
+    print(f"已归档 {wd.name}:删除 {len(removed)} 个视频 -> {wd.archived().root}")
+
+
+def _unarchive(args) -> None:
+    """反归档:把 output/archive/ 里的条目移回 output/。"""
+    wd = _work_named(args.work, prefer_archive=True)
+    try:
+        back = wd.unarchive()
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"错误:{e}") from None
+    print(f"已反归档 {back.name} -> {back.root}(归档时删掉的视频不会回来)")
+
+
 def _import_subtitle(args) -> Path:
     """把字幕文件导入工作目录:解析/编码识别/按需合并去重/排版,写 screens.json。"""
     from . import subtitle
@@ -1214,6 +1264,8 @@ def run(argv: list[str] | argparse.Namespace | None = None) -> Path | None:
         "proofread",
         "usage",
         "glossary",
+        "archive",
+        "unarchive",
     }
     if isinstance(argv, list) and argv and argv[0] not in _SUBS:
         from pathlib import Path as _Path
@@ -1285,6 +1337,12 @@ def _dispatch(args) -> Path | None:
         return _split_cmd(args)
     if args.command == "status":
         _status(args)
+        return None
+    if args.command == "archive":
+        _archive(args)
+        return None
+    if args.command == "unarchive":
+        _unarchive(args)
         return None
     if args.command == "mask":
         from . import sensitive

@@ -67,6 +67,7 @@ index.md#reference按导出查
 install.md
 learn/00-问题与目标.md
 learn/01-工作目录与权威数据.md
+learn/01-工作目录与权威数据.md#archive
 learn/01-工作目录与权威数据.md#workdir
 learn/02-配置与优先级.md
 learn/02-配置与优先级.md#config

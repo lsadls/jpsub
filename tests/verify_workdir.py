@@ -1203,6 +1203,46 @@ def check_archive() -> None:
         finally:
             srv.shutdown()
             srv.server_close()
+
+        # CLI 子命令:条目名与路径两种给法(临时 output 根:patch output_root)
+        from jpsub import cli as cli_mod
+
+        cw = out / "条目_cli"
+        (cw / ".jpsub").mkdir(parents=True)
+        (cw / ".jpsub" / "screens.json").write_text('{"screens": []}', encoding="utf-8")
+        (cw / "条目_cli.mp4").write_bytes(b"v")
+        cdest = out / ARCHIVE_DIR / "条目_cli"
+        orig_root = WorkDir.output_root
+        WorkDir.output_root = classmethod(lambda cls: WorkDir(out))
+        try:
+            cli_mod.run(["archive", "条目_cli"])
+            check(
+                "A7 CLI archive 按条目名归档(删顶层视频、留工作文件)",
+                cdest.is_dir()
+                and not cw.exists()
+                and (cdest / ".jpsub" / "screens.json").is_file()
+                and not (cdest / "条目_cli.mp4").exists(),
+                str([p.name for p in out.iterdir()]),
+            )
+            cli_mod.run(["unarchive", "条目_cli"])
+            check("A7 CLI unarchive 按条目名移回", cw.is_dir() and not cdest.exists())
+            cli_mod.run(["archive", str(cw)])
+            check("A7 CLI archive 按路径归档", cdest.is_dir() and not cw.exists())
+            cli_mod.run(["unarchive", str(cdest)])
+            check("A7 CLI unarchive 按路径移回", cw.is_dir() and not cdest.exists())
+            cli_mod.run(["archive", str(cw)])
+            try:
+                cli_mod.run(["archive", str(cdest)])
+                check("A7 CLI 已归档再归档报错", False)
+            except SystemExit as e:
+                check("A7 CLI 已归档再归档报错", "已在归档里" in str(e), str(e))
+            try:
+                cli_mod.run(["archive", "不存在的条目"])
+                check("A7 CLI 找不到工作目录报错", False)
+            except SystemExit as e:
+                check("A7 CLI 找不到工作目录报错", "找不到" in str(e), str(e))
+        finally:
+            WorkDir.output_root = orig_root
     finally:
         if old_log is None:
             os.environ.pop("JPSUB_LOG_DIR", None)
