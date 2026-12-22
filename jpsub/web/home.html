@@ -267,7 +267,7 @@ crop参数 <input id=cropval type=text readonly style="width:260px;background:#1
 <option value=27>综合(动画)</option>
 <option value=21>日常(生活)</option>
 </select></label>
-<label>定时(秒) <input id=updelay type=number style=width:80px title="从现在起延迟多少秒发布,0=立即;定时范围 5 分钟~15 天(如 10800=3小时后),提交前会打印定时距提交还剩多少秒,投稿后自动回读校验"></label>
+<label>定时 <input id=updelay type=datetime-local title="发布时刻,留空=立即;定时范围 5 分钟~15 天,提交前会打印定时距提交还剩多少秒,投稿后自动回读校验"></label>
 </div>
 <div style="margin-top:10px">
 <button onclick=doUpload()>确认投稿</button>

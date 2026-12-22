@@ -239,6 +239,115 @@ def check_home_upload_prefill() -> None:
         re.search(r"prefix\s*:\s*\$\('upprefix'\)\.value", do) is not None,
         "提交未带弹窗里的前缀",
     )
+    # 定时用日期控件(datetime-local),不填秒数;提交原样传控件的值
+    check(
+        "home 定时用 datetime-local 日期控件",
+        re.search(r"id=updelay[^>]*type=datetime-local", html) is not None
+        or re.search(r"type=datetime-local[^>]*id=updelay", html) is not None,
+        "定时输入不是日期控件",
+    )
+    check(
+        "home 投稿提交把定时控件换算成秒数",
+        re.search(r"const\s+dsecs\s*=\s*upDelaySecs\(\)", do) is not None
+        and re.search(r"delay\s*:\s*dsecs\b", do) is not None,
+        "提交未把定时控件换算成秒数",
+    )
+    check(
+        "home 定时预填把秒数换成日期控件值",
+        re.search(r"fill\(\$\('updelay'\),\s*j\.delay\s*\?", up) is not None,
+        "预填未把秒数转成 datetime-local 值",
+    )
+    check(
+        "home 投稿拦非法/已过定时",
+        re.search(r"Number\.isNaN\(dsecs\)", do) is not None,
+        "提交未拦非法或已过的定时时间",
+    )
+
+
+def check_home_delay_js() -> None:
+    """网页定时的时区/解析/过去时间:用 node 真跑 upDelaySecs/dtLocal。
+
+    静态断言看不出这些易错点:
+    - datetime-local 的值是「本地时间无时区」,必须按本地字段构造再算差值;直接用
+      ``new Date(字符串)`` 在空格写法/部分引擎下按 UTC 或 NaN,跨时区会偏几小时;
+    - 已过时刻不能静默变成立即发布(后端只认秒数,0 就是立即发);
+    - 不存在的时刻(02-30、夏令时缺口)不能静默顺延;
+    - dtLocal 预填必须用本地字段(否则 UTC 下预填差 8 小时)。
+    同一段脚本在 TZ=UTC 与 TZ=Asia/Shanghai 下都要给出正确秒数。
+    """
+    node = shutil.which("node")
+    if not node:
+        print("[skip] 无 node,跳过网页定时时区实跑")
+        return
+    import subprocess
+
+    js = scripts()["home"]
+    src = js_function(js, "dtLocal") + "\n" + js_function(js, "upDelaySecs")
+    check(
+        "home 定时换算函数可抽取",
+        "function dtLocal" in src and "function upDelaySecs" in src,
+        "抽不出 dtLocal/upDelaySecs",
+    )
+    probe = (
+        "const $=()=>({value:process.env.V||''});\n"
+        + src
+        + r"""
+const pad=n=>String(n).padStart(2,'0');
+const localStr=ts=>{const d=new Date(ts);
+  return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'T'+pad(d.getHours())+':'+pad(d.getMinutes());};
+const fail=m=>{console.error(m);process.exit(1);};
+const now=Date.now();
+// 1. 未来 3 小时的本地时刻:换算出的秒数与「目标-现在」一致(容差覆盖分钟截断)
+const target=now+3*3600*1000;
+process.env.V=localStr(target);
+const s=upDelaySecs();
+if(!Number.isFinite(s)||Math.abs(s-(target-now)/1000)>90)fail('相对秒数不对:'+s);
+// 2. 已过时刻:必须 NaN(不能静默立即发布)
+process.env.V=localStr(now-3600*1000);
+if(!Number.isNaN(upDelaySecs()))fail('已过时刻未被拒');
+// 3. 空 = 0(立即)
+process.env.V='';
+if(upDelaySecs()!==0)fail('空值不是 0');
+// 4. 非法/不存在的时刻:NaN
+for(const bad of ['abc','2030-13-01T10:00','2030-02-30T10:00','2030-01-02T25:00']){
+  process.env.V=bad; if(!Number.isNaN(upDelaySecs()))fail('非法值被接受:'+bad);}
+// 5. dtLocal 用本地字段(与本地构造互逆)
+const ts=new Date(2030,0,2,3,4).getTime();
+if(dtLocal(ts)!=='2030-01-02T03:04')fail('dtLocal 不对:'+dtLocal(ts));
+// 6. 往返:dtLocal → upDelaySecs 得到的时刻就是原时刻(允许 1 分钟截断)
+process.env.V=dtLocal(new Date(now+2*3600*1000).getTime());
+const back=upDelaySecs();
+if(!Number.isFinite(back)||Math.abs(back-2*3600)>120)fail('往返不一致:'+back);
+// 7. 夏令时缺口:本地不存在的时刻必须 NaN(无 DST 的时区没有样本,自动跳过)
+for(let day=1;day<=31;day++){
+  const d=new Date(2030,2,day,2,30);
+  if(d.getDate()!==day)continue;
+  if(d.getHours()!==2){
+    process.env.V='2030-03-'+String(day).padStart(2,'0')+'T02:30';
+    if(!Number.isNaN(upDelaySecs()))fail('夏令时缺口未被拒');
+    break;
+  }
+}
+"""
+    )
+    fp = Path(harness.scratch(prefix="pagejs-delay-")) / "probe.js"
+    fp.write_text(probe, encoding="utf-8")
+    try:
+        for tz in ("UTC", "Asia/Shanghai", "America/New_York"):
+            r = subprocess.run(
+                [node, str(fp)],
+                capture_output=True,
+                text=True,
+                check=False,
+                env={**os.environ, "TZ": tz},
+            )
+            check(
+                f"home 定时换算在 TZ={tz} 下正确",
+                r.returncode == 0,
+                r.stderr.strip()[:200],
+            )
+    finally:
+        shutil.rmtree(fp.parent, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- 渲染级检查
@@ -398,6 +507,7 @@ def main() -> int:
         check_source_state_writes()
         check_source_placeholders()
         check_home_upload_prefill()
+        check_home_delay_js()
     check_reload_not_quit()
     if not args.only or args.only == "rendered":
         check_rendered()

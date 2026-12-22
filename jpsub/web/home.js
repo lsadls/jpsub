@@ -303,6 +303,24 @@ function upFinalTitle(){  // 最终视频标题:与 upload.upload() 的拼接一
   const t=($('uptitle').value||'').trim()||upOrigTitle;  // 标题留空时服务端用 info.txt 原标题
   return (p+t).slice(0,80);  // 前缀不 trim:服务端就是 prefix+title 直接拼
 }
+function dtLocal(ts){  // 时间戳 → datetime-local 控件值(本地时间 YYYY-MM-DDTHH:MM)
+  const d=new Date(ts),p=n=>String(n).padStart(2,'0');
+  return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'T'+p(d.getHours())+':'+p(d.getMinutes());
+}
+function upDelaySecs(){  // 定时控件 → 从现在起的秒数(空=0 立即);非法/已过返回 NaN
+  const v=$('updelay').value;
+  if(!v)return 0;
+  const m=/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(v);
+  if(!m)return NaN;
+  // 按本地时区构造(不用 new Date(字符串):无 T 或带空格的写法各浏览器解释不一)
+  const d=new Date(+m[1],+m[2]-1,+m[3],+m[4],+m[5],+(m[6]||0));
+  // 回读比对:不存在的时刻(02-30、夏令时缺口)不静默顺延
+  if(d.getFullYear()!=+m[1]||d.getMonth()!=+m[2]-1||d.getDate()!=+m[3]
+    ||d.getHours()!=+m[4]||d.getMinutes()!=+m[5]||d.getSeconds()!=+(m[6]||0))
+    return NaN;
+  const secs=Math.round((d.getTime()-Date.now())/1000);
+  return secs>0?secs:NaN;  // 已过的时刻不静默变成立即发布
+}
 function upPreview(){  // 预览放在标题下面:填了标题却最终变成别的,这里能当场看见
   $('uppreview').textContent='最终视频标题:'+(upFinalTitle()||'(空)');
 }
@@ -341,7 +359,8 @@ async function openUpload(){  // 投稿确认弹窗:预填原标题/简介/标�
   fill($('uptags'),j.tags);
   fill($('uptid'),String(j.tid));
   if(!$('uptid').value)$('uptid').value='22';
-  fill($('updelay'),j.delay);
+  // 秒数 → 控件(分钟精度)向上取整,免得默认定时被截短到范围下限以下
+  fill($('updelay'),j.delay?dtLocal(Math.ceil((Date.now()+j.delay*1000)/60000)*60000):'');
   upLoading=false;ctl.forEach(el=>el.disabled=false);
   upPreview();
   $('upmsg').textContent=(!(j.videos||[]).length?'工作目录里没有视频文件,无法投稿'
@@ -357,12 +376,14 @@ async function doUpload(){
   if(!$('upvideo').value)return toast('请先选择要投稿的视频');
   if(!$('uptitle').value.trim()&&$('upprefix').value.trim())
     return toast('标题为空时不能只用前缀,请填写标题');
+  const dsecs=upDelaySecs();
+  if(Number.isNaN(dsecs))return toast('定时时间无效或已过,请重新选择(留空=立即发布)');
   // 已投稿过:弹窗确认后才带 force 重投(服务端默认仍拦截,CLI 走 --force)
   if(upUploaded&&!confirm('该条目已投稿过('+(upUploaded.bvid||'?')+'),再次投稿会重复发布,确定继续?'))return;
   $('upmsg').textContent='提交中…最终标题:'+upFinalTitle();
   const j=await post('/upload',{name:selName,video:$('upvideo').value,title:$('uptitle').value,
     desc:$('updesc').value,tags:$('uptags').value,
-    tid:+$('uptid').value||0,delay:+$('updelay').value||0,prefix:$('upprefix').value,
+    tid:+$('uptid').value||0,delay:dsecs,prefix:$('upprefix').value,
     force:!!upUploaded});
   if(!j.ok)toast('失败:'+j.err);
   else{toast('已提交投稿,进度见 ④ 任务列表','ok');$('upbox').style.display='none';refreshJobs()}

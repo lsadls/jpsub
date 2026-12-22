@@ -14,6 +14,6 @@
    jpsub upload output/sm114514.jpsub --title "标题" --tid 22 --delay 3600
    ```
 3. 成功后 BV 号写 `upload.json`；重复投稿默认拦截，网页弹窗确认后重投，命令行加 [`--force`](../reference/投稿与用量.md#--force)（旧记录先备份到 `.jpsub/backup/`）。
-4. [`--delay`](../reference/投稿与用量.md#--delay) 从现在起算秒数（B 站范围 5 分钟~15 天），提交后回读 `dtime` 校验是否真排上。
+4. [`--delay`](../reference/投稿与用量.md#--delay) 从现在起算秒数（B 站范围 5 分钟~15 天），提交后回读 `dtime` 校验是否真排上；网页弹窗用日期控件选发布时刻，提交时换算成秒数。
 
 标题前缀存 [`.env`](../reference/环境配置.md#.env) 的 `UPLOAD_PREFIX`（点「保存前缀」才写）；弹窗里改的前缀随本次投稿生效。简介、标签与 info 替换规则见[投稿](../learn/18-投稿.md#upload)。登录态只存 [`.env`](../reference/环境配置.md#.env)，投稿实现与上游同步见 [bili-maintenance](../bili-maintenance.md)。
