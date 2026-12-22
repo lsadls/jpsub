@@ -329,6 +329,24 @@ def check_align_pad() -> None:
     )
     check("余量后仍无违规", voice.violations([sc_two], res_two) == [], str(res_two))
 
+    # 后句语音紧贴前句(同一语段按 2:1 切分):前句的余量不许盖住后句语音开头
+    touch = grid(2.0, 0.05, ((0.5, 1.5),))
+    sc_touch = handoff.Screen(
+        0.0,
+        2.0,
+        [segment.Segment(0.0, 1.0, "あ"), segment.Segment(1.0, 2.0, "あ")],
+    )
+    res_touch, _ = voice.align_screens([sc_touch], touch)
+    check(
+        "后句语音紧贴时前句余量不越过语音边界",
+        pairs_close(
+            [res_touch.get((0, 0)), res_touch.get((0, 1))], [(0.3, 1.0), (1.0, 1.7)]
+        )
+        if (0, 0) in res_touch and (0, 1) in res_touch
+        else False,
+        str(res_touch),
+    )
+
 
 def check_violations() -> None:
     screen = handoff.Screen(

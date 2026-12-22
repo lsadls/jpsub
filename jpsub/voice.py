@@ -552,10 +552,11 @@ def _pad_spans(
     result: dict[tuple[int, int], tuple[float, float]],
     pad: float = _ALIGN_PAD,
 ) -> dict[tuple[int, int], tuple[float, float]]:
-    """对齐结果前后各留 pad 秒:夹在屏窗内,同屏按序不重叠。
+    """对齐结果前后各留 pad 秒:夹在屏窗内、不越过相邻项的语音边界、同屏不重叠。
 
-    只扩对齐过的子项(没有语音时间的保持原时间)。同屏相邻两项都扩了就在重叠处
-    取中点(各让一半);只有一方可动时让可动的那方退让,退让后短于 0.05 秒就不退;
+    只扩对齐过的子项(没有语音时间的保持原时间)。扩的方向上遇到邻居的语音边界
+    就停(后句语音一开口,前句字幕就该收):同屏相邻两项都扩了在重叠处取中点
+    (各让一半);只有一方可动时让可动的那方退让,退让后短于 0.05 秒就不退;
     整屏没有对齐结果的不动。
     """
     out: dict[tuple[int, int], tuple[float, float]] = {}
@@ -563,12 +564,18 @@ def _pad_spans(
         n = len(sc.segments)
         if not any((si, k) in result for k in range(n)):
             continue
+        voice = [result.get((si, k)) for k in range(n)]
         spans: list[list[float]] = []
         movable: list[bool] = []
         for k, s in enumerate(sc.segments):
-            if (si, k) in result:
-                a, b = result[(si, k)]
-                spans.append([max(sc.start, a - pad), min(sc.end, b + pad)])
+            if voice[k] is not None:
+                a, b = voice[k][0] - pad, voice[k][1] + pad
+                if k and voice[k - 1] is not None:
+                    a = max(a, voice[k - 1][1])  # 不早于前项语音结束
+                if k + 1 < n and voice[k + 1] is not None:
+                    b = min(b, voice[k + 1][0])  # 不晚于后项语音开始
+                a, b = min(a, voice[k][0]), max(b, voice[k][1])
+                spans.append([max(sc.start, a), min(sc.end, b)])
                 movable.append(True)
             else:
                 spans.append([s.start, s.end])
