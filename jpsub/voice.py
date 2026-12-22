@@ -2,23 +2,38 @@
 
 逐帧取 RMS 音量,聚合成小窗口;自适应阈值(默认 Otsu)区分语音与底噪/BGM,
 静音持续 >= min_silence 才算段落间隔,段两侧留 pad 缓冲。产出与 OCR 流水线
-一致的 screens.json(text 留空,由用户在 edit 里填原文)。程序零网络。
+一致的 screens.json(text 留空,由用户在 edit 里填原文)。
+
+另提供按屏窗口的局部语音对齐(工作流自动调用):把每屏子项时间贴到窗内
+语音语段上,不越屏窗、不重叠、不猜 BGM 内子项。程序零网络。
 """
 
 from __future__ import annotations
 
 import math
 import re
+import statistics
 import subprocess
 from pathlib import Path
 
+from . import handoff
 from .segment import Segment
 from .settings import binary
 
 _WINDOW = 0.25  # 音量统计窗口秒数
+_FRAME_RE = re.compile(r"frame:\S+\s+pts:\S+\s+pts_time:(\d+(?:\.\d+)?)")
+_RMS_RE = re.compile(r"lavfi\.astats\.Overall\.RMS_level=(-?\d+(?:\.\d+)?|-inf)")
+_CLAUSE_RE = re.compile(r"[、，,:：…‥・]+")
+_UNCERTAIN_RE = re.compile(r"[…‥]|・{2,}|。{2,}")
+_QUIET_DB = -85.0  # 数字静音阈值:低于它的帧不算语音
+_MIN_PAUSE = 0.10  # 静音持续这么久才算停顿(秒)
+_BGM_DB = -60.0  # 连续高于它的区间当 BGM 底噪
+_BGM_MIN_LEN = 8.0  # 连续这么久才认 BGM(秒)
+_ALIGN_ROUNDS = 4  # 语速比例 c 的自估迭代轮数
+_ALIGN_CAP = 1.5  # 单条匹配代价封顶,避免离群时长主导 DP
 
 
-def _rms_stream(video: Path) -> list[tuple[float, float]]:
+def rms_frames(video: Path) -> list[tuple[float, float]]:
     """逐帧输出 (时间, RMS dB)。用 astats+ametadata 打到 stdout 再解析。
 
     不用 -ss/-t 做裁剪:-ss 在 -i 前会重置 pts(有无 -t 行为还不同),
@@ -43,11 +58,11 @@ def _rms_stream(video: Path) -> list[tuple[float, float]]:
     pts: float | None = None
     out: list[tuple[float, float]] = []
     for ln in proc.stdout.splitlines():
-        m = re.match(r"frame:\S+ pts:\S+ pts_time:(\d+(?:\.\d+)?)", ln)
+        m = _FRAME_RE.search(ln)
         if m:
             pts = float(m.group(1))
             continue
-        m = re.match(r"lavfi\.astats\.Overall\.RMS_level=(-?\d+(?:\.\d+)?|-inf)", ln)
+        m = _RMS_RE.search(ln)
         if m and pts is not None:
             v = m.group(1)
             out.append((pts, float(v) if v != "-inf" else -90.0))
@@ -121,7 +136,7 @@ def detect_speech_segments(
         滞回让语音一旦确立就不因短暂变轻而丢失,只对持续深跌的真静音切分。
     start/end: 只处理该区间。
     """
-    frames = _rms_stream(video)
+    frames = rms_frames(video)
     if start is not None:  # 区间过滤:留 0.5s 余量给窗口聚合
         frames = [(t, db) for t, db in frames if t >= start - 0.5]
     if end is not None:
@@ -178,3 +193,299 @@ def detect_speech_segments(
         else:
             out.append(Segment(start=max(s, t0), end=min(e, hi), text=""))
     return out
+
+
+# ---- 按屏窗口局部对齐 ----
+# 窗口 = 每屏自己的 [start, end](屏是整屏可见区间,权威)。每屏只在自己窗内找
+# 语音:窗内数字静音隔出的语段;窗内各子项文本按停顿标点切成分句,用 DP 把
+# 分句贴到窗内语段上。一个窗错只影响本屏,不外溢。比例因子 c 由全部 1:1 对
+# 的中位比自估,无绝对语速参数。BGM 屏(窗内无数字静音 >= 8s)保持原时间不动。
+
+
+def utterances(
+    frames: list[tuple[float, float]],
+    quiet_db: float = _QUIET_DB,
+    min_pause: float = _MIN_PAUSE,
+) -> list[tuple[float, float]]:
+    """数字静音 >= min_pause 才算停顿;停顿之间的非静音段是语段。"""
+    dt = frames[-1][0] - frames[-2][0] if len(frames) > 1 else 0.02322
+    out: list[list[float]] = []
+    for i, (t, db) in enumerate(frames):
+        end = frames[i + 1][0] if i + 1 < len(frames) else t + dt
+        if db <= quiet_db:
+            continue
+        if out and t - out[-1][1] < min_pause:
+            out[-1][1] = end
+        else:
+            out.append([t, end])
+    return [(a, b) for a, b in out]
+
+
+def bgm_spans(
+    frames: list[tuple[float, float]],
+    quiet_db: float = _BGM_DB,
+    min_len: float = _BGM_MIN_LEN,
+) -> list[tuple[float, float]]:
+    """连续高于 quiet_db 且不短于 min_len 的区间:窗内这样的一段当 BGM。"""
+    spans: list[list[float]] = []
+    cur: list[float] | None = None
+    for i, (t, db) in enumerate(frames):
+        end = frames[i + 1][0] if i + 1 < len(frames) else t + 0.02322
+        if db <= quiet_db:
+            cur = None
+            continue
+        if cur is None:
+            cur = [t, end]
+            spans.append(cur)
+        else:
+            cur[1] = end
+    return [(a, b) for a, b in spans if b - a >= min_len]
+
+
+def mora(text: str) -> float:
+    """文本权重(近似 mora 数):小假名 0、长音 1、汉字 1.8、拉丁/数字 1。"""
+    small = set("ゃゅょぁぃぅぇぉっ")
+    n = 0.0
+    for ch in text:
+        o = ord(ch)
+        if 0x3041 <= o <= 0x3096 or 0x30A1 <= o <= 0x30FA:
+            n += 0 if ch in small else 1
+        elif ch == "ー":
+            n += 1
+        elif 0x4E00 <= o <= 0x9FFF:
+            n += 1.8
+        elif 0x30 <= o <= 0x7A and ch.isalnum():
+            n += 1.0  # 拉丁/数字:不给 0,否则该分句没有权重可用
+    return n
+
+
+def clauses(text: str) -> list[str]:
+    """按停顿标点切分句;纯标点片段并回前一分句(开头纯标点丢弃)。"""
+    out: list[str] = []
+    for p in _CLAUSE_RE.split(text):
+        if not re.search(r"[ぁ-んァ-ヶ一-龥A-Za-z0-9]", p):
+            if out:
+                out[-1] += p
+            continue
+        out.append(p)
+    return out or [text]
+
+
+def solve(
+    cw: list[float],
+    ut: list[tuple[float, float]],
+    c: float,
+    unsure: set[int],
+    cap: float = _ALIGN_CAP,
+) -> tuple[list[tuple[float, float] | None], list[float]]:
+    """窗内:分句权重 cw ↔ 语段 ut。返回每个分句的 (start,end) 或 None。"""
+    n, m = len(cw), len(ut)
+    INF = float("inf")
+    dp = [[INF] * (m + 1) for _ in range(n + 1)]
+    bk: list[list[tuple | None]] = [[None] * (m + 1) for _ in range(n + 1)]
+    dp[0][0] = 0.0
+
+    def cost(dur: float, w: float, idx: int | None = None) -> float:
+        # 不确定分句(省略号/拖长音等)文本权重不可靠,给固定低代价吸收时长偏差
+        if idx is not None and idx in unsure:
+            return 0.3
+        return min(cap, abs(math.log(dur / (c * w)))) if dur > 0 and w > 0 else cap
+
+    for i in range(n + 1):
+        for j in range(m + 1):
+            v = dp[i][j]
+            if v == INF:
+                continue
+            if j < m and v + 1.0 < dp[i][j + 1]:
+                dp[i][j + 1] = v + 1.0
+                bk[i][j + 1] = ("drop_u", i, j)
+            if i < n and v + 1.0 < dp[i + 1][j]:
+                dp[i + 1][j] = v + 1.0
+                bk[i + 1][j] = ("drop_c", i, j)
+            if i < n and j < m:
+                d = ut[j][1] - ut[j][0]
+                cc = v + cost(d, cw[i], i)
+                if cc < dp[i + 1][j + 1]:
+                    dp[i + 1][j + 1] = cc
+                    bk[i + 1][j + 1] = ("1:1", i, j)
+                if j + 1 < m:
+                    d2 = ut[j + 1][1] - ut[j][0]
+                    cc = v + cost(d2, cw[i], i) + 0.6
+                    if cc < dp[i + 1][j + 2]:
+                        dp[i + 1][j + 2] = cc
+                        bk[i + 1][j + 2] = ("1:2", i, j)
+                if i + 1 < n:
+                    tag = i if (i in unsure or i + 1 in unsure) else None
+                    cc = v + cost(d, cw[i] + cw[i + 1], tag) + 0.6
+                    if cc < dp[i + 2][j + 1]:
+                        dp[i + 2][j + 1] = cc
+                        bk[i + 2][j + 1] = ("2:1", i, j)
+    bj = min(range(m + 1), key=lambda j: dp[n][j])
+    i, j = n, bj
+    ops = []
+    while i or j:
+        t = bk[i][j]
+        if t is None:
+            break
+        ops.append(t)
+        i, j = t[1], t[2]
+    ops.reverse()
+    spans: list[tuple[float, float] | None] = [None] * n
+    for kind, i2, j2 in ops:
+        if kind == "1:1":
+            spans[i2] = ut[j2]
+        elif kind == "1:2":
+            spans[i2] = (ut[j2][0], ut[j2 + 1][1])
+        elif kind == "2:1":
+            a, b = ut[j2]
+            mid = a + (b - a) * cw[i2] / (cw[i2] + cw[i2 + 1])
+            spans[i2], spans[i2 + 1] = (a, mid), (mid, b)
+    ratios = [
+        (spans[k][1] - spans[k][0]) / cw[k]
+        for k in range(n)
+        if spans[k] and k not in unsure and cw[k] > 0
+    ]
+    return spans, ratios
+
+
+def violations(
+    screens: list[handoff.Screen],
+    result: dict[tuple[int, int], tuple[float, float]],
+) -> list[str]:
+    """写回前不变量:不越屏窗、时长够、同屏按序不重叠。"""
+    bad: list[str] = []
+    eps = 1e-3
+    for si, sc in enumerate(screens):
+        prev_end: float | None = None
+        for k, s in enumerate(sc.segments):
+            a, b = result.get((si, k), (s.start, s.end))
+            if a < sc.start - eps or b > sc.end + eps:
+                bad.append(
+                    f"屏{si}#{k} {a:.3f}-{b:.3f} 越出屏窗 {sc.start:.3f}-{sc.end:.3f}"
+                )
+            if b - a < 0.05:
+                bad.append(f"屏{si}#{k} 时长 {b - a:.3f} 过短")
+            if prev_end is not None and a < prev_end - eps:
+                bad.append(f"屏{si}#{k} 起点 {a:.3f} 早于前项终点 {prev_end:.3f}")
+            prev_end = b
+    return bad
+
+
+def align_screens(
+    screens: list[handoff.Screen], frames: list[tuple[float, float]]
+) -> tuple[dict[tuple[int, int], tuple[float, float]], dict]:
+    """按屏窗把子项时间对齐到语音。返回 (新时间表, 统计)。
+
+    新时间表键是 (屏序, 子项序),值是未取整的 (start, end);未命中的子项
+    (无语音窗、BGM 内、分句全没排上)不在表里,保持原时间。c 由全部 1:1
+    对的中位比迭代自估(_ALIGN_ROUNDS 轮),不改文本、不改屏窗。
+    """
+    uts = utterances(frames)
+    bgm = bgm_spans(frames)
+
+    def in_bgm(a: float, b: float) -> bool:
+        return any(a < y and b > x for x, y in bgm)
+
+    speech = [u for u in uts if not in_bgm(*u)]
+    total_mora = sum(mora(s.text) for sc in screens for s in sc.segments)
+    result: dict[tuple[int, int], tuple[float, float]] = {}
+    kept_bgm: list[tuple[int, int]] = []
+    c = 0.0
+    if speech and total_mora > 0:
+        c = sum(b - a for a, b in speech) / total_mora
+        for _ in range(_ALIGN_ROUNDS):
+            ratios: list[float] = []
+            result = {}
+            kept_bgm = []
+            for si, sc in enumerate(screens):
+                win = []
+                for a, b in speech:
+                    if not (sc.start <= (a + b) / 2 < sc.end):
+                        continue
+                    a2, b2 = max(a, sc.start), min(b, sc.end)
+                    if b2 - a2 > 0.02:
+                        win.append((a2, b2))
+                cw: list[float] = []
+                owner: list[int] = []
+                unsure: set[int] = set()
+                for k, s in enumerate(sc.segments):
+                    if not s.text.strip():
+                        continue
+                    mid = (s.start + s.end) / 2
+                    if any(x < mid < y for x, y in bgm):
+                        kept_bgm.append((si, k))  # BGM 内子项:沿用已有时间
+                        continue
+                    for p in clauses(s.text):
+                        if _UNCERTAIN_RE.search(p):
+                            unsure.add(len(cw))
+                        cw.append(mora(p))
+                        owner.append(k)
+                if not win or not cw:
+                    continue
+                spans, rr = solve(cw, win, c, unsure)
+                ratios += rr
+                agg: dict[int, list[float]] = {}
+                for k, o in enumerate(owner):
+                    if spans[k] is None:
+                        continue
+                    t = agg.setdefault(o, [spans[k][0], spans[k][1]])
+                    t[0] = min(t[0], spans[k][0])
+                    t[1] = max(t[1], spans[k][1])
+                for k, t in agg.items():
+                    result[(si, k)] = (t[0], t[1])
+            if ratios:
+                c = statistics.median(ratios)
+    flat = [(si, k) for si, sc in enumerate(screens) for k in range(len(sc.segments))]
+    same = [key for key in flat if key not in result]
+    return result, {
+        "screens": len(screens),
+        "segments": len(flat),
+        "utterances": len(uts),
+        "bgm_utterances": len(uts) - len(speech),
+        "c": c,
+        "aligned": len(result),
+        "kept_bgm": len(kept_bgm),
+        "same": len(same),
+    }
+
+
+def align_screens_to_video(
+    screens: list[handoff.Screen],
+    video: Path | None,
+    *,
+    quiet: bool = False,
+) -> dict | None:
+    """工作流入口:从视频音轨取 RMS,按屏窗原地对齐子项时间。
+
+    视频缺失/没音轨/取不到音量 → 返回 None(不改时间)。有对齐结果时检查
+    不变量:只拦本次新增的违规(原文件已有的小问题不挡写回);通过才写回
+    (毫秒取整),返回统计(stats['violations'] 与是否写回的 applied)。
+    """
+    if video is None or not Path(video).is_file():
+        return None
+    try:
+        frames = rms_frames(Path(video))
+    except SystemExit, OSError:
+        return None
+    result, stats = align_screens(screens, frames)
+    if not result:
+        return None
+    base = set(violations(screens, {}))
+    bad = [v for v in violations(screens, result) if v not in base]
+    stats["violations"] = bad
+    stats["applied"] = not bad
+    if bad:
+        if not quiet:
+            print(f"语音对齐:不变量违规 {len(bad)} 条,保持原时间未写回")
+        return stats
+    for (si, k), (a, b) in result.items():
+        seg = screens[si].segments[k]
+        seg.start, seg.end = round(a, 3), round(b, 3)
+    if not quiet:
+        print(
+            f"语音对齐:{stats['screens']} 屏 {stats['segments']} 子项,"
+            f"排上 {stats['aligned']} 子项"
+            f"(BGM 内保持 {stats['kept_bgm']},保持原时间 {stats['same']}),"
+            f"c={stats['c']:.4f}s/mora"
+        )
+    return stats

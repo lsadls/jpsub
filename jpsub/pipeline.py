@@ -19,7 +19,18 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import ai, ass, frames, handoff, segment, settings, trigger, utils, workdir
+from . import (
+    ai,
+    ass,
+    frames,
+    handoff,
+    segment,
+    settings,
+    trigger,
+    utils,
+    voice,
+    workdir,
+)
 from .cache import TranslationCache
 
 # ---- 请求对象 ----
@@ -691,6 +702,30 @@ def ocr_batch_stage(
 # ---- 段落落盘 ----
 
 
+def _align_voice_screens(
+    screens: list[handoff.Screen],
+    video: Path | None,
+    work: Path,
+    *,
+    quiet: bool = False,
+) -> dict | None:
+    """工作流收尾:按视频音轨把各屏子项时间对齐到语音(无音轨跳过,不改文本)。"""
+    wd = workdir.WorkDir.at(work)
+    v = Path(video) if video and Path(video).is_file() else wd.video()
+    stats = voice.align_screens_to_video(screens, v, quiet=quiet)
+    if stats is not None:
+        utils.dbg(
+            {
+                "stage": "align",
+                "evt": "done",
+                "work": str(work),
+                "video": str(v) if v else None,
+                **stats,
+            }
+        )
+    return stats
+
+
 def save_work(
     req: ExtractRequest,
     segs: list[segment.Segment],
@@ -704,7 +739,8 @@ def save_work(
     - 覆盖前自动备份 screens.json 到 `.jpsub/backup/`;
     - `screens is None` 按 OCR 链路建屏(`handoff.wrap_segments`:每段一屏、
       text=段原文),视觉整读传它的屏结构(无 text);
-    - 已有识别结果里同键同原文的段保留旧 tr(重跑免重翻)。
+    - 新识别(fresh=True)时按视频音轨对齐各屏子项时间(无音轨跳过);
+    - 已有识别结果里同键或对齐前同键同原文的段保留旧 tr(重跑免重翻)。
 
     结构与还原口径见 docs/learn/01-工作目录与权威数据.md。
     """
@@ -715,19 +751,22 @@ def save_work(
         old_screens = handoff.read_screens(seg_file)  # 旧目录在读时迁移
     except FileNotFoundError:
         old_screens = None
+    out_screens = screens if screens is not None else handoff.wrap_segments(segs)
+    flat_out = handoff.flatten(out_screens)
+    raw_keys = [f"{s.start:.2f}-{s.end:.2f}" for s in flat_out]
+    if fresh:
+        _align_voice_screens(out_screens, req.video, work, quiet=req.quiet)
     if old_screens is not None:
-        # 已有识别结果:同键同原文的段保留旧 tr 快照(重跑免重翻;--force 时
-        # 由 translate 的 force 全量覆盖,这里保留只为 extract --notrans 不丢译文)
+        # 已有识别结果:同键或对齐前同键且同原文的段保留旧 tr 快照(重跑免重翻;
+        # --force 时由 translate 的 force 全量覆盖,这里保留只为 extract --notrans 不丢译文)
         # 键用纯秒数表示(0.01s 精度),旧军方时间键体系已废弃
         old = {f"{s.start:.2f}-{s.end:.2f}": s for s in handoff.flatten(old_screens)}
-        for s in segs:
-            o = old.get(f"{s.start:.2f}-{s.end:.2f}")
+        for i, s in enumerate(flat_out):
+            o = old.get(f"{s.start:.2f}-{s.end:.2f}") or old.get(raw_keys[i])
             if o and o.text == s.text and not handoff.is_untranslated(o.tr or ""):
                 s.tr = o.tr
     wd.backup(seg_file)  # 覆盖前备份
-    handoff.write_screens(
-        screens if screens is not None else handoff.wrap_segments(segs), seg_file
-    )
+    handoff.write_screens(out_screens, seg_file)
     if not req.quiet:
         print(f"工作目录:{work}")
         todo = handoff.pending_texts(segs, cache)
@@ -1135,6 +1174,7 @@ def translate(req: TranslateRequest) -> Path:
             changed = True
         if changed:
             wd.backup(seg_file)  # 换段落结构前备份
+            _align_voice_screens(screens, req.video, work, quiet=quiet)
             handoff.write_screens(screens, seg_file)
             segs = handoff.flatten(screens)
             if not quiet:
@@ -1145,9 +1185,13 @@ def translate(req: TranslateRequest) -> Path:
         new, n = expand_long_segments(segs, cache)
         if not n:
             return
-        segs[:] = new
+        new_screens = handoff.regroup(screens, new)
+        _align_voice_screens(new_screens, req.video, work, quiet=quiet)
+        wd.backup(seg_file)  # 展开结构会覆盖 screens.json,先备份
+        handoff.write_screens(new_screens, seg_file)
+        screens[:] = new_screens
+        segs[:] = handoff.flatten(new_screens)
         cache.save()
-        handoff.write_segments(segs, seg_file)  # regroup 保留旧屏 start/end/text
         if not quiet:
             print(f"长文拆句:{n} 条已展开为单句段")
 
@@ -1389,6 +1433,8 @@ def finish(req: RunRequest, work: Path) -> Path:
     video = req.extract.video
     if req.translate is None:
         return work
+    if req.translate.video is None:
+        req.translate.video = video
     if req.extract.vision:
         # 视觉整读识别一次就给出原文+译文(重新OCR翻译也一样),force 只该重跑识别:
         # 再让文本 AI 把刚拿到的视觉译文整段重翻,既覆盖读图译文又多花一份钱

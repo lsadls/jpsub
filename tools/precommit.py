@@ -11,8 +11,8 @@
 - 暂存的验收脚本自己就是测试：`tests/verify_x.py` 直接跑 `tests/verify_x.py`。
 - 全量整跑用 `tests/run_all.py`（逐脚本计时）；验收脚本之间不互相嵌套跑，
   只静态断言自己在下面的映射里。
-- 不跑 `tests/smoke_upload_cli.py`：`.env` 里有 `BILI_COOKIE` 时它会真的上传一条视频；
-  投稿 smoke 按 AGENTS.md 手动跑。
+- 不跑 `tests/smoke_upload_cli.py`：端到端 smoke（起子进程走 CLI 入口），按 AGENTS.md
+  手动跑；其子进程内已三重隔离，不会真实投稿。
 - 脚本声明的可选依赖缺失时（`OPTIONAL_DEPS`）跳过并说明，不当失败——
   与 AGENTS.md「numpy 没装不算回归」一致。
 - 绕过：`git commit --no-verify`；只想跳过测试可 `JPSUB_SKIP_TESTS=1`。
@@ -54,6 +54,8 @@ MODULE_TESTS: list[tuple[str, tuple[str, ...]]] = [
     ("jpsub/trigger.py", ("verify_trigger.py",)),
     ("jpsub/vision.py", ("verify_vision.py",)),
     ("jpsub/aiassist.py", ("verify_vision.py",)),
+    ("jpsub/voice.py", ("verify_voice.py",)),
+    ("jpsub/pipeline.py", ("verify_pipeline.py", "verify_voice.py")),
     ("jpsub/sensitive.py", ("verify_sensitive_words.py",)),
     ("jpsub/progress.py", ("verify_logs.py",)),
     ("jpsub/utils.py", ("verify_logs.py",)),

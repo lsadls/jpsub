@@ -709,6 +709,7 @@ def _translate_request(args) -> pipeline.TranslateRequest:
     """命令行参数 → 翻译请求。API 配置留到翻译真正开始时才解析(与旧行为一致)。"""
     return pipeline.TranslateRequest(
         work=args.work,
+        video=getattr(args, "video", None),
         api_base=getattr(args, "api_base", None),
         api_key=getattr(args, "api_key", None),
         model=getattr(args, "model", None),

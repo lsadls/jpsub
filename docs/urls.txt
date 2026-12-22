@@ -78,6 +78,7 @@ learn/05-抽帧与裁剪.md
 learn/05-抽帧与裁剪.md#extract
 learn/06-识别链路.md
 learn/06-识别链路.md#recognition
+learn/06-识别链路.md#voice-align
 learn/07-视觉整读.md
 learn/07-视觉整读.md#vision
 learn/08-额度与降级.md

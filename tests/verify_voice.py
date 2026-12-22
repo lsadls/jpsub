@@ -1,0 +1,662 @@
+"""语音对齐验收：RMS 解析、语段/BGM、mora/分句、DP 对齐、不变量与工作流集成。
+
+用法：`.venv/bin/python tests/verify_voice.py`
+不调模型、不联网；音频夹具用 `tests/fixtures/media/` 的既有多媒体。
+"""
+
+from __future__ import annotations
+
+import shutil
+import sys
+from itertools import pairwise
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import harness
+
+from jpsub import handoff, pipeline, segment, voice, workdir
+
+PASSED = 0
+FAILED = 0
+FAILURES: list[str] = []
+
+AUDIO_FIXTURE = ROOT / "tests" / "fixtures" / "media" / "withaudio.mp4"
+SILENT_FIXTURE = ROOT / "tests" / "fixtures" / "media" / "plain.mp4"
+
+
+def check(name: str, cond: bool, detail: str = "") -> None:
+    global PASSED, FAILED
+    if cond:
+        PASSED += 1
+        print(f"[ok  ] {name}")
+    else:
+        FAILED += 1
+        FAILURES.append(name)
+        print(f"[FAIL] {name}{': ' + detail if detail else ''}")
+
+
+def close(a: float, b: float, tol: float = 1e-6) -> bool:
+    return abs(a - b) <= tol
+
+
+def pairs_close(
+    got: list[tuple[float, float]],
+    want: list[tuple[float, float]],
+    tol: float = 1e-6,
+) -> bool:
+    return len(got) == len(want) and all(
+        close(a, c, tol) and close(b, d, tol) for (a, b), (c, d) in zip(got, want)
+    )
+
+
+def grid(
+    total: float = 4.0,
+    dt: float = 0.05,
+    active: tuple[tuple[float, float], ...] = (),
+    *,
+    on: float = -20.0,
+    bg: float = -90.0,
+) -> list[tuple[float, float]]:
+    n = round(total / dt)
+    return [
+        (round(i * dt, 6), on if any(a <= i * dt < b for a, b in active) else bg)
+        for i in range(n)
+    ]
+
+
+def check_rms_fixture() -> None:
+    frames = voice.rms_frames(AUDIO_FIXTURE)
+    check("rms_frames 解析到帧", len(frames) > 10, str(len(frames)))
+    check(
+        "rms_frames 时间单调递增",
+        all(a[0] < b[0] for a, b in pairwise(frames)),
+    )
+    check(
+        "rms_frames 音量在 [-90,0]",
+        all(-90.0 <= db <= 0.0 for _, db in frames),
+        str((min(db for _, db in frames), max(db for _, db in frames))),
+    )
+    raised = False
+    try:
+        voice.rms_frames(SILENT_FIXTURE)
+    except SystemExit:
+        raised = True
+    check("rms_frames 无音轨报错", raised)
+
+
+def check_utterances_bgm() -> None:
+    utts = voice.utterances(grid(4.0, 0.05, ((0.0, 1.0), (1.3, 3.3))))
+    check(
+        "utterances 静音>=0.10s 切成两段",
+        pairs_close(utts, [(0.0, 1.0), (1.3, 3.3)], 1e-6),
+        str(utts),
+    )
+    short = voice.utterances(grid(2.0, 0.05, ((0.0, 1.0), (1.05, 2.0))))
+    check(
+        "utterances 静音<0.10s 合并",
+        pairs_close(short, [(0.0, 2.0)], 1e-6),
+        str(short),
+    )
+    edge = voice.utterances(
+        [(0.0, -20.0), (0.05, -85.0), (0.10, -90.0), (0.20, -20.0), (0.25, -20.0)]
+    )
+    check(
+        "utterances 静音阈值含等号",
+        pairs_close(edge, [(0.0, 0.05), (0.20, 0.30)], 1e-6),
+        str(edge),
+    )
+    bgm_frames = [
+        (
+            i * 0.5,
+            -50.0 if i * 0.5 < 10 else (-20.0 if 10.5 <= i * 0.5 <= 11.0 else -90.0),
+        )
+        for i in range(24)
+    ]
+    bgm = voice.bgm_spans(bgm_frames)
+    check("bgm_spans 连续>=8s 识别", pairs_close(bgm, [(0.0, 10.0)], 1e-6), str(bgm))
+    check(
+        "bgm_spans 短于8s 不认",
+        voice.bgm_spans([(0.0, -50.0), (1.0, -50.0), (2.0, -50.0)]) == [],
+    )
+
+
+def check_mora_clauses() -> None:
+    check(
+        "mora 假名/小假名/长音/汉字/拉丁",
+        (voice.mora("あ"), voice.mora("ゃ"), voice.mora("ー"), voice.mora("漢"))
+        == (1.0, 0.0, 1.0, 1.8),
+    )
+    check("mora 拉丁数字权重", close(voice.mora("A1"), 2.0))
+    check("mora 标点不计", close(voice.mora("、。"), 0.0))
+    check(
+        "mora 复合词",
+        close(voice.mora("きょう"), 2.0),
+        str(voice.mora("きょう")),
+    )
+    check(
+        "clauses 按停顿标点切分",
+        voice.clauses("おはよう、こんにちは。") == ["おはよう", "こんにちは。"],
+    )
+    check("clauses 开头纯标点丢弃", voice.clauses("、あい。") == ["あい。"])
+    check("clauses 纯标点并回前句", voice.clauses("あ、。") == ["あ。"])
+    check("clauses 无文本原样", voice.clauses("") == [""])
+
+
+def check_solve() -> None:
+    spans, ratios = voice.solve([1.0, 2.0], [(0.0, 1.0), (1.0, 3.0)], 1.0, set())
+    check(
+        "solve 1:1 精确对齐",
+        pairs_close([s for s in spans if s], [(0.0, 1.0), (1.0, 3.0)]),
+        str(spans),
+    )
+    check("solve 比例含两条", len(ratios) == 2 and all(close(r, 1.0) for r in ratios))
+
+    spans12, ratios12 = voice.solve([1.0], [(0.0, 0.5), (0.5, 1.0)], 1.0, set())
+    check(
+        "solve 1:2 合并两个语段",
+        pairs_close([s for s in spans12 if s], [(0.0, 1.0)]),
+        str(spans12),
+    )
+    check("solve 1:2 比例", len(ratios12) == 1 and close(ratios12[0], 1.0))
+
+    spans21, ratios21 = voice.solve([1.0, 3.0], [(0.0, 4.0)], 1.0, set())
+    check(
+        "solve 2:1 按权重切分语段",
+        pairs_close([s for s in spans21 if s], [(0.0, 1.0), (1.0, 4.0)]),
+        str(spans21),
+    )
+    check(
+        "solve 2:1 比例",
+        len(ratios21) == 2 and all(close(r, 1.0) for r in ratios21),
+    )
+
+    spans_u, ratios_u = voice.solve([1.0, 1.0], [(0.0, 10.0), (10.0, 11.0)], 1.0, {0})
+    check(
+        "solve 不确定句固定代价仍吸收",
+        pairs_close([s for s in spans_u if s], [(0.0, 10.0), (10.0, 11.0)]),
+        str(spans_u),
+    )
+    check(
+        "solve 不确定句不进比例自估",
+        len(ratios_u) == 1 and close(ratios_u[0], 1.0),
+        str(ratios_u),
+    )
+    spans_none, ratios_none = voice.solve([1.0], [], 1.0, set())
+    check("solve 无语段返回 None", spans_none == [None] and ratios_none == [])
+
+
+def check_align_screens() -> None:
+    frames = grid(4.0, 0.05, ((0.0, 1.0), (1.3, 3.3)))
+    screen = handoff.Screen(
+        0.0,
+        4.0,
+        [segment.Segment(0.0, 2.0, "あ"), segment.Segment(2.0, 4.0, "ああ")],
+    )
+    result, stats = voice.align_screens([screen], frames)
+    check(
+        "align_screens 窗内两子项贴合语段",
+        pairs_close(
+            [result.get((0, 0)), result.get((0, 1))],
+            [(0.0, 1.0), (1.3, 3.3)],
+            1e-6,
+        )
+        if (0, 0) in result and (0, 1) in result
+        else False,
+        str(result),
+    )
+    check(
+        "align_screens 统计与 c",
+        stats["aligned"] == 2 and stats["same"] == 0 and close(stats["c"], 1.0, 1e-6),
+        str(stats),
+    )
+    check(
+        "align_screens 只读不改入参",
+        [(s.start, s.end) for s in screen.segments] == [(0.0, 2.0), (2.0, 4.0)],
+    )
+
+    clip_frame = grid(3.0, 0.05, ((0.0, 3.0),))
+    clip = handoff.Screen(0.0, 2.0, [segment.Segment(0.0, 1.0, "あ")])
+    res_clip, _ = voice.align_screens([clip], clip_frame)
+    check(
+        "align_screens 不越屏窗(裁剪语段)",
+        (0, 0) in res_clip and pairs_close([res_clip[(0, 0)]], [(0.0, 2.0)], 1e-6),
+        str(res_clip),
+    )
+    away = handoff.Screen(2.0, 3.0, [segment.Segment(2.0, 3.0, "あ")])
+    res_away, stats_away = voice.align_screens([away], clip_frame)
+    check(
+        "align_screens 窗内无语音保持原时间",
+        res_away == {} and stats_away["same"] == 1,
+        str((res_away, stats_away)),
+    )
+
+    bgm_frames = [
+        (
+            i * 0.5,
+            -50.0 if i * 0.5 < 10 else (-20.0 if 10.5 <= i * 0.5 <= 11.0 else -90.0),
+        )
+        for i in range(24)
+    ]
+    bgm_screen = handoff.Screen(
+        0.0,
+        12.0,
+        [
+            segment.Segment(0.0, 5.0, "あ"),
+            segment.Segment(5.0, 10.0, "あ"),
+            segment.Segment(10.0, 12.0, "ああ"),
+        ],
+    )
+    res_bgm, stats_bgm = voice.align_screens([bgm_screen], bgm_frames)
+    check(
+        "align_screens BGM 内子项保持原时间",
+        set(res_bgm) == {(0, 2)}
+        and pairs_close([res_bgm[(0, 2)]], [(10.5, 11.5)], 1e-6),
+        str(res_bgm),
+    )
+    check(
+        "align_screens BGM 统计",
+        stats_bgm["kept_bgm"] == 2
+        and stats_bgm["same"] == 2
+        and stats_bgm["aligned"] == 1
+        and stats_bgm["bgm_utterances"] == 1,
+        str(stats_bgm),
+    )
+
+
+def check_violations() -> None:
+    screen = handoff.Screen(
+        0.0,
+        2.0,
+        [segment.Segment(0.0, 1.0, "あ"), segment.Segment(1.0, 2.0, "い")],
+    )
+    check("violations 合法时间为空", voice.violations([screen], {}) == [])
+    bad = voice.violations([screen], {(0, 0): (-0.2, 0.5), (0, 1): (0.4, 0.43)})
+    check(
+        "violations 越窗/过短/重叠三条",
+        len(bad) == 3
+        and any("越出屏窗" in x for x in bad)
+        and any("过短" in x for x in bad)
+        and any("早于前项终点" in x for x in bad),
+        str(bad),
+    )
+
+
+def check_align_video() -> None:
+    screens = [
+        handoff.Screen(
+            0.0,
+            1.1,
+            [
+                segment.Segment(0.0, 0.5, "あ", tr="旧A"),
+                segment.Segment(0.5, 1.0, "ああ"),
+            ],
+        )
+    ]
+    before = [(s.start, s.end) for s in handoff.flatten(screens)]
+    check(
+        "align_to_video 无视频跳过",
+        voice.align_screens_to_video(screens, None, quiet=True) is None
+        and [(s.start, s.end) for s in handoff.flatten(screens)] == before,
+    )
+    check(
+        "align_to_video 无音轨跳过",
+        voice.align_screens_to_video(screens, SILENT_FIXTURE, quiet=True) is None
+        and [(s.start, s.end) for s in handoff.flatten(screens)] == before,
+    )
+    stats = voice.align_screens_to_video(screens, AUDIO_FIXTURE, quiet=True)
+    flat = handoff.flatten(screens)
+    check(
+        "align_to_video 真音频写回",
+        stats is not None
+        and stats["applied"] is True
+        and stats["violations"] == []
+        and close(flat[0].start, 0.0, 1e-3)
+        and close(flat[0].end, 0.341, 1.1e-3)
+        and close(flat[1].start, 0.341, 1.1e-3)
+        and close(flat[1].end, 1.022, 1.1e-3),
+        str((stats, [(s.start, s.end) for s in flat])),
+    )
+
+    bad_frames = [
+        (
+            i * 0.5,
+            -50.0 if i * 0.5 < 10 else (-20.0 if 10.5 <= i * 0.5 <= 11.0 else -90.0),
+        )
+        for i in range(24)
+    ]
+    bad_screens = [
+        handoff.Screen(
+            0.0,
+            12.0,
+            [segment.Segment(0.0, 11.5, "あ"), segment.Segment(10.0, 11.5, "ああ")],
+        )
+    ]
+    old_pairs = [(s.start, s.end) for s in handoff.flatten(bad_screens)]
+    orig_rms = voice.rms_frames
+    voice.rms_frames = lambda _p: bad_frames
+    try:
+        bad_stats = voice.align_screens_to_video(bad_screens, AUDIO_FIXTURE, quiet=True)
+    finally:
+        voice.rms_frames = orig_rms
+    check(
+        "align_to_video 新增违规不写回",
+        bad_stats is not None
+        and bad_stats["applied"] is False
+        and len(bad_stats["violations"]) == 1
+        and [(s.start, s.end) for s in handoff.flatten(bad_screens)] == old_pairs,
+        str((bad_stats, [(s.start, s.end) for s in handoff.flatten(bad_screens)])),
+    )
+
+
+def _copy_audio_work(root: Path, name: str) -> tuple[Path, Path]:
+    work = root / name
+    (work / ".jpsub").mkdir(parents=True)
+    video = work / f"{name}.mp4"
+    shutil.copyfile(AUDIO_FIXTURE, video)
+    return work, video
+
+
+def check_save_work_aligns() -> None:
+    tmp = Path(harness.scratch(prefix="verify_voice_save_"))
+    try:
+        work, video = _copy_audio_work(tmp, "align_sm1")
+        seg_file = work / ".jpsub" / "screens.json"
+        handoff.write_screens(
+            [
+                handoff.Screen(
+                    0.0,
+                    1.1,
+                    [
+                        segment.Segment(0.0, 0.5, "あ", tr="旧A"),
+                        segment.Segment(0.5, 1.0, "ああ", tr="旧B"),
+                    ],
+                )
+            ],
+            seg_file,
+        )
+        new_screens = [
+            handoff.Screen(
+                0.0,
+                1.1,
+                [segment.Segment(0.0, 0.5, "あ"), segment.Segment(0.5, 1.0, "ああ")],
+            )
+        ]
+        pipeline.save_work(
+            pipeline.ExtractRequest(video=video, work=work, quiet=True),
+            handoff.flatten(new_screens),
+            work,
+            fresh=True,
+            screens=new_screens,
+        )
+        flat = handoff.flatten(handoff.read_screens(seg_file))
+        check(
+            "save_work 新识别自动语音对齐",
+            len(flat) == 2
+            and close(flat[0].start, 0.0, 1e-3)
+            and close(flat[0].end, 0.341, 1.1e-3)
+            and close(flat[1].end, 1.022, 1.1e-3),
+            str([(s.start, s.end) for s in flat]),
+        )
+        check(
+            "save_work 对齐后仍按对齐前键保留旧译文",
+            [s.tr for s in flat] == ["旧A", "旧B"],
+            str([s.tr for s in flat]),
+        )
+        check(
+            "save_work 对齐写回前备份",
+            bool(workdir.WorkDir.at(work).backup_names("screens.json")),
+        )
+
+        work2, video2 = _copy_audio_work(tmp, "align_sm2")
+        seg_file2 = work2 / ".jpsub" / "screens.json"
+        handoff.write_screens(
+            [
+                handoff.Screen(
+                    0.0,
+                    1.1,
+                    [
+                        segment.Segment(0.0, 0.5, "あ", tr="旧C"),
+                        segment.Segment(0.5, 1.0, "ああ", tr="旧D"),
+                    ],
+                )
+            ],
+            seg_file2,
+        )
+        segs2 = [segment.Segment(0.0, 0.5, "あ"), segment.Segment(0.5, 1.0, "ああ")]
+        pipeline.save_work(
+            pipeline.ExtractRequest(video=video2, work=work2, quiet=True),
+            segs2,
+            work2,
+            fresh=False,
+        )
+        flat2 = handoff.flatten(handoff.read_screens(seg_file2))
+        check(
+            "save_work 沿用识别(fresh=False)不对齐",
+            [(s.start, s.end) for s in flat2] == [(0.0, 0.5), (0.5, 1.0)],
+            str([(s.start, s.end) for s in flat2]),
+        )
+        check(
+            "save_work fresh=False 仍保留旧译文",
+            [s.tr for s in flat2] == ["旧C", "旧D"],
+            str([s.tr for s in flat2]),
+        )
+        work3, video3 = _copy_audio_work(tmp, "align_sm3")
+        seg_file3 = work3 / ".jpsub" / "screens.json"
+        handoff.write_screens(
+            [
+                handoff.Screen(
+                    0.0,
+                    1.0,
+                    [segment.Segment(0.0, 1.0, "あ", tr="旧E")],
+                ),
+                handoff.Screen(
+                    1.0,
+                    2.0,
+                    [segment.Segment(1.0, 2.0, "ああ", tr="旧F")],
+                ),
+            ],
+            seg_file3,
+        )
+        segs3 = [segment.Segment(0.0, 1.0, "あ"), segment.Segment(1.0, 2.0, "ああ")]
+        orig_rms = voice.rms_frames
+        voice.rms_frames = lambda _p: grid(2.0, 0.05, ((0.0, 0.8), (1.2, 2.0)))
+        try:
+            pipeline.save_work(
+                pipeline.ExtractRequest(video=video3, work=work3, quiet=True),
+                segs3,
+                work3,
+                fresh=True,
+            )
+        finally:
+            voice.rms_frames = orig_rms
+        flat3 = handoff.flatten(handoff.read_screens(seg_file3))
+        check(
+            "save_work OCR 建屏路径(fresh)也按音频对齐",
+            len(flat3) == 2
+            and close(flat3[0].start, 0.0, 1e-3)
+            and close(flat3[0].end, 0.8, 1.1e-3)
+            and close(flat3[1].start, 1.2, 1.1e-3)
+            and close(flat3[1].end, 2.0, 1.1e-3),
+            str([(s.start, s.end) for s in flat3]),
+        )
+        check(
+            "save_work OCR 建屏对齐后保留旧译文",
+            [s.tr for s in flat3] == ["旧E", "旧F"],
+            str([s.tr for s in flat3]),
+        )
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _fake_ai(todo, cfg, **kw):
+    d = {k: "译文" for k, _ in todo}
+    if kw.get("on_batch"):
+        kw["on_batch"](d)
+    return d
+
+
+def check_translate_paths() -> None:
+    tmp = Path(harness.scratch(prefix="verify_voice_tr_"))
+    orig = pipeline.ai.translate_texts_parallel
+    cfg = {"api_base": "http://127.0.0.1:1", "api_key": "k", "model": "m"}
+    try:
+        # 关长文:屏子项塌回整条后仍按音频对齐
+        work, _video = _copy_audio_work(tmp, "tr_sm1")
+        src = "おはよう。こんにちは。"
+        handoff.write_screens(
+            [
+                handoff.Screen(
+                    0.0,
+                    1.1,
+                    [
+                        segment.Segment(0.0, 0.55, "おはよう。", tr="旧1"),
+                        segment.Segment(0.55, 1.1, "こんにちは。", tr="旧2"),
+                    ],
+                    text=src,
+                )
+            ],
+            work / ".jpsub" / "screens.json",
+        )
+        calls: list[list[str]] = []
+
+        def fake_capture(todo, cfg, **kw):
+            calls.append([k for k, _ in todo])
+            return _fake_ai(todo, cfg, **kw)
+
+        pipeline.ai.translate_texts_parallel = fake_capture
+        pipeline.translate(
+            pipeline.TranslateRequest(
+                work=work, long=False, force=True, quiet=True, cfg=cfg
+            )
+        )
+        flat = handoff.flatten(handoff.read_screens(work / ".jpsub" / "screens.json"))
+        check("translate 关长文按整屏原文送翻", calls == [[src]], str(calls))
+        check(
+            "translate 关长文塌回整条后对齐",
+            len(flat) == 1
+            and flat[0].text == src
+            and close(flat[0].start, 0.0, 1e-3)
+            and close(flat[0].end, 1.022, 1.1e-3)
+            and flat[0].tr == "译文",
+            str([(s.start, s.end, s.text, s.tr) for s in flat]),
+        )
+
+        # 长文:展开单句段后按音频对齐,屏 text 与屏区间保留
+        work2, _video2 = _copy_audio_work(tmp, "tr_sm2")
+        handoff.write_screens(
+            [
+                handoff.Screen(
+                    0.0,
+                    1.1,
+                    [segment.Segment(0.0, 1.1, src)],
+                    text=src,
+                )
+            ],
+            work2 / ".jpsub" / "screens.json",
+        )
+        pipeline.ai.translate_texts_parallel = _fake_ai
+        pipeline.translate(
+            pipeline.TranslateRequest(
+                work=work2, long=True, force=True, quiet=True, cfg=cfg
+            )
+        )
+        screens2 = handoff.read_screens(work2 / ".jpsub" / "screens.json")
+        flat2 = handoff.flatten(screens2)
+        check(
+            "translate 长文展开成两句并保留屏 text/区间",
+            len(screens2) == 1
+            and screens2[0].text == src
+            and (screens2[0].start, screens2[0].end) == (0.0, 1.1)
+            and [s.text for s in flat2] == ["おはよう。", "こんにちは。"]
+            and [s.tr for s in flat2] == ["译文", "译文"],
+            str(
+                [
+                    (sc.start, sc.end, sc.text, [(s.text, s.tr) for s in sc.segments])
+                    for sc in screens2
+                ]
+            ),
+        )
+        check(
+            "translate 长文展开后按音频对齐",
+            len(flat2) == 2
+            and close(flat2[0].start, 0.0, 1e-3)
+            and close(flat2[0].end, 0.454, 1.1e-3)
+            and close(flat2[1].start, 0.454, 1.1e-3)
+            and close(flat2[1].end, 1.022, 1.1e-3),
+            str([(s.start, s.end) for s in flat2]),
+        )
+        check(
+            "translate 展开写回前备份",
+            bool(workdir.WorkDir.at(work2).backup_names("screens.json")),
+        )
+    finally:
+        pipeline.ai.translate_texts_parallel = orig
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def check_finish_video() -> None:
+    tmp = Path(harness.scratch(prefix="verify_voice_fin_"))
+    work = tmp / "fin_sm1"
+    (work / ".jpsub").mkdir(parents=True)
+    orig = pipeline.translate
+    seen: list[Path | None] = []
+    try:
+
+        def fake(req):
+            seen.append(req.video)
+            return work
+
+        pipeline.translate = fake
+        pipeline.finish(
+            pipeline.RunRequest(
+                extract=pipeline.ExtractRequest(video=AUDIO_FIXTURE, work=work),
+                translate=pipeline.TranslateRequest(work=work, force=True, quiet=True),
+                batch=True,
+                open_editor=False,
+            ),
+            work,
+        )
+    finally:
+        pipeline.translate = orig
+        shutil.rmtree(tmp, ignore_errors=True)
+    check(
+        "finish 把视频路径传给翻译请求(供对齐)",
+        seen == [AUDIO_FIXTURE],
+        str(seen),
+    )
+
+
+def check_mapping() -> None:
+    triggers = harness.triggers("verify_voice.py")
+    check(
+        "verify_voice 在 precommit 映射中",
+        "jpsub/voice.py" in triggers,
+        str(triggers),
+    )
+
+
+def main() -> int:
+    for fn in (
+        check_rms_fixture,
+        check_utterances_bgm,
+        check_mora_clauses,
+        check_solve,
+        check_align_screens,
+        check_violations,
+        check_align_video,
+        check_save_work_aligns,
+        check_translate_paths,
+        check_finish_video,
+        check_mapping,
+    ):
+        fn()
+    print(f"\n通过 {PASSED} 项,失败 {FAILED} 项")
+    if FAILURES:
+        print("  失败:" + "、".join(FAILURES))
+    return 0 if FAILED == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
