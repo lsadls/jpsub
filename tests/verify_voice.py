@@ -266,7 +266,7 @@ def check_align_screens() -> None:
     check(
         "align_screens BGM 统计",
         stats_bgm["kept_bgm"] == 2
-        and stats_bgm["same"] == 2
+        and stats_bgm["same"] == 0
         and stats_bgm["aligned"] == 1
         and stats_bgm["bgm_utterances"] == 1,
         str(stats_bgm),
@@ -360,7 +360,7 @@ def check_align_video() -> None:
         str((bad_stats, [(s.start, s.end) for s in handoff.flatten(bad_screens)])),
     )
 
-    bgm_only_frames = [(i * 0.5, -50.0) for i in range(20)]
+    bgm_only_frames = [(i * 0.5, -50.0 if i < 19 else -90.0) for i in range(20)]
     bgm_only_screen = [handoff.Screen(0.0, 10.0, [segment.Segment(0.0, 10.0, "あ")])]
     orig_rms = voice.rms_frames
     voice.rms_frames = lambda _p: bgm_only_frames
@@ -667,6 +667,37 @@ def check_translate_paths() -> None:
             "translate 展开写回前备份",
             bool(workdir.WorkDir.at(work2).backup_names("screens.json")),
         )
+        # 普通翻译路径(非长文、不塌回):_persist 写回前也对齐
+        work3, _video3 = _copy_audio_work(tmp, "tr_sm3")
+        handoff.write_screens(
+            [
+                handoff.Screen(
+                    0.0,
+                    1.1,
+                    [
+                        segment.Segment(0.0, 0.55, "おはよう。"),
+                        segment.Segment(0.55, 1.1, "こんにちは。"),
+                    ],
+                    text=src,
+                )
+            ],
+            work3 / ".jpsub" / "screens.json",
+        )
+        pipeline.ai.translate_texts_parallel = _fake_ai
+        pipeline.translate(
+            pipeline.TranslateRequest(work=work3, force=True, quiet=True, cfg=cfg)
+        )
+        flat3 = handoff.flatten(handoff.read_screens(work3 / ".jpsub" / "screens.json"))
+        check(
+            "translate 普通路径 _persist 写回前对齐",
+            len(flat3) == 2
+            and close(flat3[0].start, 0.0, 1e-3)
+            and close(flat3[0].end, 0.454, 1.1e-3)
+            and close(flat3[1].start, 0.454, 1.1e-3)
+            and close(flat3[1].end, 1.022, 1.1e-3)
+            and [s.tr for s in flat3] == ["译文", "译文"],
+            str([(s.start, s.end, s.tr) for s in flat3]),
+        )
     finally:
         pipeline.ai.translate_texts_parallel = orig
         shutil.rmtree(tmp, ignore_errors=True)
@@ -684,11 +715,12 @@ def check_finish_video() -> None:
             seen.append(req.video)
             return work
 
+        tr_req = pipeline.TranslateRequest(work=work, force=True, quiet=True)
         pipeline.translate = fake
         pipeline.finish(
             pipeline.RunRequest(
                 extract=pipeline.ExtractRequest(video=AUDIO_FIXTURE, work=work),
-                translate=pipeline.TranslateRequest(work=work, force=True, quiet=True),
+                translate=tr_req,
                 batch=True,
                 open_editor=False,
             ),
@@ -711,7 +743,7 @@ def check_finish_video() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
     check(
         "finish 把抽取视频补进未指定 video 的翻译请求(对齐需要音频)",
-        seen == [AUDIO_FIXTURE, SILENT_FIXTURE],
+        seen == [AUDIO_FIXTURE, SILENT_FIXTURE] and tr_req.video is None,
         str(seen),
     )
 
@@ -725,6 +757,100 @@ def check_mapping() -> None:
     )
 
 
+def check_threshold_fallback() -> None:
+    """无数字静音的素材(真人录音/带底噪)用 Otsu 阈值切语段且不判 BGM。"""
+    frames = grid(4.0, 0.05, ((0.0, 0.6), (1.2, 2.0)), on=-20.0, bg=-45.0)
+    screens = [
+        handoff.Screen(
+            0.0,
+            2.0,
+            [segment.Segment(0.0, 1.0, "あ"), segment.Segment(1.0, 2.0, "ああ")],
+        )
+    ]
+    result, stats = voice.align_screens(screens, frames)
+    check(
+        "无数字静音素材用自适应阈值切语段(不整片判BGM)",
+        stats["bgm_utterances"] == 0
+        and stats["kept_bgm"] == 0
+        and set(result) == {(0, 0), (0, 1)}
+        and pairs_close(
+            [result[(0, 0)], result[(0, 1)]], [(0.0, 0.6), (1.2, 2.0)], 1e-3
+        ),
+        str((result, stats)),
+    )
+    flat_frames = [(i * 0.5, -21.0) for i in range(20)]
+    q, use_bgm = voice._quiet_threshold(flat_frames)
+    check(
+        "音量分布过窄回退 -85dB 且不启用 BGM",
+        q == voice._QUIET_DB and use_bgm is False,
+        str((q, use_bgm)),
+    )
+
+
+def check_rms_cache() -> None:
+    """RMS 帧缓存:第二次对齐不重解码;缓存键变了重新取帧。"""
+    tmp = Path(harness.scratch(prefix="verify_voice_cache_"))
+    try:
+        work, video = _copy_audio_work(tmp, "cache_sm1")
+        cache = work / ".jpsub" / "voice-rms.json"
+        screens = [
+            handoff.Screen(
+                0.0,
+                1.1,
+                [segment.Segment(0.0, 0.5, "あ"), segment.Segment(0.5, 1.0, "ああ")],
+            )
+        ]
+        first = voice.align_screens_to_video(
+            screens, video, quiet=True, cache_path=cache
+        )
+        check(
+            "RMS 缓存首次写盘",
+            cache.is_file() and first is not None and first["applied"] is True,
+            str(first),
+        )
+        orig_rms = voice.rms_frames
+
+        def boom(_p):
+            raise AssertionError("缓存命中后不应重解码音轨")
+
+        voice.rms_frames = boom
+        try:
+            second = voice.align_screens_to_video(
+                screens, video, quiet=True, cache_path=cache
+            )
+        finally:
+            voice.rms_frames = orig_rms
+        segs = screens[0].segments
+        check(
+            "RMS 缓存命中不重解码且对齐一致",
+            second is not None
+            and second["applied"] is True
+            and close(segs[0].start, 0.0, 1e-3)
+            and close(segs[0].end, 0.341, 2e-3)
+            and close(segs[1].end, 1.022, 2e-3),
+            str((second, [(s.start, s.end) for s in segs])),
+        )
+        # 缓存键(视频路径)变了 → 未命中,重新取帧
+        data = cache.read_text(encoding="utf-8")
+        cache.write_text(
+            data.replace(str(video.resolve()), "other.mp4"), encoding="utf-8"
+        )
+        called: list[Path] = []
+
+        def fake(p):
+            called.append(p)
+            return orig_rms(p)
+
+        voice.rms_frames = fake
+        try:
+            voice.align_screens_to_video(screens, video, quiet=True, cache_path=cache)
+        finally:
+            voice.rms_frames = orig_rms
+        check("RMS 缓存键变了重新取帧", called == [video], str(called))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main() -> int:
     for fn in (
         check_rms_fixture,
@@ -734,6 +860,8 @@ def main() -> int:
         check_align_screens,
         check_violations,
         check_align_video,
+        check_threshold_fallback,
+        check_rms_cache,
         check_save_work_aligns,
         check_save_work_old_key_fallback,
         check_translate_paths,

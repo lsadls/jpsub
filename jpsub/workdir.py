@@ -158,6 +158,11 @@ class WorkDir:
         return self.hidden / "vision-cache.json"
 
     @property
+    def voice_rms(self) -> Path:
+        """语音对齐的音轨 RMS 缓存(视频路径+mtime+size 作键,视频变了自动失效)。"""
+        return self.hidden / "voice-rms.json"
+
+    @property
     def screens(self) -> Path:
         """唯一字幕数据文件:屏自带起止秒与整屏原文,子项是当前字幕条目。"""
         return self.hidden / SCREENS_NAME

@@ -14,7 +14,7 @@ import json
 import shutil
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from PIL import Image
@@ -712,7 +712,9 @@ def _align_voice_screens(
     """工作流收尾:按视频音轨把各屏子项时间对齐到语音(无音轨跳过,不改文本)。"""
     wd = workdir.WorkDir.at(work)
     v = Path(video) if video and Path(video).is_file() else wd.video()
-    stats = voice.align_screens_to_video(screens, v, quiet=quiet)
+    stats = voice.align_screens_to_video(
+        screens, v, quiet=quiet, cache_path=wd.voice_rms
+    )
     if stats is not None:
         utils.dbg(
             {
@@ -1272,6 +1274,7 @@ def translate(req: TranslateRequest) -> Path:
                 n += 1
         cache.save()  # 长文模式的单句缓存也在此落盘(中断续翻的关键)
         if acc:
+            _align_voice_screens(screens, req.video, work, quiet=quiet)
             handoff.write_segments(segs, seg_file)
         if n and not quiet:
             print(f"译文已写回 {seg_file}(新翻译 {n} 句)")
@@ -1436,21 +1439,23 @@ def finish(req: RunRequest, work: Path) -> Path:
     video = req.extract.video
     if req.translate is None:
         return work
-    if req.translate.video is None:
-        req.translate.video = video
+    tr = req.translate
+    if tr.video is None:
+        # 不突变调用方的请求对象:对齐要用抽取视频的音轨
+        tr = replace(tr, video=video)
     if req.extract.vision:
         # 视觉整读识别一次就给出原文+译文(重新OCR翻译也一样),force 只该重跑识别:
         # 再让文本 AI 把刚拿到的视觉译文整段重翻,既覆盖读图译文又多花一份钱
         # (2026-12-20 日志:90 段全自带译文,随后仍重翻 140 单句、13563 token)。
         # OCR 路线识别只出原文,run --force 保持全量重翻;视觉路线的缺译/坏译句
         # 仍由下面的 has_pending 兜底。
-        req.translate.force = False
+        tr = replace(tr, force=False)
     # force(run --force/重新OCR翻译,OCR 路线)必须重翻:save_work 会保留同键同原文的
     # 旧译文,只看 has_pending 会判成"无待译"而整条跳过,用户点了重跑却什么都没重翻
     t_tr = time.monotonic()
-    pending = req.translate.force or has_pending(work)
+    pending = tr.force or has_pending(work)
     if pending:
-        translate(req.translate)
+        translate(tr)
     # 没待翻的句子时不附用时(否则会显示「用时 0.0s」,看起来像翻译失败了)
     tr_dur = f"(用时 {time.monotonic() - t_tr:.1f}s)" if pending else ""
     if req.batch:

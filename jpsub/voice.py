@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import statistics
@@ -46,6 +47,7 @@ def rms_frames(video: Path) -> list[tuple[float, float]]:
         "-nostats",
         "-i",
         str(video),
+        "-vn",
         "-af",
         (
             "astats=metadata=1:reset=1,"
@@ -68,6 +70,10 @@ def rms_frames(video: Path) -> list[tuple[float, float]]:
             v = m.group(1)
             out.append((pts, float(v) if v != "-inf" else -90.0))
             pts = None
+    if proc.returncode != 0:
+        raise SystemExit(
+            f"错误:ffmpeg 取音量失败(退出码 {proc.returncode}),检查视频音轨"
+        )
     if not out:
         raise SystemExit("错误:没能从音频取到音量数据(astats 无输出),检查视频音轨")
     return out
@@ -204,9 +210,11 @@ def detect_speech_segments(
 
 
 def _frame_dt(frames: list[tuple[float, float]]) -> float:
-    """相邻帧时间差;空/单帧用默认音频帧间隔。"""
+    """相邻帧时间差的中位数(末帧 pts 抖动不污染);空/单帧用默认音频帧间隔。"""
     if len(frames) > 1:
-        return frames[-1][0] - frames[-2][0]
+        return statistics.median(
+            frames[i + 1][0] - frames[i][0] for i in range(len(frames) - 1)
+        )
     return _FRAME_DT
 
 
@@ -347,7 +355,8 @@ def solve(
             spans[i2] = (ut[j2][0], ut[j2 + 1][1])
         elif kind == "2:1":
             a, b = ut[j2]
-            mid = a + (b - a) * cw[i2] / (cw[i2] + cw[i2 + 1])
+            tot = cw[i2] + cw[i2 + 1]
+            mid = a + (b - a) * (cw[i2] / tot if tot > 0 else 0.5)
             spans[i2], spans[i2 + 1] = (a, mid), (mid, b)
     ratios = [
         (spans[k][1] - spans[k][0]) / cw[k]
@@ -380,6 +389,22 @@ def violations(
     return bad
 
 
+def _quiet_threshold(frames: list[tuple[float, float]]) -> tuple[float, bool]:
+    """对齐用的静音分界与是否启用 BGM 判据。
+
+    素材里有数字静音帧(<= _QUIET_DB,如 TTS/数字静音的动画)时用 -85dB 并启用
+    BGM 判据(与原判据一致);否则(真人录音、全程带底噪)用 Otsu 自适应阈值且不
+    启用 BGM 判据——否则整片连续高能量会被当成 BGM,对齐永远不写回。
+    音量分布过窄(全程等响/全静音,Otsu 抛错)时回退 -85dB(整片一个语段)。
+    """
+    if any(db <= _QUIET_DB for _, db in frames):
+        return _QUIET_DB, True
+    try:
+        return _auto_threshold([db for _, db in frames]), False
+    except SystemExit:
+        return _QUIET_DB, False
+
+
 def align_screens(
     screens: list[handoff.Screen], frames: list[tuple[float, float]]
 ) -> tuple[dict[tuple[int, int], tuple[float, float]], dict]:
@@ -389,8 +414,9 @@ def align_screens(
     (无语音窗、BGM 内、分句全没排上)不在表里,保持原时间。c 由全部 1:1
     对的中位比迭代自估(_ALIGN_ROUNDS 轮),不改文本、不改屏窗。
     """
-    uts = utterances(frames)
-    bgm = bgm_spans(frames)
+    q, use_bgm = _quiet_threshold(frames)
+    uts = utterances(frames, quiet_db=q)
+    bgm = bgm_spans(frames) if use_bgm else []
 
     def in_bgm(a: float, b: float) -> bool:
         return any(a < y and b > x for x, y in bgm)
@@ -445,7 +471,8 @@ def align_screens(
             if ratios:
                 c = statistics.median(ratios)
     flat = [(si, k) for si, sc in enumerate(screens) for k in range(len(sc.segments))]
-    same = [key for key in flat if key not in result]
+    kept = set(kept_bgm)
+    same = [key for key in flat if key not in result and key not in kept]
     return result, {
         "screens": len(screens),
         "segments": len(flat),
@@ -458,24 +485,71 @@ def align_screens(
     }
 
 
+def _load_rms_cache(path: Path, video: Path) -> list[tuple[float, float]] | None:
+    """读 RMS 帧缓存:视频路径+mtime+size 一致才用;坏文件/键变了当未命中。"""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        st = video.stat()
+    except OSError, ValueError:
+        return None
+    if (
+        data.get("video") != str(video.resolve())
+        or data.get("mtime") != st.st_mtime_ns
+        or data.get("size") != st.st_size
+    ):
+        return None
+    frames = data.get("frames")
+    if not isinstance(frames, list):
+        return None
+    try:
+        return [(float(t), float(db)) for t, db in frames]
+    except TypeError, ValueError:
+        return None
+
+
+def _save_rms_cache(path: Path, video: Path, frames: list[tuple[float, float]]) -> None:
+    """写 RMS 帧缓存(原子写;写不了不影响对齐本身)。"""
+    try:
+        st = video.stat()
+        data = {
+            "video": str(video.resolve()),
+            "mtime": st.st_mtime_ns,
+            "size": st.st_size,
+            "frames": [[round(t, 4), round(db, 2)] for t, db in frames],
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
 def align_screens_to_video(
     screens: list[handoff.Screen],
     video: Path | None,
     *,
     quiet: bool = False,
+    cache_path: Path | None = None,
 ) -> dict | None:
     """工作流入口:从视频音轨取 RMS,按屏窗原地对齐子项时间。
 
-    视频缺失/没音轨/取不到音量 → 返回 None(不改时间)。有对齐结果时检查
-    不变量:只拦本次新增的违规(原文件已有的小问题不挡写回);通过才写回
-    (毫秒取整),返回统计(stats['violations'] 与是否写回的 applied)。
+    视频缺失/没音轨/取不到音量 → 返回 None(不改时间);ffmpeg 缺失不吞,照常报错。
+    `cache_path` 给定时按视频路径+mtime+size 缓存帧表,视频变了自动重取。
+    有对齐结果时检查不变量:只拦本次新增的违规(原文件已有的小问题不挡写回);
+    通过才写回(毫秒取整),返回统计(stats['violations'] 与是否写回的 applied)。
     """
     if video is None or not Path(video).is_file():
         return None
-    try:
-        frames = rms_frames(Path(video))
-    except SystemExit, OSError:
-        return None
+    v = Path(video)
+    frames = _load_rms_cache(cache_path, v) if cache_path else None
+    if frames is None:
+        try:
+            frames = rms_frames(v)
+        except SystemExit:
+            return None
+        if cache_path:
+            _save_rms_cache(cache_path, v, frames)
     result, stats = align_screens(screens, frames)
     if not result:
         # 整段音轨都被判为 BGM 时,统计仍有意义:告诉调用方"不是没音轨,而是
