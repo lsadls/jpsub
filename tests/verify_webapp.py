@@ -343,6 +343,74 @@ def check_upload_routes() -> None:
         srv2.server_close()
 
 
+def check_home_upload_route() -> None:
+    """A7 主页 POST /upload(投稿):参数组装成 `upload <work>` 子命令,不真跑。
+
+    这条路此前零覆盖——它会 spawn 真投稿子进程,测试不敢碰,于是"投稿弹窗填的
+    参数没传下去"这类回归全绿。做法:替换 app.spawn 记录调用(不启动进程),
+    断言缺目录不 spawn、有目录时 title/desc/tags/video/tid/delay 都进了 argv。
+    """
+    tmp = Path(harness.scratch(prefix="webapp-uproute-"))
+    home = build_home(tmp)
+    work = tmp / "out" / "条目A"
+    work.mkdir(parents=True, exist_ok=True)
+    (work / "a.mp4").write_bytes(b"x")
+    calls: list[list[str]] = []
+    home.spawn = lambda desc, cmd, **kw: (calls.append(list(cmd)), 0)[1]
+    srv = srv_of(home)
+    threading.Thread(
+        target=lambda: srv.serve_forever(poll_interval=0.05), daemon=True
+    ).start()
+    addr = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        got = post_json(addr, "/upload", {"name": "没有这个条目"})
+        check(
+            "A7 主页投稿:工作目录不存在时不 spawn",
+            got.get("ok") is False and not calls,
+            f"{got} calls={calls}",
+        )
+        got = post_json(
+            addr,
+            "/upload",
+            {
+                "name": "条目A",
+                "title": "标题T",
+                "desc": "简介D",
+                "tags": "a,b",
+                "video": "a.mp4",
+                "tid": 21,
+                "delay": 3600,
+            },
+        )
+        cmd = calls[-1] if calls else []
+        tail = cmd[cmd.index("upload") :] if "upload" in cmd else []
+        check(
+            "A7 主页投稿:参数原样转成 upload 子命令",
+            got.get("ok") is True
+            and tail
+            == [
+                "upload",
+                str(work),
+                "--video",
+                "a.mp4",
+                "--title",
+                "标题T",
+                "--desc",
+                "简介D",
+                "--tags",
+                "a,b",
+                "--tid",
+                "21",
+                "--delay",
+                "3600",
+            ],
+            f"{got} argv={tail}",
+        )
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def check_http(names: list[str]) -> None:
     for name in names:
         build, endpoints = TOOLS[name]
@@ -1157,6 +1225,7 @@ def main() -> int:
     check_upload_routes()
     if not args.only or "edit" in names:
         check_idle_quit()
+    check_home_upload_route()
     if not args.only or "edit" in names:
         check_request_semantics()
     if not args.only or "home" in names:
