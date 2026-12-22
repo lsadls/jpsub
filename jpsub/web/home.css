@@ -1,6 +1,18 @@
-/* 主页布局:顶部状态条 + 2×2 面板。基础控件/组件样式在 common.css。 */
-#grid{display:grid;grid-template-columns:minmax(340px,1fr) minmax(340px,1fr);gap:14px 20px;margin-top:10px;align-items:start}
-@media (max-width:880px){#grid{grid-template-columns:1fr}}
+/* 主页布局:顶部状态条 + 左列流程 / 右列(工作目录 + 任务),③ 批量脚本在下方整行。
+   右列用绝对定位的 .inner 脱离文档流:行高只由左列流程决定,右列再 stretch 到同高,
+   于是「工作目录 + 任务」之和恒等于流程区高度——工作目录区吃掉剩余空间,任务区只占自己的内容高。
+   基础控件/组件样式在 common.css。 */
+#grid{display:grid;grid-template-columns:1fr 1fr;gap:10px 14px;margin-top:8px;align-items:stretch}
+#grid>.col{min-width:0}
+#grid>.col.right{position:relative}
+#grid>.col.right>.inner{position:absolute;inset:0;display:flex;flex-direction:column;gap:10px}
+.inner>.pane.list{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+.inner>.pane.jobs{flex:0 0 auto}
+.pane.script{margin-top:10px}
+@media (max-width:880px){
+  #grid{grid-template-columns:1fr}
+  #grid>.col.right>.inner{position:static}
+}
 
 /* 状态条:选中项 + 运行中任务,滚动时始终可见 */
 #bar{position:sticky;top:0;z-index:20;display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;
@@ -11,29 +23,34 @@
 #bar .sep{color:var(--line)}
 
 /* 面板:① 流程按真实流水线顺序分组,序号是信息不是装饰 */
-.step{display:flex;gap:6px;align-items:flex-start;margin-top:10px}
+.step{display:flex;gap:6px;align-items:flex-start;margin-top:6px}
 .step>.no{flex:0 0 18px;height:18px;line-height:18px;text-align:center;border-radius:50%;
   background:var(--accent-bg);color:#cfeae6;font-size:11px;font-weight:600;margin-top:2px}
 .step>.body{flex:1;min-width:0}
 .step>.body>.st{display:block;margin-bottom:2px}
-.step>.body>.hint{margin-bottom:2px}
-.sec.danger{border:1px solid #5a2f2f;border-radius:6px;padding:6px 8px;background:rgba(120,40,40,.12)}
+#grid .sec{margin-top:6px}
+#grid .row{margin-top:6px}
+.sec.danger{border:1px solid #5a2f2f;border-radius:6px;padding:5px 8px;background:rgba(120,40,40,.12)}
 .sec.danger .st{color:var(--danger)}
 details#help{margin-top:12px;color:var(--ink-dim);font-size:13px;line-height:1.9}
 details#help summary{cursor:pointer;color:var(--accent);font-size:13px;padding:4px 0}
 details#help b{color:var(--ink-dim)}
 
 /* ② 条目表 */
-#listbox{max-height:50vh;overflow-y:auto}
+#listbox{flex:1 1 auto;min-height:0;overflow-y:auto}
 #list,#archlist{margin-top:0}
 #list th,#archlist th{position:sticky;top:0;background:var(--surface);z-index:1}
 #list tr[data-name],#archlist tr[data-name]{cursor:pointer}
 #list tr[data-name]:hover,#archlist tr[data-name]:hover{background:#262b31}
 #list tr.sel,#archlist tr.sel{background:#2d3a33}
-/* 归档:条目表下面单独一个列表,自己的表头,默认收起 */
-#archwrap{margin-top:8px}
-#archwrap summary{cursor:pointer;color:var(--ink-dim);font-size:12px;padding:4px 0}
-#archlistbox{max-height:30vh;overflow-y:auto}
+/* 归档:条目表下面单独一个列表,自己的表头,默认收起;展开时工作目录表让位(见 home.js)。
+   用 div+button 而不是 details:details 的内容被 shadow slot 包一层,不是 flex item,
+   里面的列表吃不满剩余高度,会溢出压到 ④ 任务区。 */
+#archwrap{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;margin-top:6px}
+#archbtn{flex:0 0 auto;background:none;border:0;padding:4px 0;text-align:left;
+  color:var(--ink-dim);font-size:12px;cursor:pointer}
+#archbtn:hover{color:var(--ink)}
+#archlistbox{flex:1 1 auto;min-height:0;overflow-y:auto}
 #archlist{width:100%}
 #archlist td{opacity:.8}
 #selname{font-weight:normal;color:var(--warn);font-size:12px}
@@ -43,7 +60,7 @@ details#help b{color:var(--ink-dim)}
 .outbox pre{margin:0;font-size:12px;color:#9cc4a8;white-space:pre-wrap}
 
 /* ④ 任务 */
-#jobs{margin-top:6px;max-height:40vh;overflow-y:auto;font-size:13px}
+#jobs{margin-top:4px;max-height:13vh;overflow-y:auto;font-size:13px}
 .job{padding:2px 4px;cursor:pointer;border-radius:3px}
 .job:hover{background:#262b31}
 .job.run{color:var(--warn)}

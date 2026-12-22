@@ -566,6 +566,15 @@ function syncSubBtn(){
   $('subrun').textContent=op.selectedOptions[0].textContent;
 }
 $('subop').onchange=syncSubBtn;syncSubBtn();
+// 归档列表默认收起;展开时折叠工作目录列表(两个列表抢同一块高度)
+function toggleArch(){
+  const open=$('archbtn').getAttribute('aria-expanded')!=='true';
+  $('archbtn').setAttribute('aria-expanded',open);
+  $('archarrow').textContent=open?'▾':'▸';
+  $('archlistbox').style.display=open?'':'none';
+  $('listbox').style.display=open?'none':'';
+}
+$('archlistbox').style.display='none';
 refresh();
 // 任务状态由服务端推送(SSE):首帧就是当前快照,不用先拉一次
 subscribe('jobs',j=>{lastJobs=j;renderJobs(j)},()=>{});

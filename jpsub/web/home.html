@@ -8,6 +8,7 @@
 <span>选中 <b id=barname>未选择条目</b></span><span class=sep>·</span><span id=barjob>空闲</span>
 </div>
 <div id=grid>
+<div class=col>
 <div class=pane>
 <h3>① 流程(选中条目在 ② 点行)</h3>
 <div class=sec>
@@ -22,7 +23,6 @@
 <option value=auto>自动</option><option value=ocr>文字OCR</option><option value=vision>视觉整读</option></select>
 </div>
 <div class=step><span class=no>1</span><div class=body><span class=st>下载</span>
-<span class=hint>整条流水线或只到下载为止</span>
 <div class=btns>
 <button onclick=job('download',{},this)>下载并翻译</button>
 <button onclick=job('download',{only:'download-only'},this)>仅下载</button>
@@ -30,13 +30,11 @@
 <button onclick=job('download',{burn:true},this)>下载+烧录</button>
 </div></div></div>
 <div class=step><span class=no>2</span><div class=body><span class=st>识别</span>
-<span class=hint>已有识别结果会跳过;要重跑用「重新OCR」</span>
 <div class=btns>
 <button title="已有识别结果会跳过,要重跑用「重新OCR」" onclick=job('run',{notrans:true},this)>OCR</button>
 <button onclick=job('extract',{force:true,notrans:true},this)>重新OCR</button>
 </div></div></div>
 <div class=step><span class=no>3</span><div class=body><span class=st>翻译</span>
-<span class=hint>本地视频从识别开始跑;重翻与重新OCR翻译都消耗 API 额度</span>
 <div class=btns>
 <button onclick=job('run',{},this)>翻译</button>
 <button onclick=job('run',{burn:true},this)>翻译+烧录</button>
@@ -46,7 +44,6 @@
 <button onclick=job('proofread',{},this)>AI 校对</button>
 </div></div></div>
 <div class=step><span class=no>4</span><div class=body><span class=st>编辑与产出</span>
-<span class=hint>编辑改译文与字幕样式;烧录会把字幕压进画面</span>
 <div class=btns>
 <button onclick=job('edit',{},this)>编辑</button>
 <button onclick=job('mask',{},this)>打码</button>
@@ -85,25 +82,35 @@
 </div></div>
 <div class=row>
 <label class=hint title="勾选后所有按钮触发的任务自动追加 --debug,把全流程日志写入 logs/debug-<日期>.log">
-<input type=checkbox id=dbg>Debug 日志(记录全流程到 logs/debug-<日期>.log)</label>
+<input type=checkbox id=dbg>Debug 日志</label>
 </div>
 <div class=row>
 <span class=lbl>自定义命令</span>
-<input id=ccmd type=text style="flex:1" placeholder="完整命令,如 download sm123 -v 720p -a best --download-only">
+<input id=ccmd type=text style="flex:1" placeholder="如 download sm123 -v 720p">
 <button onclick=runCmd()>运行</button>
 </div>
 </div>
-<div class=pane>
+</div>
+<div class="col right">
+<div class=inner>
+<div class="pane list">
 <h3>② output/ 视频与工作目录（点击行选中） <span id=selname></span> <button onclick=openDir()>打开文件夹</button></h3>
 <div id=listbox><table id=list><tr><th style=width:50%>名称</th><th>状态</th></tr></table></div>
-<details id=archwrap style="display:none">
-<summary>已归档 <span id=archn>0</span> 项（视频已删,在 output/archive/）</summary>
+<div id=archwrap style="display:none">
+<button id=archbtn aria-expanded=false onclick=toggleArch()><span id=archarrow>▸</span> 已归档 <span id=archn>0</span> 项（视频已删,在 output/archive/）</button>
 <div id=archlistbox><table id=archlist><tr><th style=width:44%>名称</th><th style=width:26%>选择字幕区</th><th>状态</th></tr></table></div>
-</details>
 </div>
-<div class=pane>
+</div>
+<div class="pane jobs">
+<h3>④ 任务（点击选中,可终止） <button onclick=killJob()>终止选中</button></h3>
+<div id=jobs role=status aria-live=polite></div>
+</div>
+</div>
+</div>
+</div>
+<div class="pane script">
 <h3>③ 批量脚本（等价 jpsub -s,每行一条调用,# 注释）</h3>
-<textarea id=stext rows=10 placeholder="sm43168834
+<textarea id=stext rows=6 placeholder="sm43168834
 https://www.nicovideo.jp/watch/sm12345678 --comment 剧场
 # 一行一个任务,# 是注释" style=width:100%></textarea>
 <div style=margin-top:6px>
@@ -111,11 +118,6 @@ https://www.nicovideo.jp/watch/sm12345678 --comment 剧场
 自定义参数(可选) <input id=extra type=text style=width:220px placeholder="--fps 2.0 --comment 剧场">
 </div>
 <div class=outbox><pre id=sout>(输出显示在这里)</pre></div>
-</div>
-<div class=pane>
-<h3>④ 任务（点击选中,可终止） <button onclick=killJob()>终止选中</button></h3>
-<div id=jobs role=status aria-live=polite></div>
-</div>
 </div>
 <details id=help>
 <summary>完整说明:每个按钮做什么</summary>
