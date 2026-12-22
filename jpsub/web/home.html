@@ -21,6 +21,9 @@
 <span style="display:flex;gap:6px;align-items:center;flex:0 0 auto"><span class=lbl>识别</span>
 <select id=wf title="本次运行用哪条识别链路;「自动」= 字幕区为整屏(crop 1,拓也类)走视觉整读,只裁字幕条等其他素材走百度 OCR。默认值在 .env 的 WORKFLOW / CROP_WORKFLOW;切换后已有识别结果仍会跳过,要重跑用「重新OCR」">
 <option value=auto>自动</option><option value=ocr>文字OCR</option><option value=vision>视觉整读</option></select>
+<span class=lbl>长文</span>
+<select id=long title="长文模式:每条原文按「。」拆成单句逐句翻译,拆出来的句子各自成一条字幕。「自动」= 按 .env 的 TAG_LONG 标签判定(标签命中才拆),与命令行 --long / --no-long 同一套三态">
+<option value=auto>自动</option><option value=1>拆句</option><option value=0>不拆</option></select>
 </span>
 </div>
 <div class=step><span class=no>1</span><div class=body><span class=st>下载</span>

@@ -872,10 +872,12 @@ def check_home_job_labels() -> None:
             )
             # 识别下拉:vision/ocr 要落成 extract.vision,auto 交给 .env 判定
             seen: list[bool] = []
+            seen_long: list[bool | None] = []
             orig_inline = h._spawn_inline
 
             def spy(req, op=""):
                 seen.append(bool(req.extract.vision))
+                seen_long.append(None if req.translate is None else req.translate.long)
                 return orig_inline(req, op=op)
 
             h._spawn_inline = spy  # 只在这段内窥探,下面的用例要看到真实任务入队
@@ -894,6 +896,21 @@ def check_home_job_labels() -> None:
                     ),
                     str(seen),
                 )
+            # 长文下拉三态:1→--long(True)、0→--no-long(False)、auto→不传(None)
+            for lv, want in (("1", True), ("0", False), ("auto", None)):
+                n0 = len(seen_long)
+                r = _post_json(addr, "/job/run", {"path": str(video), "long": lv})
+                if not r.get("ok"):
+                    fail(f"A6 长文下拉 {lv} 提交失败", str(r))
+                check(
+                    f"A6 长文下拉 {lv} → translate.long={want}",
+                    wait_until(
+                        lambda n0=n0, want=want: (
+                            len(seen_long) > n0 and seen_long[-1] == want
+                        )
+                    ),
+                    str(seen_long),
+                )
             h._spawn_inline = orig_inline
             # 下载按钮也要跟「识别」下拉:下载后的识别由同一条命令继续跑
             dl_argv: list[list[str]] = []
@@ -906,11 +923,24 @@ def check_home_job_labels() -> None:
             h.spawn = spy_spawn
             _post_json(addr, "/job/download", {"url": "sm1", "workflow": "vision"})
             wait_until(lambda: bool(dl_argv))
+            _post_json(addr, "/job/download", {"url": "sm1", "long": "0"})
+            wait_until(lambda: len(dl_argv) > 1)
             h.spawn = orig_spawn
             check(
                 "A6 下载任务也带上识别下拉",
-                bool(dl_argv) and "--vision" in dl_argv[-1],
+                bool(dl_argv) and "--vision" in dl_argv[0],
                 str(dl_argv),
+            )
+            check(
+                "A6 下载任务带上长文下拉",
+                len(dl_argv) > 1 and "--no-long" in dl_argv[1],
+                str(dl_argv),
+            )
+            badl = _post_json(addr, "/job/run", {"path": str(video), "long": "??"})
+            check(
+                "A6 未知长文取值给中文原因",
+                badl.get("ok") is False and "长文取值" in badl.get("err", ""),
+                str(badl),
             )
             bad = _post_json(addr, "/job/run", {"path": str(video), "workflow": "??"})
             check(

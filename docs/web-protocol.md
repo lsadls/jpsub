@@ -59,7 +59,10 @@
 | `translate` `render` `edit` `proofread` | `name`, `force` | 对工作目录操作 |
 | `mask` `maskapply` `burn` | `name`/`path` | 对视频操作；`burn` 遇到 `masks.json` 会自动先打码 |
 
-公共字段：`label`（任务名，取按钮文案）、`debug`（追加 `--debug`）、`extra`（自定义参数）。
+公共字段：`label`（任务名，取按钮文案）、`debug`（追加 `--debug`）、`extra`（自定义参数）、
+`workflow`（① 的「识别」下拉：`vision`/`ocr`/`auto` → `--vision`/`--no-vision`/不传）、
+`long`（① 的「长文」下拉：`1`/`0`/`auto` → `--long`/`--no-long`/不传，只作用于会翻译的
+`download`、`run`、`translate`；未知取值一律报中文原因，不静默忽略）。
 
 条目管理端点（主页，同样 body 里只有 `name`）：`POST /del`（删工作目录）、`POST /delvid`（删视频）、
 `POST /archive`（归档：删视频、保留其余工作文件、移到 `output/archive/`）、`POST /unarchive`

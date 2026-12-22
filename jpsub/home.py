@@ -1150,6 +1150,18 @@ def workflow_flag(body) -> list[str]:
     return []
 
 
+def long_flag(body) -> list[str]:
+    """① 的「长文」下拉 → 命令行开关:1/0 显式开/关,auto 交给 .env 的 TAG_LONG 判定。"""
+    v = field(body, "long", 10)
+    if v == "1":
+        return ["--long"]
+    if v == "0":
+        return ["--no-long"]
+    if v not in ("", "auto"):
+        raise ValueError(f"未知的长文取值:{v}")
+    return []
+
+
 def _job_download(req: webapp.Request, body, exe, extra) -> JobSpec:
     url = field(body, "url", 200)
     if not url:
@@ -1171,6 +1183,7 @@ def _job_download(req: webapp.Request, body, exe, extra) -> JobSpec:
         "-o",
         str(req.app.root),
         *workflow_flag(body),  # 下载后的识别也要跟 ① 的「识别」下拉一致
+        *long_flag(body),
         *modes[only],
         *debug_flag(body),
         *extra(),
@@ -1189,6 +1202,7 @@ def _job_video(req: webapp.Request, body, exe, extra, sub: str) -> JobSpec:
             sub,
             str(p),
             *workflow_flag(body),
+            *long_flag(body),
             *flag(body, "force"),
             *flag(body, "notrans"),
             *flag(body, "burn"),
@@ -1204,7 +1218,12 @@ def _job_work(req: webapp.Request, body, exe, extra, sub: str) -> JobSpec:
     """translate/render/edit/proofread:对工作目录操作。"""
     work, name = _need_work(req, body)
     op = op_label(body, sub, _OP)
-    flags = [*flag(body, "force"), *debug_flag(body), *extra()]
+    flags = [
+        *flag(body, "force"),
+        *(long_flag(body) if sub == "translate" else []),
+        *debug_flag(body),
+        *extra(),
+    ]
     argv = [*exe, sub, str(work), *flags]
     kind = "launch" if sub == "edit" else "long"
     return JobSpec(argv, desc=f"{name} {op}", label=f"{name} {op}", kind=kind)

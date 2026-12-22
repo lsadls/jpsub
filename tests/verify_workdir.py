@@ -954,6 +954,23 @@ def check_smoke() -> None:
                 bool(seen) and seen[0].long is False,
                 str(seen),
             )
+            # 页面没动过「长文」勾选框时请求里不带 long(见 edit.js 的 longTouched):
+            # 服务端必须给 None,否则 TAG_LONG 的标签自动启用会被默认未勾压掉
+            seen.clear()
+            edit_mod.pipeline.translate = lambda req: (seen.append(req), 0)[1]
+            try:
+                st, body = _post(addr, "/translate", {"force": False})
+                for _ in range(50):  # 后台线程
+                    if seen:
+                        break
+                    time.sleep(0.05)
+            finally:
+                edit_mod.pipeline.translate = real_translate
+            check(
+                "A4 请求不带 long 时交给 TAG_LONG 判定",
+                st == 200 and bool(seen) and seen[0].long is None,
+                f"{st} {body} {seen}",
+            )
             st, body = _post(addr, "/conv", {"file": ".jpsub/screens.json"})
             check(
                 "A4 edit POST /conv 拒绝非字幕扩展名",

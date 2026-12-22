@@ -43,8 +43,12 @@ function collapseLong(pre){
   return out;
 }
 let preLong=null;  // 展开前的行快照,收起时还原 sents,保证反复勾选不坏
+// 勾选框默认按屏结构回填(不代表用户选了「不拆」):只有用户动过才把 long 传下去,
+// 否则请求里不带该键 → 服务端按 .env 的 TAG_LONG 标签判定,免得默认未勾就压掉标签自动启用
+let longTouched=false;
 // 上次翻译是长文模式时自动勾选展开;无 sents 时 expandLong 原样返回
 $('longtr').onchange=()=>{
+  longTouched=true;
   longm=$('longtr').checked;
   if(longm){preLong=rows;rows=expandLong(rows)}
   else{rows=collapseLong(preLong)}
@@ -373,7 +377,9 @@ function onTr(j){
 }
 async function startTr(force){
   if(!await save())return;
-  const j=await post('/translate',{long:$('longtr').checked,force:force});
+  const body={force:force};
+  if(longTouched)body.long=$('longtr').checked;
+  const j=await post('/translate',body);
   if(!j.ok)return msg.textContent='失败:'+j.err;
   trLock=true;msg.textContent='翻译启动中…(完成前页面会自动刷新,期间的编辑不会保存)';
   subscribe('tr',onTr,()=>{msg.textContent='读不到翻译状态(程序可能已重启),正在重载页面…';setTimeout(reloadPage,3000)});

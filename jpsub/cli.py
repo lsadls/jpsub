@@ -184,6 +184,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         a.add_argument("--font", default=settings.FONT)
         a.add_argument("--font-size", type=int, default=settings.FONT_SIZE)
 
+    def add_long(a):
+        """长文三态开关:不传=按 settings.TAG_LONG 自动,--long/--no-long 显式指定。"""
+        a.add_argument(
+            "--long",
+            "--hard",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            dest="long",
+            help="把每条原文按「。」拆成单句逐句翻译后拼回,单句有问题不连累整条;"
+            "--no-long 显式关闭(压过 settings.TAG_LONG 标签自动启用)",
+        )
+
     e = sub.add_parser("extract", help="抽帧/OCR/合并,产出 screens.json")
     e.add_argument("video", type=Path)
     e.add_argument("-o", "--work", type=Path, help="工作目录(默认 <视频>.jpsub)")
@@ -217,6 +229,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--comment",
         help="视频描述(如 剧场类型/背景设定),引导 AI 翻译时参考;默认读工作目录 comment.txt",
     )
+    add_long(u)
     add_pipeline(u)
     add_api(u)
     add_style(u)

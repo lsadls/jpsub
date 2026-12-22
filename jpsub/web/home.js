@@ -177,6 +177,7 @@ async function job(action,opts,btn){
   // 请求体只有具名字段:服务端按 action 决定怎么拼 argv,不再由前端镜像命令行
   const j=await post('/job/'+action,{name:selName,label,
     url:$('url').value.trim(),path:localPath,workflow:$('wf').value,
+    long:$('long').value,
     extra:$('extra').value.trim(),debug:$('dbg').checked,...(opts||{})});
   if(!j.ok)toast('失败:'+j.err);else{refresh();refreshJobs()}
 }
