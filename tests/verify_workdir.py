@@ -1017,6 +1017,12 @@ def check_archive() -> None:
     tmp = Path(harness.scratch(prefix="wdarchive-"))
     old_log = os.environ.get("JPSUB_LOG_DIR")
     os.environ["JPSUB_LOG_DIR"] = str(tmp / "logs")  # 别写进项目根 logs/
+    # 护栏:验收全程不许动真实 output/archive/(曾经因为归档路径取项目根,把临时
+    # 条目移进了真实归档区,留下「条目_sm1」这种垃圾)
+    real_arch = WorkDir.archive_root().root
+    real_before = (
+        sorted(p.name for p in real_arch.iterdir()) if real_arch.is_dir() else None
+    )
     try:
         out = tmp / "output"
         work = out / "条目_sm1"
@@ -1243,6 +1249,14 @@ def check_archive() -> None:
                 check("A7 CLI 找不到工作目录报错", "找不到" in str(e), str(e))
         finally:
             WorkDir.output_root = orig_root
+        real_after = (
+            sorted(p.name for p in real_arch.iterdir()) if real_arch.is_dir() else None
+        )
+        check(
+            "A7 验收不写真实 output/archive",
+            real_before == real_after,
+            f"{real_before} -> {real_after}",
+        )
     finally:
         if old_log is None:
             os.environ.pop("JPSUB_LOG_DIR", None)

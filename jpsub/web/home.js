@@ -3,7 +3,7 @@ let selName=null;
 function setSel(n){selName=n;
   const el=$('selname');if(el)el.textContent=n||'未选择';
   syncBar();
-  document.querySelectorAll('#list tr').forEach(tr=>
+  document.querySelectorAll('#list tr[data-name],#archlist tr[data-name]').forEach(tr=>
     tr.classList.toggle('sel',tr.dataset.name===n));}
 async function delWork(){
   if(!selName)return toast('请先在 ② 选中条目');
@@ -264,26 +264,20 @@ async function refresh(){
   if(s===lastList)return;  // 无变化不重建表格,避免重建瞬间吞掉点击
   lastList=s;
   const tb=$('list');
-  const archOpen=!!($('archbox')&&$('archbox').open);  // 重建不折叠回用户展开的归档组
   tb.innerHTML='<tr><th style=width:44%>名称</th><th style=width:26%>选择字幕区</th><th>状态</th></tr>';
-  if(!j.items.length){
+  const active=j.items.filter(it=>!it.archived);
+  const arch=j.items.filter(it=>it.archived);
+  if(!active.length&&!arch.length){
     tb.innerHTML+='<tr><td colspan=3 style=color:#888>output/ 还是空的:在 ① 输入 sm 号点「下载并翻译」,'+
       '或点「选视频…」上传本地视频</td></tr>';
   }
-  const active=j.items.filter(it=>!it.archived);
-  const arch=j.items.filter(it=>it.archived);
   active.forEach(it=>tb.appendChild(listRow(it)));
-  if(arch.length){  // 归档条目全部折叠到一格,展开才看得到
-    const tr=document.createElement('tr');
-    const td=document.createElement('td');td.colSpan=3;
-    const d=document.createElement('details');d.id='archbox';
-    d.open=archOpen;
-    const sm=document.createElement('summary');
-    sm.textContent=`已归档 ${arch.length} 项(视频已删,在 output/archive/)`;
-    const at=document.createElement('table');at.id='archlist';
-    arch.forEach(it=>at.appendChild(listRow(it)));
-    d.append(sm,at);td.appendChild(d);tr.appendChild(td);tb.appendChild(tr);
-  }
+  // 归档是另一个列表:自己的表头,默认收起(元素不重建,展开状态自然保留)
+  const at=$('archlist');
+  at.innerHTML='<tr><th style=width:44%>名称</th><th style=width:26%>选择字幕区</th><th>状态</th></tr>';
+  arch.forEach(it=>at.appendChild(listRow(it)));
+  $('archn').textContent=arch.length;
+  $('archwrap').style.display=arch.length?'':'none';
 }
 async function openInfo(){
   if(!selName)return toast('请先在 ② 选中条目');
