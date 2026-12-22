@@ -80,6 +80,8 @@
 <div class=btns>
 <button onclick=delWork()>删除工作目录</button>
 <button onclick=delVid()>删除视频</button>
+<button onclick=archiveWork()>归档(删视频)</button>
+<button onclick=unarchiveWork()>反归档</button>
 </div></div>
 <div class=row>
 <label class=hint title="勾选后所有按钮触发的任务自动追加 --debug,把全流程日志写入 logs/debug-<日期>.log">
@@ -140,6 +142,8 @@ https://www.nicovideo.jp/watch/sm12345678 --comment 剧场
 <b style=color:#aaa>① 删除(不可恢复,对选中项)</b><br>
 <b>删除工作目录</b> — 删除选中条目的 <名称>.jpsub(字幕/译文全删,视频保留)<br>
 <b>删除视频</b> — 删除选中条目的视频文件(工作目录保留)<br>
+<b>归档(删视频)</b> — 删除选中条目的视频文件(不可恢复),其余工作文件保留,整个目录移到 output/archive/,主页列表里折叠成一组<br>
+<b>反归档</b> — 把选中的归档条目从 output/archive/ 移回 output/(归档时删掉的视频不会回来)<br>
 <b>AI 接口</b> — 弹窗里填/切换 3 组端点+密钥+模型,点选「使用」即切当前组;内容都写回程序目录 <code>.env</code>(<code>API_BASE</code>/<code>API_KEY</code>/<code>MODEL</code> 与带 <code>_2</code>/<code>_3</code> 后缀的两套,加 <code>AI_PROFILE</code> 记住当前组),其余配置与注释原样保留,无需重启;命令行 <code>--api-base</code>/<code>--api-key</code>/<code>--model</code> 仍可临时覆盖<br>
 <b>术语表</b> — 弹窗查看/编辑名词对照表(全局 <code>程序根/glossary.txt</code> 或选中条目的工作目录 <code>glossary.txt</code>),可一键识别候选角色名追加待填<br>
 <b style=color:#aaa>其他</b><br>

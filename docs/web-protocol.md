@@ -61,6 +61,12 @@
 
 公共字段：`label`（任务名，取按钮文案）、`debug`（追加 `--debug`）、`extra`（自定义参数）。
 
+条目管理端点（主页，同样 body 里只有 `name`）：`POST /del`（删工作目录）、`POST /delvid`（删视频）、
+`POST /archive`（归档：删视频、保留其余工作文件、移到 `output/archive/`）、`POST /unarchive`
+（反归档移回 `output/`）。`name` 只接受 `output/` 的直接子目录名，归档条目用 `archive/<条目>`
+这一种两级名字（`archive` 本身不是条目，更深层与 `..` 一律拒绝）。列表 `GET /list` 的每个条目带
+`id`（列表名，归档条目为 `archive/<条目>`），归档条目另带 `archived: true`，主页把它们折叠成一组。
+
 **规则**：动作/资源在路径；**POST 的数据一律在 JSON body**；GET 的筛选参数按 HTTP 常规放
 query（`?name=`、`?scope=`）。上一版 `/cmd` 把动作名也塞进 body（`{sub, flags[]}`），路径对动作
 无感知，日志与校验都得解析 body 才知道要干什么，已删除。

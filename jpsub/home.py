@@ -159,17 +159,29 @@ def _work_of_name(root: Path, name: str) -> Path:
     会让解析结果跑到 root 之外,而 `/del` 会 rmtree 这个结果 —— 等于远程删任意
     目录。含路径分隔符或解析后父目录不是 root 的一律拒绝(返回 root/name 这个
     不存在的路径,调用方的 is_dir()/is_file() 检查自然会失败)。
+
+    归档条目的列表名是 `archive/<条目>`,只有这一种两级名字放行(父目录必须是
+    root/archive)。
     """
     # 哨兵用含控制字符 \x01 的名字:浏览器提交的 JSON 里几乎不可能出现它,
     # 也绝不会撞上用户真实目录(之前用 ".invalid-name" 这种合法名,一旦该目录
     # 真实存在,`/del` 就能顺着它 rmtree)。不用 NUL:pathlib 对含 NUL 的路径
     # 调用 lstat 会直接抛 ValueError,反而把调用方炸掉。
     bad = root / ".\x01invalid"
-    if not name or name.startswith(("/", "\\")) or ".." in Path(name).parts:
+    parts = Path(name).parts
+    if (
+        not name
+        or name.startswith(("/", "\\"))
+        or ".." in parts
+        or len(parts) > 2
+        or (len(parts) == 2 and parts[0] != workdir.ARCHIVE_DIR)
+        or name.strip("/\\") == workdir.ARCHIVE_DIR  # 归档区本身不是条目
+    ):
         return bad
     p = root / name
     try:
-        if p.resolve().parent != root.resolve():
+        parent = p.resolve().parent
+        if parent not in (root.resolve(), root.resolve() / workdir.ARCHIVE_DIR):
             return bad
     except OSError:  # 符号链接环等
         return bad
@@ -196,7 +208,8 @@ def _scan_output(root: Path) -> list[dict]:
     """扫描 output/,以工作目录为主条目。
 
     新布局:任意名目录,视频/ASS/info/cover 在目录内,内部文件在 .jpsub/ 下;
-    根目录散视频作为本地视频条目列出。
+    根目录散视频作为本地视频条目列出。归档区 `output/archive/` 下的工作目录也
+    列出,带 `archived` 标记与 `archive/<名>` 的列表名(主页折叠成一组)。
     """
     stems: dict[str, dict] = {}
     if not root.is_dir():
@@ -205,22 +218,34 @@ def _scan_output(root: Path) -> list[dict]:
         if p.name.startswith(("_", ".")):
             continue
         if p.is_dir():
+            if p.name == workdir.ARCHIVE_DIR:
+                continue  # 归档区单独扫,不当作条目
             if workdir.WorkDir.is_work(p):
                 stems.setdefault(p.name, {"name": p.name})
         elif p.is_file() and p.suffix.lower() in VID_EXTS:
             d = stems.setdefault(p.stem, {"name": p.stem})  # 散视频条目
             d["legacy_video"] = True
+    arch = root / workdir.ARCHIVE_DIR
+    if arch.is_dir():
+        for p in sorted(arch.iterdir()):
+            if p.name.startswith(("_", ".")) or not p.is_dir():
+                continue
+            if workdir.WorkDir.is_work(p):
+                stems.setdefault(
+                    f"{workdir.ARCHIVE_DIR}/{p.name}",
+                    {"name": p.name, "archived": True},
+                )
     items = []
-    for d in stems.values():
+    for rel, d in stems.items():
         name = d["name"]
-        work = _work_of_name(root, name)
-        video = _named_video(root, name)
+        work = _work_of_name(root, rel)
+        video = workdir.WorkDir.at(work).video()
         d["video"] = video is not None
         d.setdefault("work", work.is_dir())
         d["crop"] = workdir.WorkDir.at(work).read_crop() if work.is_dir() else None
         d["ass"] = (work / (name + ".ass")).exists() or (
-            root / (name + ".ass")
-        ).exists()
+            rel == name and (root / (name + ".ass")).exists()
+        )
         unt = 0
         if work.is_dir():
             wd = workdir.WorkDir.at(work)
@@ -239,6 +264,7 @@ def _scan_output(root: Path) -> list[dict]:
             except Exception:  # noqa: BLE001
                 unt = 0
         d["unt"] = unt
+        d["id"] = rel  # 列表名:活跃条目 = 目录名,归档条目 = archive/<目录名>
         items.append(d)
     items.sort(key=lambda d: d["name"])
     return items
@@ -249,8 +275,10 @@ def _scan_output_cached(home: Home) -> list[dict]:
     避免每 3 秒轮询都重读全部工作目录的 screens/cache 导致 /list 卡顿。"""
     root = home.root
     sig = []
-    if root.is_dir():
-        for p in sorted(root.iterdir()):
+    for base in (root, root / workdir.ARCHIVE_DIR):
+        if not base.is_dir():
+            continue
+        for p in sorted(base.iterdir()):
             if p.name.startswith(("_", ".")):
                 continue
             try:
@@ -335,6 +363,8 @@ def _routes(home: Home) -> list[webapp.Route]:
         webapp.Route("POST", "/open", _h_open),
         webapp.Route("POST", "/del", _h_del),
         webapp.Route("POST", "/delvid", _h_delvid),
+        webapp.Route("POST", "/archive", _h_archive),
+        webapp.Route("POST", "/unarchive", _h_unarchive),
         webapp.Route("POST", "/kill", _h_kill),
         webapp.Route("POST", "/crop-save", _h_crop_save),
         webapp.Route("POST", "/info-save", _h_info_save),
@@ -720,12 +750,49 @@ def _h_del(req: webapp.Request) -> None:
     import shutil
 
     shutil.rmtree(work)
-    # 连带清理:根目录散落的同名视频文件,什么都不留
-    for ext in VID_EXTS:
-        v = req.app.root / (name + ext)
-        if v.is_file():
-            v.unlink()
+    # 连带清理:根目录散落的同名视频文件,什么都不留(归档条目没有根目录散视频)
+    if work.parent == req.app.root:
+        for ext in VID_EXTS:
+            v = req.app.root / (name + ext)
+            if v.is_file():
+                v.unlink()
     req.send_json({"ok": True})
+
+
+def _h_archive(req: webapp.Request) -> None:
+    """归档工作目录:删视频、保留其余文件、移到 output/archive/(前端已确认)。"""
+    body, _exe, _extra = _post_ctx(req)
+    name = str(body.get("name", "")).strip()
+    work = _work_of_name(req.app.root, name)
+    if not name or not work.is_dir():
+        req.send_json({"ok": False, "err": "工作目录不存在"})
+        return
+    wd = workdir.WorkDir.at(work)
+    if wd.is_archived():
+        req.send_json({"ok": False, "err": "该条目已在归档里"})
+        return
+    try:
+        removed = wd.archive()
+    except (OSError, ValueError) as e:
+        req.send_json({"ok": False, "err": str(e)})
+        return
+    req.send_json({"ok": True, "n": len(removed)})
+
+
+def _h_unarchive(req: webapp.Request) -> None:
+    """反归档:把归档里的条目移回 output/(归档时删掉的视频不会回来)。"""
+    body, _exe, _extra = _post_ctx(req)
+    name = str(body.get("name", "")).strip()
+    work = _work_of_name(req.app.root, name)
+    if not name or not work.is_dir():
+        req.send_json({"ok": False, "err": "归档里没有这个条目"})
+        return
+    try:
+        back = workdir.WorkDir.at(work).unarchive()
+    except (OSError, ValueError) as e:
+        req.send_json({"ok": False, "err": str(e)})
+        return
+    req.send_json({"ok": True, "name": back.name})
 
 
 def _h_delvid(req: webapp.Request) -> None:

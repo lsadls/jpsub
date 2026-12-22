@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import tarfile
 import tempfile
 import time
@@ -24,6 +25,7 @@ from .segment import Segment
 
 HIDDEN_DIR = ".jpsub"  # 工作目录里收内部文件的隐藏子目录
 SCREENS_NAME = "screens.json"  # 唯一字幕数据文件(屏 + 子项)
+ARCHIVE_DIR = "archive"  # 归档区:output/archive/<条目>/,视频已删只留工作文件
 
 # 派生视频的命名后缀(打码/烧录/片段导出):识别原视频时要排除,见 WorkDir.video
 PRODUCT_SUFFIXES = (".masked", ".burned", ".cut")
@@ -53,6 +55,14 @@ class WorkDir:
     def output_root(cls) -> WorkDir:
         """产物根目录:项目根(包上一级)下的 output/,与运行时 cwd 无关。"""
         return cls(Path(__file__).resolve().parent.parent / "output")
+
+    @classmethod
+    def archive_root(cls) -> WorkDir:
+        """项目根的归档区:`output/archive/`,归档条目都挂在这下面(主页折叠成一组)。
+
+        条目自身的归档路径一律由 :meth:`archived` 按它所在目录推,不依赖本方法
+        (验收/测试用临时 output 根,不能指到项目根的 output)。"""
+        return cls(cls.output_root().root / ARCHIVE_DIR)
 
     @classmethod
     def at(cls, path: Path | str) -> WorkDir:
@@ -129,6 +139,58 @@ class WorkDir:
         """建出目录与 `.jpsub/`(幂等)。"""
         self.hidden.mkdir(parents=True, exist_ok=True)
         return self
+
+    # ---- 归档 ----
+
+    def archived(self) -> WorkDir:
+        """该条目在归档区里的对应目录:`<所在 output>/archive/<条目名>`。"""
+        return WorkDir(self._out_root() / ARCHIVE_DIR / self.name)
+
+    def is_archived(self) -> bool:
+        """是否已在归档区(直接挂在某个 `archive/` 目录下)。"""
+        return self.root.parent.name == ARCHIVE_DIR
+
+    def _out_root(self) -> Path:
+        """条目所属的产物根:归档条目取 `archive/` 的上一级,其余取父目录。"""
+        return self.root.parent.parent if self.is_archived() else self.root.parent
+
+    def archive(self) -> list[Path]:
+        """归档:删掉目录里的视频文件(含 `.masked`/`.burned`/`.cut` 产物),
+        其余工作文件原样保留,整个目录移到 `output/archive/` 下。返回删掉的视频。
+
+        视频不可恢复,调用方(主页)必须先让用户确认。已在归档区、目录不存在、
+        归档区已有同名目录都报错,不做覆盖。
+        """
+        if not self.root.is_dir():
+            raise FileNotFoundError(f"工作目录不存在:{self.root}")
+        if self.is_archived():
+            raise ValueError(f"已在归档里:{self.root}")
+        dest = self.archived()
+        if dest.root.exists():
+            raise FileExistsError(f"归档里已有同名目录:{dest.name}")
+        removed = [
+            q
+            for q in sorted(self.root.iterdir())
+            if q.is_file() and q.suffix.lower() in utils.VID_EXTS
+        ]
+        for q in removed:
+            q.unlink()
+        dest.root.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(self.root), str(dest.root))
+        return removed
+
+    def unarchive(self) -> WorkDir:
+        """反归档:从 `output/archive/` 移回 `output/`,返回移回后的工作目录。
+
+        归档时视频已删,移回后不带视频;`output/` 下已有同名目录时报错。
+        """
+        if not self.root.is_dir() or not self.is_archived():
+            raise FileNotFoundError(f"归档里没有这个条目:{self.root}")
+        dest = WorkDir(self._out_root() / self.name)
+        if dest.root.exists():
+            raise FileExistsError(f"output 下已有同名目录:{self.name}")
+        shutil.move(str(self.root), str(dest.root))
+        return dest
 
     # ---- 布局 ----
 

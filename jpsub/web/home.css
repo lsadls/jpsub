@@ -30,6 +30,10 @@ details#help b{color:var(--ink-dim)}
 #list tr[data-name]{cursor:pointer}
 #list tr[data-name]:hover{background:#262b31}
 #list tr.sel{background:#2d3a33}
+/* 归档条目折叠区:一组收起,展开后是内嵌的小表 */
+#archbox summary{cursor:pointer;color:var(--ink-dim);font-size:12px;padding:4px 0}
+#archlist{margin-top:0}
+#archlist td{opacity:.8}
 #selname{font-weight:normal;color:var(--warn);font-size:12px}
 
 /* ③ 脚本输出 */

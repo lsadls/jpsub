@@ -17,6 +17,17 @@ async function delVid(){
   const j=await post('/delvid',{name:selName});
   if(!j.ok)toast('失败:'+j.err);else{toast('已删除 '+j.n+' 个视频','ok');refresh()}
 }
+async function archiveWork(){
+  if(!selName)return toast('请先在 ② 选中条目');
+  if(!confirm('确定归档 '+selName+'?\n视频文件会被删除(不可恢复),字幕/译文等工作文件保留,\n目录移到 output/archive/'))return;
+  const j=await post('/archive',{name:selName});
+  if(!j.ok)toast('失败:'+j.err);else{setSel(null);toast('已归档,删除 '+j.n+' 个视频','ok');refresh()}
+}
+async function unarchiveWork(){
+  if(!selName)return toast('请先在 ② 选中条目');
+  const j=await post('/unarchive',{name:selName});
+  if(!j.ok)toast('失败:'+j.err);else{setSel(null);toast('已移回 output/','ok');refresh()}
+}
 async function openDir(){
   const j=await post('/open',{});
   if(!j.ok)toast('失败:'+j.err);
@@ -232,6 +243,21 @@ async function killJob(){
   if(!j.ok)toast('失败:'+j.err);else refreshJobs();
 }
 let lastList='';
+function listRow(it){
+  const tr=document.createElement('tr');
+  const id=it.id||it.name;  // 归档条目的列表名是 archive/<名>
+  tr.dataset.name=id;
+  if(id===selName)tr.classList.add('sel');
+  let badge='';
+  if(!it.work)badge='<span class="badge warn">未抽取</span>';
+  else if(it.ass)badge='<span class="badge ok">已生成字幕</span>';
+  if(it.unt>0)badge+=` <span class="badge warn">${it.unt} 条未译</span>`;
+  tr.innerHTML=`<td>${esc(it.name)}${badge}</td>`+
+    `<td>${it.crop?esc(it.crop):'默认'}</td>`+
+    `<td>${it.video?'有视频':'无视频'}${it.work?' / 有工作目录':''}</td>`;
+  tr.onclick=()=>setSel(id);
+  return tr;
+}
 async function refresh(){
   if(document.hidden)return;  // 后台标签页不轮询:任务状态本来就由 SSE 推
   const j=await(await fetch('/list')).json();
@@ -244,20 +270,19 @@ async function refresh(){
     tb.innerHTML+='<tr><td colspan=3 style=color:#888>output/ 还是空的:在 ① 输入 sm 号点「下载并翻译」,'+
       '或点「选视频…」上传本地视频</td></tr>';
   }
-  j.items.forEach(it=>{
+  const active=j.items.filter(it=>!it.archived);
+  const arch=j.items.filter(it=>it.archived);
+  active.forEach(it=>tb.appendChild(listRow(it)));
+  if(arch.length){  // 归档条目全部折叠到一格,展开才看得到
     const tr=document.createElement('tr');
-    tr.dataset.name=it.name;
-    if(it.name===selName)tr.classList.add('sel');
-    let badge='';
-    if(!it.work)badge='<span class="badge warn">未抽取</span>';
-    else if(it.ass)badge='<span class="badge ok">已生成字幕</span>';
-    if(it.unt>0)badge+=` <span class="badge warn">${it.unt} 条未译</span>`;
-    tr.innerHTML=`<td>${esc(it.name)}${badge}</td>`+
-      `<td>${it.crop?esc(it.crop):'默认'}</td>`+
-      `<td>${it.video?'有视频':'无视频'}${it.work?' / 有工作目录':''}</td>`;
-    tr.onclick=()=>setSel(it.name);
-    tb.appendChild(tr);
-  });
+    const td=document.createElement('td');td.colSpan=3;
+    const d=document.createElement('details');d.id='archbox';
+    const sm=document.createElement('summary');
+    sm.textContent=`已归档 ${arch.length} 项(视频已删,在 output/archive/)`;
+    const at=document.createElement('table');at.id='archlist';
+    arch.forEach(it=>at.appendChild(listRow(it)));
+    d.append(sm,at);td.appendChild(d);tr.appendChild(td);tb.appendChild(tr);
+  }
 }
 async function openInfo(){
   if(!selName)return toast('请先在 ② 选中条目');

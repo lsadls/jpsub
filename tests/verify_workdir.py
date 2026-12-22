@@ -138,9 +138,14 @@ def check_interface() -> None:
         "default",
         "named",
         "output_root",
+        "archive_root",
         "is_work",
         "exists",
         "ensure",
+        "archived",
+        "is_archived",
+        "archive",
+        "unarchive",
         "video",
         "product",
         "tags",
@@ -993,6 +998,168 @@ def check_smoke() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# ---- A7:归档与反归档 ----
+
+
+def check_archive() -> None:
+    """归档:删视频(含产物)、保留其余工作文件、移到 output/archive/;反归档移回。
+
+    主页 /archive /unarchive 与列表折叠共用同一套 WorkDir.archive()/unarchive()。
+    """
+    import os
+    import threading
+    import urllib.request
+
+    from jpsub import home as home_mod
+    from jpsub import utils
+    from jpsub.workdir import ARCHIVE_DIR, WorkDir
+
+    tmp = Path(harness.scratch(prefix="wdarchive-"))
+    old_log = os.environ.get("JPSUB_LOG_DIR")
+    os.environ["JPSUB_LOG_DIR"] = str(tmp / "logs")  # 别写进项目根 logs/
+    try:
+        out = tmp / "output"
+        work = out / "条目_sm1"
+        (work / ".jpsub").mkdir(parents=True)
+        (work / ".jpsub" / "screens.json").write_text(
+            '{"screens": []}', encoding="utf-8"
+        )
+        (work / "info.txt").write_text("标签:动画\n", encoding="utf-8")
+        (work / "条目_sm1.ass").write_text("[Script Info]\n", encoding="utf-8")
+        (work / "条目_sm1.mp4").write_bytes(b"v")
+        (work / "条目_sm1.masked.mp4").write_bytes(b"m")  # 产物也是视频,一并删
+
+        wd = WorkDir.at(work)
+        check("A7 未归档时 is_archived 为假", not wd.is_archived())
+        removed = wd.archive()
+        dest = out / ARCHIVE_DIR / "条目_sm1"
+        check(
+            "A7 归档删掉全部视频(含打码产物)",
+            sorted(p.name for p in removed) == ["条目_sm1.masked.mp4", "条目_sm1.mp4"],
+            str([p.name for p in removed]),
+        )
+        check("A7 归档移到 output/archive/", dest.is_dir() and not work.exists())
+        check(
+            "A7 归档保留字幕与内部文件",
+            (dest / "条目_sm1.ass").is_file()
+            and (dest / ".jpsub" / "screens.json").is_file()
+            and (dest / "info.txt").is_file(),
+        )
+        check(
+            "A7 归档目录里没有视频",
+            not any(
+                p.suffix.lower() in utils.VID_EXTS
+                for p in dest.iterdir()
+                if p.is_file()
+            ),
+        )
+        check("A7 归档后 is_archived 为真", WorkDir.at(dest).is_archived())
+        try:
+            WorkDir.at(dest).archive()
+            check("A7 已归档的再归档报错", False)
+        except ValueError:
+            ok("A7 已归档的再归档报错")
+        # 归档区已有同名目录:不覆盖
+        (out / "条目_sm1").mkdir()
+        (out / "条目_sm1" / "条目_sm1.mp4").write_bytes(b"v2")
+        try:
+            WorkDir.at(out / "条目_sm1").archive()
+            check("A7 归档区同名不覆盖", False)
+        except FileExistsError:
+            check(
+                "A7 归档区同名不覆盖(原目录与视频都在)",
+                (out / "条目_sm1" / "条目_sm1.mp4").is_file() and dest.is_dir(),
+            )
+        try:
+            WorkDir.at(dest).unarchive()
+            check("A7 反归档同名不覆盖", False)
+        except FileExistsError:
+            check(
+                "A7 反归档同名不覆盖(归档目录仍在)",
+                dest.is_dir() and (out / "条目_sm1" / "条目_sm1.mp4").is_file(),
+            )
+        shutil.rmtree(out / "条目_sm1")
+
+        # 列表:归档条目带 archived 与 archive/<名> 列表名,归档区本身不是条目
+        items = home_mod._scan_output(out)
+        check(
+            "A7 列表标记归档条目",
+            [
+                (i["name"], bool(i.get("archived")), i["id"], i["video"], i["work"])
+                for i in items
+            ]
+            == [("条目_sm1", True, f"{ARCHIVE_DIR}/条目_sm1", False, True)],
+            str(items),
+        )
+
+        # 列表名:只放行 archive/<名>,归档区本身与更深层/穿越都拒
+        check(
+            "A7 列表名 archive/<名> 可用",
+            home_mod._work_of_name(out, f"{ARCHIVE_DIR}/条目_sm1") == dest,
+        )
+        for bad in (ARCHIVE_DIR, f"{ARCHIVE_DIR}/a/b", "../archive/x"):
+            p = home_mod._work_of_name(out, bad)
+            check(
+                f"A7 列表名拒绝 {bad!r}",
+                p.parent == out and not p.exists(),
+                str(p),
+            )
+
+        # 端点往返:/unarchive 移回、/archive 再归档、/list 反映状态
+        h = home_mod.Home(out)
+        srv = h.srv
+        addr = f"http://127.0.0.1:{srv.server_address[1]}"
+        threading.Thread(
+            target=lambda: srv.serve_forever(poll_interval=0.05), daemon=True
+        ).start()
+        try:
+            st, body = _post(addr, "/unarchive", {"name": f"{ARCHIVE_DIR}/条目_sm1"})
+            check(
+                "A7 POST /unarchive 移回 output/",
+                st == 200 and body.get("ok") is True and (out / "条目_sm1").is_dir(),
+                f"{st} {body}",
+            )
+            check("A7 反归档后归档区空了", not dest.exists())
+            st, body = _post(addr, "/archive", {"name": "条目_sm1"})
+            check(
+                "A7 POST /archive 归档回去",
+                st == 200
+                and body.get("ok") is True
+                and body.get("n") == 0
+                and dest.is_dir(),
+                f"{st} {body}",
+            )
+            st, body = _post(addr, "/archive", {"name": "不存在"})
+            check(
+                "A7 POST /archive 缺工作目录报错",
+                st == 200 and body.get("ok") is False and bool(body.get("err")),
+                f"{st} {body}",
+            )
+            st, body = _post(addr, "/unarchive", {"name": "条目_sm1"})
+            check(
+                "A7 POST /unarchive 未归档的报错",
+                st == 200 and body.get("ok") is False and bool(body.get("err")),
+                f"{st} {body}",
+            )
+            with urllib.request.urlopen(addr + "/list", timeout=30) as r:
+                listed = json.loads(r.read().decode("utf-8"))["items"]
+            check(
+                "A7 GET /list 归档条目带 archived 与 id",
+                [(i["id"], i.get("archived")) for i in listed]
+                == [(f"{ARCHIVE_DIR}/条目_sm1", True)],
+                str(listed),
+            )
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        if old_log is None:
+            os.environ.pop("JPSUB_LOG_DIR", None)
+        else:
+            os.environ["JPSUB_LOG_DIR"] = old_log
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 # ---- A5:文档 ----
 
 
@@ -1049,6 +1216,7 @@ def main() -> int:
             check_save_work_screens,
         ],
         "smoke": [check_smoke],
+        "archive": [check_archive],
         "docs": [check_docs],
         "regression": [check_regression],
     }
