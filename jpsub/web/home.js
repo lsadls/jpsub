@@ -265,6 +265,7 @@ async function refresh(){
   if(s===lastList)return;  // 无变化不重建表格,避免重建瞬间吞掉点击
   lastList=s;
   const tb=$('list');
+  const archOpen=!!($('archbox')&&$('archbox').open);  // 重建不折叠回用户展开的归档组
   tb.innerHTML='<tr><th style=width:44%>名称</th><th style=width:26%>选择字幕区</th><th>状态</th></tr>';
   if(!j.items.length){
     tb.innerHTML+='<tr><td colspan=3 style=color:#888>output/ 还是空的:在 ① 输入 sm 号点「下载并翻译」,'+
@@ -277,6 +278,7 @@ async function refresh(){
     const tr=document.createElement('tr');
     const td=document.createElement('td');td.colSpan=3;
     const d=document.createElement('details');d.id='archbox';
+    d.open=archOpen;
     const sm=document.createElement('summary');
     sm.textContent=`已归档 ${arch.length} 项(视频已删,在 output/archive/)`;
     const at=document.createElement('table');at.id='archlist';

@@ -155,16 +155,19 @@ class WorkDir:
         return self.root.parent.parent if self.is_archived() else self.root.parent
 
     def archive(self) -> list[Path]:
-        """归档:删掉目录里的视频文件(含 `.masked`/`.burned`/`.cut` 产物),
+        """归档:删掉目录顶层的视频文件(含 `.masked`/`.burned`/`.cut` 产物),
         其余工作文件原样保留,整个目录移到 `output/archive/` 下。返回删掉的视频。
+
+        只删顶层,不递归子目录,也不碰 `output/` 根下的散视频(只删这个目录自己的)。
+        先建出归档区再删视频,建目录失败不会先把视频删掉。
 
         视频不可恢复,调用方(主页)必须先让用户确认。已在归档区、目录不存在、
         归档区已有同名目录都报错,不做覆盖。
         """
         if not self.root.is_dir():
-            raise FileNotFoundError(f"工作目录不存在:{self.root}")
+            raise FileNotFoundError("工作目录不存在")
         if self.is_archived():
-            raise ValueError(f"已在归档里:{self.root}")
+            raise ValueError("该条目已在归档里")
         dest = self.archived()
         if dest.root.exists():
             raise FileExistsError(f"归档里已有同名目录:{dest.name}")
@@ -173,9 +176,9 @@ class WorkDir:
             for q in sorted(self.root.iterdir())
             if q.is_file() and q.suffix.lower() in utils.VID_EXTS
         ]
+        dest.root.parent.mkdir(parents=True, exist_ok=True)
         for q in removed:
             q.unlink()
-        dest.root.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(self.root), str(dest.root))
         return removed
 
@@ -185,7 +188,7 @@ class WorkDir:
         归档时视频已删,移回后不带视频;`output/` 下已有同名目录时报错。
         """
         if not self.root.is_dir() or not self.is_archived():
-            raise FileNotFoundError(f"归档里没有这个条目:{self.root}")
+            raise FileNotFoundError("归档里没有这个条目")
         dest = WorkDir(self._out_root() / self.name)
         if dest.root.exists():
             raise FileExistsError(f"output 下已有同名目录:{self.name}")

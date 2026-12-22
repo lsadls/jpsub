@@ -1028,6 +1028,9 @@ def check_archive() -> None:
         (work / "条目_sm1.ass").write_text("[Script Info]\n", encoding="utf-8")
         (work / "条目_sm1.mp4").write_bytes(b"v")
         (work / "条目_sm1.masked.mp4").write_bytes(b"m")  # 产物也是视频,一并删
+        (work / "sub").mkdir()
+        (work / "sub" / "保留.mp4").write_bytes(b"s")  # 只删顶层:子目录里的不动
+        (out / "条目_sm1.webm").write_bytes(b"r")  # output 根下的散视频也不动
 
         wd = WorkDir.at(work)
         check("A7 未归档时 is_archived 为假", not wd.is_archived())
@@ -1052,6 +1055,10 @@ def check_archive() -> None:
                 for p in dest.iterdir()
                 if p.is_file()
             ),
+        )
+        check(
+            "A7 只删顶层:子目录视频与 output 根散视频都保留",
+            (dest / "sub" / "保留.mp4").is_file() and (out / "条目_sm1.webm").is_file(),
         )
         check("A7 归档后 is_archived 为真", WorkDir.at(dest).is_archived())
         try:
@@ -1079,6 +1086,7 @@ def check_archive() -> None:
                 dest.is_dir() and (out / "条目_sm1" / "条目_sm1.mp4").is_file(),
             )
         shutil.rmtree(out / "条目_sm1")
+        (out / "条目_sm1.webm").unlink()  # 散视频已验过,清掉免得干扰下面的列表断言
 
         # 列表:归档条目带 archived 与 archive/<名> 列表名,归档区本身不是条目
         items = home_mod._scan_output(out)
@@ -1120,6 +1128,29 @@ def check_archive() -> None:
                 f"{st} {body}",
             )
             check("A7 反归档后归档区空了", not dest.exists())
+            # 有任务在写这个目录时不许归档(归档会把目录移走,任务随后写的还是旧路径)
+            h.jobs.append(
+                {
+                    "proc": None,
+                    "inline": True,
+                    "desc": "内联",
+                    "st": "run",
+                    "label": "条目_sm1 翻译",
+                    "line": "",
+                    "show": False,
+                    "argv": [str(out / "条目_sm1")],
+                }
+            )
+            st, body = _post(addr, "/archive", {"name": "条目_sm1"})
+            check(
+                "A7 该条目有任务在跑时拒绝归档",
+                st == 200
+                and body.get("ok") is False
+                and "任务" in str(body.get("err")),
+                f"{st} {body}",
+            )
+            check("A7 被拒时目录没被移走", (out / "条目_sm1").is_dir())
+            h.jobs[-1]["st"] = "done"
             st, body = _post(addr, "/archive", {"name": "条目_sm1"})
             check(
                 "A7 POST /archive 归档回去",
@@ -1148,6 +1179,26 @@ def check_archive() -> None:
                 [(i["id"], i.get("archived")) for i in listed]
                 == [(f"{ARCHIVE_DIR}/条目_sm1", True)],
                 str(listed),
+            )
+            st, body = _post(
+                addr, "/job/translate", {"name": f"{ARCHIVE_DIR}/条目_sm1"}
+            )
+            check(
+                "A7 归档条目不能跑任务",
+                st == 200
+                and body.get("ok") is False
+                and "归档" in str(body.get("err")),
+                f"{st} {body}",
+            )
+            (out / "条目_sm1.webm").write_bytes(b"r")
+            st, body = _post(addr, "/del", {"name": f"{ARCHIVE_DIR}/条目_sm1"})
+            check(
+                "A7 删归档条目不动 output 根散视频",
+                st == 200
+                and body.get("ok") is True
+                and not dest.exists()
+                and (out / "条目_sm1.webm").is_file(),
+                f"{st} {body}",
             )
         finally:
             srv.shutdown()

@@ -765,16 +765,20 @@ def _h_archive(req: webapp.Request) -> None:
     name = str(body.get("name", "")).strip()
     work = _work_of_name(req.app.root, name)
     if not name or not work.is_dir():
-        req.send_json({"ok": False, "err": "工作目录不存在"})
+        req.send_json({"ok": False, "err": "该条目还没有工作目录,先点「OCR」"})
         return
     wd = workdir.WorkDir.at(work)
     if wd.is_archived():
         req.send_json({"ok": False, "err": "该条目已在归档里"})
         return
+    busy = _busy_for(req, work)
+    if busy:
+        req.send_json({"ok": False, "err": f"该条目还有任务在跑,先终止:{busy[0]}"})
+        return
     try:
         removed = wd.archive()
     except (OSError, ValueError) as e:
-        req.send_json({"ok": False, "err": str(e)})
+        req.send_json({"ok": False, "err": webapp.clean_text(e)})
         return
     req.send_json({"ok": True, "n": len(removed)})
 
@@ -790,9 +794,29 @@ def _h_unarchive(req: webapp.Request) -> None:
     try:
         back = workdir.WorkDir.at(work).unarchive()
     except (OSError, ValueError) as e:
-        req.send_json({"ok": False, "err": str(e)})
+        req.send_json({"ok": False, "err": webapp.clean_text(e)})
         return
     req.send_json({"ok": True, "name": back.name})
+
+
+def _busy_for(req: webapp.Request, work: Path) -> list[str]:
+    """还在跑/排队的任务里,参数指到这个工作目录的那些(归档前必须为空)。
+
+    归档会把目录移走,运行中的任务写的还是旧路径:要么写进一个刚被重建的同名
+    目录,要么把结果丢掉,所以先拦下来。任务参数在 spawn/_spawn_inline 里记进
+    `argv`(内联任务只记它的工作目录或视频路径)。
+    """
+    target = str(work)
+    out = []
+    for j in req.app.jobs:
+        if j.get("st") != "run":
+            continue
+        if any(
+            str(a) == target or str(a).startswith(target + os.sep)
+            for a in j.get("argv", [])
+        ):
+            out.append(str(j.get("label") or j.get("desc") or "任务"))
+    return out
 
 
 def _h_delvid(req: webapp.Request) -> None:
@@ -803,9 +827,10 @@ def _h_delvid(req: webapp.Request) -> None:
     if not name or not work.is_dir():
         req.send_json({"ok": False, "err": "该条目还没有工作目录,先点「OCR」"})
         return
+    entry = workdir.WorkDir.at(work).name  # 列表名可能是 archive/<名>,视频名按条目名拼
     n = 0
     for ext in VID_EXTS:
-        v = work / (name + ext)
+        v = work / (entry + ext)
         if v.is_file():
             v.unlink()
             n += 1
@@ -1108,6 +1133,8 @@ def _need_work(req: webapp.Request, body: dict) -> tuple[Path, str]:
     work = _work_of_name(req.app.root, name)
     if not work.is_dir():
         raise ValueError("请先在 ② 选中一个有工作目录的条目(先点「OCR」或「翻译」生成)")
+    if workdir.WorkDir.at(work).is_archived():
+        raise ValueError("该条目已归档,先「反归档」再操作")
     return work, name
 
 
@@ -1390,6 +1417,7 @@ class Home:
                 if (home._cur is not None or home._q.qsize())
                 else "启动中…",
                 "show": False,
+                "argv": [str(tgt)] if tgt else [],  # 归档前查有没有任务在写这个目录
             }
 
             def _prog(i: int, n: int) -> None:
@@ -1473,6 +1501,7 @@ class Home:
                 "label": label,
                 "line": "已在浏览器打开" if kind == "launch" else "",
                 "show": show,
+                "argv": [str(a) for a in cmd],  # 归档前查有没有任务在写这个目录
                 "t0": time.monotonic(),
             }
             home.jobs.append(j)
