@@ -45,7 +45,7 @@ _ALIGN_SPEECH_FLOOR = 0.25  # 匹配到的真实语音时长下限 = 此比例 x
 _ALIGN_DROP = 2.0  # 丢弃一个分句的代价:必须 > _ALIGN_CAP,否则长句宁丢不配
 _ALIGN_DUR_RATIO = 0.5  # 子项时长下限 = 此比例 x 文本预期时长(c x mora)
 _ALIGN_BLIP = 0.1  # 短于此秒数的语段是底噪碎音(不到一个 mora),收尾时丢了不算损失
-_ALIGN_PAD = 0.2  # 对齐后子项前后各留的余量(秒):字幕别卡着语音边起落
+_ALIGN_PAD = 0.0  # 对齐后子项前后余量(秒):0 = 关闭,不扩时间,直接用作对齐结果
 
 
 def rms_frames(video: Path) -> list[tuple[float, float]]:
@@ -590,11 +590,14 @@ def _pad_spans(
 ) -> dict[tuple[int, int], tuple[float, float]]:
     """对齐结果前后各留 pad 秒:夹在屏窗内、不越过相邻项的语音边界、同屏不重叠。
 
+    pad <= 0 时直接返回对齐结果(不扩、不夹窗、不做重叠中点)。
     只扩对齐过的子项(没有语音时间的保持原时间)。扩的方向上遇到邻居的语音边界
     就停(后句语音一开口,前句字幕就该收):同屏相邻两项都扩了在重叠处取中点
     (各让一半);只有一方可动时让可动的那方退让,退让后短于 0.05 秒就不退;
     整屏没有对齐结果的不动。
     """
+    if pad <= 0:
+        return result
     out: dict[tuple[int, int], tuple[float, float]] = {}
     for si, sc in enumerate(screens):
         n = len(sc.segments)

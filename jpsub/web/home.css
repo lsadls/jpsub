@@ -61,8 +61,6 @@ details#help b{color:var(--ink-dim)}
 #selname{font-weight:normal;color:var(--warn);font-size:12px}
 
 /* ③ 任务输出(在任务面板里,右列高度有限,别吃掉工作目录表) */
-.outbox{margin-top:6px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface-2);padding:6px;max-height:22vh;overflow-y:auto}
-.outbox pre{margin:0;font-size:12px;color:#9cc4a8;white-space:pre-wrap}
 
 /* ③ 任务 */
 #jobs{margin-top:4px;max-height:13vh;overflow-y:auto;font-size:13px}

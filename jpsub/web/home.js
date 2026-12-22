@@ -212,13 +212,6 @@ function renderJobs(j){
     (x.st==='run'?'⏳ ':x.st==='done'?'✅ ':'❌ ')+
     (x.label?`<b>${esc(x.label)}</b> `:'')+
     esc(x.st==='run'?(x.line||'启动中…'):x.st==='done'?'已完成':(x.line?`失败:${x.line}`:'失败'))+`</div>`).join('');
-  // 选中了就显示选中的那个任务的输出(先前固定取第一个有输出的任务,
-  // 选 A 却看到 B 的输出,再点「终止选中」就会杀错)
-  const sj=(selJob>=0&&j.jobs[selJob]&&j.jobs[selJob].lines&&j.jobs[selJob].lines.length)
-    ?j.jobs[selJob]:j.jobs.find(x=>x.lines&&x.lines.length);
-  const so=$('sout');
-  so.textContent=sj?sj.lines.join('\n'):'(输出显示在这里)';
-  so.scrollTop=so.scrollHeight;
   const grew=prevLen===''||prevLen<0||j.n>prevLen;
   box.scrollTop=(grew||atBottom)?box.scrollHeight:keepTop;
 }

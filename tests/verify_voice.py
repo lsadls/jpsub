@@ -295,7 +295,7 @@ def check_align_screens() -> None:
         "align_screens 窗内两子项贴合语段",
         pairs_close(
             [result.get((0, 0)), result.get((0, 1))],
-            [(0.0, 1.15), (1.15, 3.5)],
+            [(0.0, 1.0), (1.3, 3.3)],
             1e-6,
         )
         if (0, 0) in result and (0, 1) in result
@@ -343,7 +343,7 @@ def check_align_screens() -> None:
     check(
         "align_screens BGM 内子项保持原时间",
         set(res_bgm) == {(0, 2)}
-        and pairs_close([res_bgm[(0, 2)]], [(10.0, 11.2)], 1e-6),
+        and pairs_close([res_bgm[(0, 2)]], [(10.0, 11.0)], 1e-6),
         str(res_bgm),
     )
     check(
@@ -357,26 +357,17 @@ def check_align_screens() -> None:
 
 
 def check_align_pad() -> None:
-    """对齐结果前后各留 _ALIGN_PAD 秒:夹在屏窗内,相邻两项不重叠,重复对齐不累积。"""
+    """_ALIGN_PAD 关闭(0):对齐结果原样取语音窗,不前后扩、不夹窗,重复对齐不累积。"""
     frames = grid(3.0, 0.05, ((1.0, 2.0),))
     sc = handoff.Screen(0.0, 3.0, [segment.Segment(0.0, 3.0, "あ")])
     result, _stats = voice.align_screens([sc], frames)
     check(
-        "对齐结果前后各扩 _ALIGN_PAD",
-        close(voice._ALIGN_PAD, 0.2) and pairs_close([result[(0, 0)]], [(0.8, 2.2)]),
+        "余量关闭时对齐结果不前后扩",
+        close(voice._ALIGN_PAD, 0.0) and pairs_close([result[(0, 0)]], [(1.0, 2.0)]),
         str(result),
     )
     again, _ = voice.align_screens([sc], frames)
-    check("重复对齐不累积余量", pairs_close([again[(0, 0)]], [(0.8, 2.2)]), str(again))
-
-    edge = grid(2.0, 0.05, ((0.0, 1.0),))
-    sc_edge = handoff.Screen(0.0, 2.0, [segment.Segment(0.0, 2.0, "あ")])
-    res_edge, _ = voice.align_screens([sc_edge], edge)
-    check(
-        "余量夹在屏窗内(不越屏窗起点)",
-        pairs_close([res_edge[(0, 0)]], [(0.0, 1.2)]),
-        str(res_edge),
-    )
+    check("重复对齐不累积", pairs_close([again[(0, 0)]], [(1.0, 2.0)]), str(again))
 
     two = grid(4.0, 0.05, ((1.0, 2.0), (2.3, 3.3)))
     sc_two = handoff.Screen(
@@ -386,17 +377,17 @@ def check_align_pad() -> None:
     )
     res_two, _ = voice.align_screens([sc_two], two)
     check(
-        "相邻两项余量重叠时各让一半(中点)",
+        "相邻两项各取自己语音窗、不重叠",
         pairs_close(
-            [res_two.get((0, 0)), res_two.get((0, 1))], [(0.8, 2.15), (2.15, 3.5)]
+            [res_two.get((0, 0)), res_two.get((0, 1))], [(1.0, 2.0), (2.3, 3.3)]
         )
         if (0, 0) in res_two and (0, 1) in res_two
         else False,
         str(res_two),
     )
-    check("余量后仍无违规", voice.violations([sc_two], res_two) == [], str(res_two))
+    check("无余量后仍无违规", voice.violations([sc_two], res_two) == [], str(res_two))
 
-    # 后句语音紧贴前句(同一语段按 2:1 切分):前句的余量不许盖住后句语音开头
+    # 同一语段按 2:1 切分:两句各取语音窗的一半,不前后扩
     touch = grid(2.0, 0.05, ((0.5, 1.5),))
     sc_touch = handoff.Screen(
         0.0,
@@ -405,9 +396,9 @@ def check_align_pad() -> None:
     )
     res_touch, _ = voice.align_screens([sc_touch], touch)
     check(
-        "后句语音紧贴时前句余量不越过语音边界",
+        "同一语段 2:1 切分各取一半、不前后扩",
         pairs_close(
-            [res_touch.get((0, 0)), res_touch.get((0, 1))], [(0.3, 1.0), (1.0, 1.7)]
+            [res_touch.get((0, 0)), res_touch.get((0, 1))], [(0.5, 1.0), (1.0, 1.5)]
         )
         if (0, 0) in res_touch and (0, 1) in res_touch
         else False,
@@ -468,7 +459,7 @@ def check_align_video() -> None:
         and close(flat[0].start, 0.0, 1e-3)
         and close(flat[0].end, 0.341, 1.1e-3)
         and close(flat[1].start, 0.341, 1.1e-3)
-        and close(flat[1].end, 1.1, 1.1e-3),
+        and close(flat[1].end, 1.022, 1.1e-3),
         str((stats, [(s.start, s.end) for s in flat])),
     )
 
@@ -567,7 +558,7 @@ def check_save_work_aligns() -> None:
             len(flat) == 2
             and close(flat[0].start, 0.0, 1e-3)
             and close(flat[0].end, 0.341, 1.1e-3)
-            and close(flat[1].end, 1.1, 1.1e-3),
+            and close(flat[1].end, 1.022, 1.1e-3),
             str([(s.start, s.end) for s in flat]),
         )
         check(
@@ -647,8 +638,8 @@ def check_save_work_aligns() -> None:
             "save_work OCR 建屏路径(fresh)也按音频对齐",
             len(flat3) == 2
             and close(flat3[0].start, 0.0, 1e-3)
-            and close(flat3[0].end, 1.0, 1.1e-3)
-            and close(flat3[1].start, 1.0, 1.1e-3)
+            and close(flat3[0].end, 0.8, 1.1e-3)
+            and close(flat3[1].start, 1.2, 1.1e-3)
             and close(flat3[1].end, 2.0, 1.1e-3),
             str([(s.start, s.end) for s in flat3]),
         )
@@ -698,7 +689,7 @@ def check_save_work_old_key_fallback() -> None:
             len(flat) == 1
             and flat[0].text == "あ"
             and close(flat[0].start, 0.0, 1e-3)
-            and close(flat[0].end, 1.0, 1e-3)
+            and close(flat[0].end, 0.8, 1e-3)
             and flat[0].tr == "旧译",
             str([(s.start, s.end, s.text, s.tr) for s in flat]),
         )
@@ -754,7 +745,7 @@ def check_translate_paths() -> None:
             len(flat) == 1
             and flat[0].text == src
             and close(flat[0].start, 0.0, 1e-3)
-            and close(flat[0].end, 1.1, 1.1e-3)
+            and close(flat[0].end, 1.022, 1.1e-3)
             and flat[0].tr == "译文",
             str([(s.start, s.end, s.text, s.tr) for s in flat]),
         )
@@ -800,7 +791,7 @@ def check_translate_paths() -> None:
             and close(flat2[0].start, 0.0, 1e-3)
             and close(flat2[0].end, 0.454, 1.1e-3)
             and close(flat2[1].start, 0.454, 1.1e-3)
-            and close(flat2[1].end, 1.1, 1.1e-3),
+            and close(flat2[1].end, 1.022, 1.1e-3),
             str([(s.start, s.end) for s in flat2]),
         )
         check(
@@ -834,7 +825,7 @@ def check_translate_paths() -> None:
             and close(flat3[0].start, 0.0, 1e-3)
             and close(flat3[0].end, 0.454, 1.1e-3)
             and close(flat3[1].start, 0.454, 1.1e-3)
-            and close(flat3[1].end, 1.1, 1.1e-3)
+            and close(flat3[1].end, 1.022, 1.1e-3)
             and [s.tr for s in flat3] == ["译文", "译文"],
             str([(s.start, s.end, s.tr) for s in flat3]),
         )
@@ -925,7 +916,7 @@ def check_align_cli() -> None:
     flat = handoff.flatten(wd.read_screens())
     check(
         "CLI align 实跑写回时间",
-        abs(flat[0].end - 0.341) < 1.1e-3 and abs(flat[1].end - 1.1) < 1.1e-3,
+        abs(flat[0].end - 0.341) < 1.1e-3 and abs(flat[1].end - 1.022) < 1.1e-3,
         str(flat),
     )
     check(
@@ -986,7 +977,7 @@ def check_threshold_fallback() -> None:
         and stats["kept_bgm"] == 0
         and set(result) == {(0, 0), (0, 1)}
         and pairs_close(
-            [result[(0, 0)], result[(0, 1)]], [(0.0, 0.8), (1.0, 2.0)], 1e-3
+            [result[(0, 0)], result[(0, 1)]], [(0.0, 0.6), (1.2, 2.0)], 1e-3
         ),
         str((result, stats)),
     )
@@ -1144,7 +1135,7 @@ def check_align_long_clause_in_tone_pause() -> None:
     a, b = result.get((0, 0), (None, None))
     check(
         "长句跨语段而非塞进句前语气停顿",
-        a is not None and close(a, 0.8, 1e-6) and close(b, 3.0, 1e-6),
+        a is not None and close(a, 1.0, 1e-6) and close(b, 2.8, 1e-6),
         str(result),
     )
     check("长句回归无违规", voice.violations([sc], result) == [], str(result))
@@ -1211,7 +1202,7 @@ def check_rms_cache() -> None:
             and second["applied"] is True
             and close(segs[0].start, 0.0, 1e-3)
             and close(segs[0].end, 0.341, 2e-3)
-            and close(segs[1].end, 1.1, 2e-3),
+            and close(segs[1].end, 1.022, 2e-3),
             str((second, [(s.start, s.end) for s in segs])),
         )
         # 缓存键(视频路径)变了 → 未命中,重新取帧
