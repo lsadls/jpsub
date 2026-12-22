@@ -1,4 +1,4 @@
-/* 主页布局:顶部状态条 + 左列流程 / 右列(工作目录 + 任务),③ 批量脚本在下方整行。
+/* 主页布局:顶部状态条 + 左列流程 / 右列(工作目录 + 任务)。
    右列用绝对定位的 .inner 脱离文档流:行高只由左列流程决定,右列再 stretch 到同高,
    于是「工作目录 + 任务」之和恒等于流程区高度——工作目录区吃掉剩余空间,任务区只占自己的内容高。
    基础控件/组件样式在 common.css。 */
@@ -8,7 +8,6 @@
 #grid>.col.right>.inner{position:absolute;inset:0;display:flex;flex-direction:column;gap:10px}
 .inner>.pane.list{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
 .inner>.pane.jobs{flex:0 0 auto}
-.pane.script{margin-top:10px}
 @media (max-width:880px){
   #grid{grid-template-columns:1fr}
   #grid>.col.right>.inner{position:static}
@@ -51,7 +50,7 @@ details#help b{color:var(--ink-dim)}
 #list tr.sel,#archlist tr.sel{background:#2d3a33}
 /* 归档:条目表下面单独一个列表,自己的表头,默认收起;展开时工作目录表让位(见 home.js)。
    用 div+button 而不是 details:details 的内容被 shadow slot 包一层,不是 flex item,
-   里面的列表吃不满剩余高度,会溢出压到 ④ 任务区。 */
+   里面的列表吃不满剩余高度,会溢出压到 ③ 任务区。 */
 #archwrap{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;margin-top:6px}
 #archbtn{flex:0 0 auto;background:none;border:0;padding:4px 0;text-align:left;
   color:var(--ink-dim);font-size:12px;cursor:pointer}
@@ -61,11 +60,11 @@ details#help b{color:var(--ink-dim)}
 #archlist td{opacity:.8}
 #selname{font-weight:normal;color:var(--warn);font-size:12px}
 
-/* ③ 脚本输出 */
-.outbox{margin-top:6px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface-2);padding:6px;max-height:45vh;overflow-y:auto}
+/* ③ 任务输出(在任务面板里,右列高度有限,别吃掉工作目录表) */
+.outbox{margin-top:6px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface-2);padding:6px;max-height:22vh;overflow-y:auto}
 .outbox pre{margin:0;font-size:12px;color:#9cc4a8;white-space:pre-wrap}
 
-/* ④ 任务 */
+/* ③ 任务 */
 #jobs{margin-top:4px;max-height:13vh;overflow-y:auto;font-size:13px}
 .job{padding:2px 4px;cursor:pointer;border-radius:3px}
 .job:hover{background:#262b31}

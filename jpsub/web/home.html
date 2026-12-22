@@ -90,6 +90,10 @@
 <input id=ccmd type=text style="flex:1" placeholder="如 download sm123 -v 720p">
 <button onclick=runCmd()>运行</button>
 </div>
+<div class=row>
+<span class=lbl title="内容追加到所有按钮与自定义命令后,如 --fps 2.0 --comment 剧场">自定义参数</span>
+<input id=extra type=text style="flex:1" placeholder="--fps 2.0 --comment 剧场">
+</div>
 </div>
 </div>
 <div class="col right">
@@ -107,22 +111,12 @@
 </div>
 </div>
 <div class="pane jobs">
-<h3>④ 任务（点击选中,可终止） <button onclick=killJob()>终止选中</button></h3>
+<h3>③ 任务（点击选中,可终止） <button onclick=killJob()>终止选中</button></h3>
 <div id=jobs role=status aria-live=polite></div>
-</div>
-</div>
-</div>
-</div>
-<div class="pane script">
-<h3>③ 批量脚本（等价 jpsub -s,每行一条调用,# 注释）</h3>
-<textarea id=stext rows=6 placeholder="sm43168834
-https://www.nicovideo.jp/watch/sm12345678 --comment 剧场
-# 一行一个任务,# 是注释" style=width:100%></textarea>
-<div style=margin-top:6px>
-<button onclick=runScript()>运行脚本</button>
-自定义参数(可选) <input id=extra type=text style=width:220px placeholder="--fps 2.0 --comment 剧场">
-</div>
 <div class=outbox><pre id=sout>(输出显示在这里)</pre></div>
+</div>
+</div>
+</div>
 </div>
 <details id=help>
 <summary>完整说明:每个按钮做什么</summary>
@@ -159,10 +153,9 @@ https://www.nicovideo.jp/watch/sm12345678 --comment 剧场
 <b>术语表</b> — 弹窗查看/编辑名词对照表(全局 <code>程序根/glossary.txt</code> 或选中条目的工作目录 <code>glossary.txt</code>),可一键识别候选角色名追加待填<br>
 <b style=color:#aaa>其他</b><br>
 <b>② 打开文件夹</b> — 用系统文件管理器打开 output 目录<br>
-<b>③ 运行脚本</b> — 每行一条任务(等价 jpsub -s)批量执行,输出显示在下方<br>
 <b>① 自定义命令</b> — 输入完整 jpsub 命令(子命令+参数,如 download sm123 -v 720p),点运行即在后台执行,输出显示在任务里<br>
-<b>④ 终止选中</b> — 结束选中的任务;自定义参数框的内容会追加到所有命令后<br>
-<b>Debug 日志</b> — 勾选后所有按钮发起的任务自动加 --debug,抽帧/筛选/OCR/合并全流程写到 logs/debug-<日期>.log(排查时间轴异常用;批量脚本不受影响)<br>
+<b>③ 终止选中</b> — 结束选中的任务;自定义参数框的内容会追加到所有命令后<br>
+<b>Debug 日志</b> — 勾选后所有按钮发起的任务自动加 --debug,抽帧/筛选/OCR/合并全流程写到 logs/debug-<日期>.log(排查时间轴异常用)<br>
 <b>退出程序</b> — 右上角按钮,终止程序(含正在运行的任务)<br>
 force 操作会先把 screens.json 备份到工作目录 backup/时间戳/;
 视频成品(.burned.mp4 / .masked.mp4)与字幕文件被覆盖后不可恢复

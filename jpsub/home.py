@@ -844,7 +844,7 @@ def _h_kill(req: webapp.Request) -> None:
     body, _exe, _extra = _post_ctx(req)
     idx = int(body.get("idx", -1))
     if not 0 <= idx < len(req.app.jobs):
-        req.send_json({"ok": False, "err": "请先在 ④ 选中任务"})
+        req.send_json({"ok": False, "err": "请先在 ③ 选中任务"})
         return
     j = req.app.jobs[idx]
     if j["proc"] is None:  # 内联任务:排队/运行中打取消标记

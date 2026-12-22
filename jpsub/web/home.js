@@ -32,12 +32,6 @@ async function openDir(){
   const j=await post('/open',{});
   if(!j.ok)toast('失败:'+j.err);
 }
-async function runScript(){
-  const t=$('stext').value;
-  if(!t.trim())return toast('脚本为空');
-  const j=await post('/script',{text:t});
-  if(!j.ok)toast('失败:'+j.err);else refreshJobs();
-}
 async function runCmd(){
   const t=$('ccmd').value.trim();
   if(!t)return toast('请输入命令,如 download sm123 -v 720p');
@@ -230,7 +224,7 @@ function renderJobs(j){
 }
 function pickJob(i){selJob=i;if(lastJobs)renderJobs(lastJobs)}
 async function killJob(){
-  if(selJob<0)return toast('请先在 ④ 选中任务');
+  if(selJob<0)return toast('请先在 ③ 选中任务');
   const j=await post('/kill',{idx:selJob});
   if(!j.ok)toast('失败:'+j.err);else refreshJobs();
 }
@@ -401,7 +395,7 @@ async function doUpload(){
     tid:+$('uptid').value||0,delay:dsecs,prefix:$('upprefix').value,
     force:!!upUploaded});
   if(!j.ok)toast('失败:'+j.err);
-  else{toast('已提交投稿,进度见 ④ 任务列表','ok');$('upbox').style.display='none';refreshJobs()}
+  else{toast('已提交投稿,进度见 ③ 任务列表','ok');$('upbox').style.display='none';refreshJobs()}
 }
 async function quitApp(){
   if(!confirm('确定退出 jpsub 程序?正在运行的任务将被终止'))return;
