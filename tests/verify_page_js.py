@@ -239,13 +239,25 @@ def check_home_upload_prefill() -> None:
         re.search(r"prefix\s*:\s*\$\('upprefix'\)\.value", do) is not None,
         "提交未带弹窗里的前缀",
     )
-    # 定时 = date 控件 + 24 小时制时/分下拉(原生 datetime-local/time 按 locale 显示 12 小时,控不住)
+    # 定时只露一个按钮,点它弹浏览器原生日期时间选择器(showPicker);真值藏在不显示的
+    # datetime-local 里,弹层语言/12-24 小时随浏览器,暗色靠 color-scheme:dark
     check(
-        "home 定时用 date + 24 小时制时/分下拉",
-        re.search(r"id=updelaydate[^>]*type=date", html) is not None
-        and "id=updelayhour" in html
-        and "id=updelaymin" in html,
-        "定时控件不是 date + 时/分下拉",
+        "home 定时只露按钮,弹原生日期时间选择器",
+        re.search(r"id=updelaybtn[^>]*onclick=openDelayPicker", html) is not None
+        and re.search(r"id=updelay[^>]*type=datetime-local", html) is not None
+        and "showPicker" in js
+        and "id=updelayhour" not in html
+        and "id=updelaymin" not in html,
+        "定时不是「按钮 + showPicker + 隐藏 datetime-local」",
+    )
+    check(
+        "home 原生日期选择器走暗色",
+        re.search(
+            r"#upbox\{color-scheme:dark\}",
+            (WEB / "home.css").read_text(encoding="utf-8"),
+        )
+        is not None,
+        "缺 color-scheme:dark",
     )
     check(
         "home 投稿提交把定时控件换算成秒数",
@@ -298,37 +310,33 @@ def check_home_delay_js() -> None:
         "抽不出 dtParts/dtLocal/upDelaySecs",
     )
     probe = (
-        "const $=id=>({value:({updelaydate:process.env.D||'',"
-        "updelayhour:process.env.H||'',updelaymin:process.env.M||''})[id]||''});\n"
+        "const $=()=>({value:process.env.V||''});\n"
         + src
         + r"""
 const pad=n=>String(n).padStart(2,'0');
-const setLocal=ts=>{const d=new Date(ts);  // 三个控件的值:本地日期 + 24 小时制时分
-  process.env.D=d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
-  process.env.H=pad(d.getHours());process.env.M=pad(d.getMinutes());};
+const localStr=ts=>{const d=new Date(ts);  // 隐藏 datetime-local 的值:本地时间无时区
+  return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'T'+pad(d.getHours())+':'+pad(d.getMinutes());};
 const fail=m=>{console.error(m);process.exit(1);};
 const now=Date.now();
 // 1. 未来 3 小时的本地时刻:换算出的秒数与「目标-现在」一致(容差覆盖分钟截断)
 const target=now+3*3600*1000;
-setLocal(target);
+process.env.V=localStr(target);
 const s=upDelaySecs();
 if(!Number.isFinite(s)||Math.abs(s-(target-now)/1000)>90)fail('相对秒数不对:'+s);
 // 2. 已过时刻:必须 NaN(不能静默立即发布)
-setLocal(now-3600*1000);
+process.env.V=localStr(now-3600*1000);
 if(!Number.isNaN(upDelaySecs()))fail('已过时刻未被拒');
 // 3. 空 = 0(立即)
-process.env.D='';
+process.env.V='';
 if(upDelaySecs()!==0)fail('空值不是 0');
 // 4. 非法/不存在的时刻:NaN
-for(const bad of [['abc','10','00'],['2030-13-01','10','00'],['2030-02-30','10','00'],
-  ['2030-01-02','25','00'],['2030-01-02','10','xx']]){
-  [process.env.D,process.env.H,process.env.M]=bad;
-  if(!Number.isNaN(upDelaySecs()))fail('非法值被接受:'+bad.join(' '));}
-// 5. dtLocal 用本地字段(与本地构造互逆)
+for(const bad of ['abc','2030-13-01T10:00','2030-02-30T10:00','2030-01-02T25:00']){
+  process.env.V=bad; if(!Number.isNaN(upDelaySecs()))fail('非法值被接受:'+bad);}
+// 5. dtLocal 用本地字段(与本地构造互逆,24 小时制两位)
 const ts=new Date(2030,0,2,3,4).getTime();
 if(dtLocal(ts)!=='2030-01-02T03:04')fail('dtLocal 不对:'+dtLocal(ts));
 // 6. 往返:dtLocal → upDelaySecs 得到的时刻就是原时刻(允许 1 分钟截断)
-setLocal(now+2*3600*1000);
+process.env.V=dtLocal(new Date(now+2*3600*1000).getTime());
 const back=upDelaySecs();
 if(!Number.isFinite(back)||Math.abs(back-2*3600)>120)fail('往返不一致:'+back);
 // 7. 夏令时缺口:本地不存在的时刻必须 NaN(无 DST 的时区没有样本,自动跳过)
@@ -336,8 +344,7 @@ for(let day=1;day<=31;day++){
   const d=new Date(2030,2,day,2,30);
   if(d.getDate()!==day)continue;
   if(d.getHours()!==2){
-    process.env.D='2030-03-'+String(day).padStart(2,'0');
-    process.env.H='02';process.env.M='30';
+    process.env.V='2030-03-'+String(day).padStart(2,'0')+'T02:30';
     if(!Number.isNaN(upDelaySecs()))fail('夏令时缺口未被拒');
     break;
   }

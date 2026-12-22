@@ -266,12 +266,8 @@ crop参数 <input id=cropval type=text readonly style="width:260px;background:#1
 <label>标签(逗号/空格分隔,手写优先)</label>
 <input id=uptags type=text placeholder="逗号/空格分隔,手写优先">
 </div>
-<div class=field style="display:flex;gap:8px;align-items:center">
-<label style="flex:none;white-space:nowrap">标签组</label>
-<select id=uptaggroup onchange=useTagGroup()><option value="">— 标签组 —</option></select>
-</div>
-<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">
-<label>分区 <select id=uptid>
+<div class=uprow id=upgrouprow><label>标签组</label><select id=uptaggroup onchange=useTagGroup()></select></div>
+<div class=uprow><label>分区</label><select id=uptid>
 <option value=22>鬼畜调教</option>
 <option value=26>音MAD</option>
 <option value=126>人力VOCALOID</option>
@@ -280,9 +276,8 @@ crop参数 <input id=cropval type=text readonly style="width:260px;background:#1
 <option value=24>MAD·AMV(动画)</option>
 <option value=27>综合(动画)</option>
 <option value=21>日常(生活)</option>
-</select></label>
-<span style="display:inline-flex;gap:4px;align-items:center;white-space:nowrap"><label style="flex:none">定时</label><input id=updelaydate type=date title="发布时刻,留空=立即;定时范围 5 分钟~15 天,提交前会打印定时距提交还剩多少秒,投稿后自动回读校验"><select id=updelayhour class=timesel title="时(24 小时制)"></select><span style="color:var(--ink-dim)">:</span><select id=updelaymin class=timesel title="分"></select></span>
-</div>
+</select></div>
+<div class=uprow><label>定时</label><button id=updelaybtn type=button onclick=openDelayPicker() title="发布时刻,未选=立即;定时范围 5 分钟~15 天,提交前会打印定时距提交还剩多少秒,投稿后自动回读校验">立即</button><input id=updelay type=datetime-local tabindex=-1 aria-hidden=true onchange=renderDelay()></div>
 <div style="margin-top:10px">
 <button onclick=doUpload()>确认投稿</button>
 <button onclick=$('upbox').style.display='none'>取消</button>

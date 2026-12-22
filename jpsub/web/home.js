@@ -305,6 +305,25 @@ function useTagGroup(){  // 选标签组 → 覆写标签框(标签框最终内�
   const g=upTagGroups.find(x=>x.name===$('uptaggroup').value);
   if(g)$('uptags').value=g.tags;
 }
+function delayText(v){  // datetime-local 值 → 按钮文本(当天只显时分,跨天带月-日;空=立即)
+  if(!v)return '立即';
+  const m=/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(v);
+  if(!m)return v;
+  const d=new Date(),p=n=>String(n).padStart(2,'0');
+  const today=d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate());
+  return (m[1]+'-'+m[2]+'-'+m[3]===today?'':m[2]+'-'+m[3]+' ')+m[4]+':'+m[5];
+}
+function renderDelay(){  // 按钮文本 = 当前所选时刻(空=立即)
+  const v=$('updelay').value;
+  $('updelaybtn').textContent=delayText(v);
+  $('updelaybtn').classList.toggle('set',!!v);
+}
+function openDelayPicker(){  // 点按钮弹浏览器原生日期时间选择器(文本框不可见;暗色靠 CSS color-scheme)
+  const el=$('updelay');
+  if(el.disabled)return;
+  if(el.showPicker)el.showPicker();  // Chrome 99+;不支持的浏览器退化为聚焦
+  else el.focus();
+}
 function upFinalTitle(){  // 最终视频标题:与 upload.upload() 的拼接一致(前缀+标题,截 80 字)
   const p=$('upprefix').value||'';
   const t=($('uptitle').value||'').trim()||upOrigTitle;  // 标题留空时服务端用 info.txt 原标题
@@ -314,35 +333,27 @@ function dtParts(ts){  // 时间戳 → 本地日期与 24 小时制时分(两�
   const d=new Date(ts),p=n=>String(n).padStart(2,'0');
   return {date:d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate()),hour:p(d.getHours()),min:p(d.getMinutes())};
 }
-function dtLocal(ts){  // 时间戳 → 'YYYY-MM-DDTHH:MM'(本地时间,测试与预览用)
+function dtLocal(ts){  // 时间戳 → 'YYYY-MM-DDTHH:MM'(本地时间,写进隐藏的 datetime-local)
   const p=dtParts(ts);return p.date+'T'+p.hour+':'+p.min;
 }
-function setDelayUI(secs){  // 秒数 → 定时三个控件(空=清空);分钟向上取整,免得被截短到范围下限以下
-  if(!secs){$('updelaydate').value='';$('updelayhour').value='00';$('updelaymin').value='00';return}
-  const t=dtParts(Math.ceil((Date.now()+secs*1000)/60000)*60000);
-  $('updelaydate').value=t.date;$('updelayhour').value=t.hour;$('updelaymin').value=t.min;
+function setDelayUI(secs){  // 秒数 → 隐藏的 datetime-local 值 + 按钮文本;分钟向上取整
+  $('updelay').value=secs?dtLocal(Math.ceil((Date.now()+secs*1000)/60000)*60000):'';
+  renderDelay();
 }
-function upDelaySecs(){  // 定时控件(date + 24 小时制时/分) → 从现在起的秒数(空=0 立即);非法/已过返回 NaN
-  const dv=$('updelaydate').value;
-  if(!dv)return 0;
-  const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(dv);
+function upDelaySecs(){  // 隐藏的 datetime-local 值 → 从现在起的秒数(空=0 立即);非法/已过返回 NaN
+  const v=$('updelay').value;
+  if(!v)return 0;
+  const m=/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(v);
   if(!m)return NaN;
-  const hh=$('updelayhour').value,mm=$('updelaymin').value;
-  if(!/^\d{2}$/.test(hh)||!/^\d{2}$/.test(mm))return NaN;
   // 按本地时区构造(不用 new Date(字符串):各浏览器对日期串的解释不一)
-  const d=new Date(+m[1],+m[2]-1,+m[3],+hh,+mm);
+  const d=new Date(+m[1],+m[2]-1,+m[3],+m[4],+m[5],+(m[6]||0));
   // 回读比对:不存在的时刻(02-30、夏令时缺口)不静默顺延
   if(d.getFullYear()!=+m[1]||d.getMonth()!=+m[2]-1||d.getDate()!=+m[3]
-    ||d.getHours()!=+hh||d.getMinutes()!=+mm)
+    ||d.getHours()!=+m[4]||d.getMinutes()!=+m[5]||d.getSeconds()!=+(m[6]||0))
     return NaN;
   const secs=Math.round((d.getTime()-Date.now())/1000);
   return secs>0?secs:NaN;  // 已过的时刻不静默变成立即发布
 }
-(function(){  // 定时控件的时/分下拉:24 小时制(原生 time 控件按 locale 显示 12 小时,控不住)
-  const p=n=>String(n).padStart(2,'0');
-  $('updelayhour').innerHTML=Array.from({length:24},(_,i)=>`<option>${p(i)}</option>`).join('');
-  $('updelaymin').innerHTML=Array.from({length:60},(_,i)=>`<option>${p(i)}</option>`).join('');
-})();
 function upPreview(){  // 预览放在标题下面:填了标题却最终变成别的,这里能当场看见
   $('uppreview').textContent='最终视频标题:'+(upFinalTitle()||'(空)');
 }
@@ -380,9 +391,9 @@ async function openUpload(){  // 投稿确认弹窗:预填原标题/简介/标�
   fill($('updesc'),j.desc);
   fill($('uptags'),j.tags);
   upTagGroups=j.tag_groups||[];
-  $('uptaggroup').innerHTML='<option value="">— 标签组 —</option>'+
-    upTagGroups.map(g=>`<option value="${esc(g.name)}">${esc(g.name)}</option>`).join('');
-  $('uptaggroup').value=upTagGroups.some(g=>g.name===j.tag_group)?j.tag_group:'';
+  $('uptaggroup').innerHTML=upTagGroups.map(g=>`<option value="${esc(g.name)}">${esc(g.name)}</option>`).join('');
+  $('uptaggroup').value=upTagGroups.some(g=>g.name===j.tag_group)?j.tag_group:(upTagGroups[0]?upTagGroups[0].name:'');
+  $('upgrouprow').style.display=upTagGroups.length?'':'none';
   fill($('uptid'),String(j.tid));
   if(!$('uptid').value)$('uptid').value='22';
   setDelayUI(j.delay||0);
