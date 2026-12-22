@@ -9,11 +9,12 @@ import json
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import harness
 
 passed = 0
 failed = 0
@@ -67,7 +68,7 @@ def check_no_builtin() -> None:
         check(f"A1 源码不含词条 {word}", word not in stext)
 
     # 词条只能来自文件:删掉词后不再命中
-    tmp = Path(tempfile.mkdtemp(prefix="senswords-"))
+    tmp = Path(harness.scratch(prefix="senswords-"))
     try:
         wf = tmp / "sensitive.txt"
         wf.write_text("# 注释\n虐待\n調教\n", encoding="utf-8")
@@ -86,7 +87,7 @@ def check_no_builtin() -> None:
 def check_missing_raises() -> None:
     from jpsub import sensitive
 
-    tmp = Path(tempfile.mkdtemp(prefix="senswords-"))
+    tmp = Path(harness.scratch(prefix="senswords-"))
     real_prog = sensitive.program_words_file
     try:
         # 让「程序目录词表」指向不存在的路径,全程不碰仓库里的 sensitive.txt
@@ -125,7 +126,7 @@ def check_words_checked_before_ocr() -> None:
     """缺词表必须在任何 OCR 调用之前失败(不能烧掉一轮额度再报错)。"""
     from jpsub import sensitive
 
-    tmp = Path(tempfile.mkdtemp(prefix="sensorder-"))
+    tmp = Path(harness.scratch(prefix="sensorder-"))
     real_prog = sensitive.program_words_file
     calls: list[str] = []
     try:
@@ -161,7 +162,7 @@ def check_words_checked_before_ocr() -> None:
 def check_format_and_priority() -> None:
     from jpsub import sensitive
 
-    tmp = Path(tempfile.mkdtemp(prefix="senswords-"))
+    tmp = Path(harness.scratch(prefix="senswords-"))
     try:
         work = tmp / "work"
         work.mkdir()
@@ -196,9 +197,9 @@ def check_format_and_priority() -> None:
 
 
 def check_docs() -> None:
-    md = src("docs/mask.md")
-    check("A4 docs/mask.md 不再提内置默认词表", "内置默认词表" not in md)
-    check("A4 docs/mask.md 说明缺词表会报错", "报错" in md and "sensitive.txt" in md)
+    md = src("archive/mask.md")
+    check("A4 archive/mask.md 不再提内置默认词表", "内置默认词表" not in md)
+    check("A4 archive/mask.md 说明缺词表会报错", "报错" in md and "sensitive.txt" in md)
     ctext = src("jpsub/cli.py")
     check("A4 cli help 不再提内置词表", "都没有时用内置词表" not in ctext)
     cl = src("CHANGELOG.md")
@@ -262,11 +263,10 @@ def _frame_with_lines(lines, path):
 
 def check_split_box() -> None:
     """切框必须落在目标字上:全角/半角混排、行首符号都不能把词位带偏。"""
-    import tempfile
 
     from jpsub import sensitive
 
-    tmp = Path(tempfile.mkdtemp(prefix="senssplit-"))
+    tmp = Path(harness.scratch(prefix="senssplit-"))
     try:
         for line, word in (
             ("拓也特製媚薬", "媚薬"),
@@ -360,11 +360,10 @@ def _line_frame(line: str, path, *, pad: int = 6):
 
 def check_split_box_follows_ink() -> None:
     """行框含留白时,字宽按行内实测墨迹算,不能按 0.9×行高——后者按字符序号累加会右偏。"""
-    import tempfile
 
     from jpsub import sensitive
 
-    tmp = Path(tempfile.mkdtemp(prefix="senswidth-"))
+    tmp = Path(harness.scratch(prefix="senswidth-"))
     try:
         got = _line_frame("雄膣山太郎の野望", tmp / "f.jpg")
         if got is None:
@@ -415,13 +414,12 @@ def check_split_box_follows_ink() -> None:
 
 def check_no_numpy() -> None:
     """没有 numpy(可选依赖)时掩膜与算法行框仍可用,否则定位静默退化成按行高等分。"""
-    import tempfile
 
     from PIL import Image
 
     from jpsub import sensitive
 
-    tmp = Path(tempfile.mkdtemp(prefix="sensnonp-"))
+    tmp = Path(harness.scratch(prefix="sensnonp-"))
     saved = sys.modules.get("numpy", "missing")
     sys.modules["numpy"] = None  # import numpy -> ImportError
     try:
@@ -444,9 +442,8 @@ def check_no_numpy() -> None:
 def check_long_screen_window() -> None:
     """长句模式:一屏文字被按句长比例拆成多段,打码时间必须取整屏(拆句前段)区间。
 
-    实测素材(ウマで狂ったあと):15.0~53.5s 这一屏在 segments.json 里被拆成 15~32 /
+    实测素材(ウマで狂ったあと):15.0~53.5s 这一屏在 screens.json 里被拆成 15~32 /
     32~37.7 / 37.7~47.1 / 47.1~53.5 四段,按段给时间时命中词只盖到 32.0 就断。"""
-    import tempfile
 
     from jpsub import handoff, sensitive, workdir
     from jpsub.segment import Segment
@@ -493,12 +490,18 @@ def check_long_screen_window() -> None:
         str(win(lone, spans)),
     )
 
-    tmp = Path(tempfile.mkdtemp(prefix="senslong-"))
+    tmp = Path(harness.scratch(prefix="senslong-"))
     try:
         wd = workdir.WorkDir.at(tmp)
-        handoff.write_segments(segs, wd.segments, long=True)
-        handoff.write_segments(
-            [Segment(15.0, 53.5, "一二三")], wd.segments_orig, comment=None
+        wd.write_screens([handoff.Screen(15.0, 53.5, segs, text="一二三")])
+        check(
+            "A9 屏区间从 screens.json 读出",
+            [(sc.start, sc.end) for sc in wd.read_screens()] == [(15.0, 53.5)],
+        )
+        check(
+            "A9 拆句屏标记为已拆句且展平三段",
+            handoff.is_split(wd.read_screens())
+            and len(handoff.flatten(wd.read_screens())) == 3,
         )
         check(
             "A9 没有 OCR 缓存时余量退回 settings.FPS",
@@ -535,24 +538,41 @@ def check_long_screen_window() -> None:
             sensitive._margin(tmp, 0.2) == 1.0,
             str(sensitive._margin(tmp, 0.2)),
         )
-        spans_got = sensitive._screen_spans(tmp, wd.segments, segs)
-        check("A9 长句模式读到整屏区间", spans_got == [(15.0, 53.5)], str(spans_got))
-        handoff.write_segments(segs, wd.segments, long=None)
+        got = [(sc.start, sc.end) for sc in wd.read_screens()]
         check(
-            "A9 非长句模式不启用整屏区间",
-            sensitive._screen_spans(tmp, wd.segments, segs) is None,
+            "A9 拆句屏整屏区间用于命中",
+            win(segs[1], got) == (14.5, 54.0),
+            str(win(segs[1], got)),
         )
-        handoff.write_segments(segs, wd.segments, long=True)
-        handoff.write_segments(segs, wd.segments_orig, comment=None)
-        check(
-            "A9 原始段不比拆句段粗时不启用整屏区间",
-            sensitive._screen_spans(tmp, wd.segments, segs) is None,
+        wd.write_screens(
+            [
+                handoff.Screen(15.0, 32.0, [segs[0]], text="一"),
+                handoff.Screen(32.0, 53.5, segs[1:], text="二三"),
+            ],
         )
-        other = [Segment(15.0, 53.5, "まったく別の画面の文字")]
-        handoff.write_segments(other, wd.segments_orig, comment=None)
+        screens = wd.read_screens()
         check(
-            "A9 备份文本与拆句段对不上时不启用整屏区间",
-            sensitive._screen_spans(tmp, wd.segments, segs) is None,
+            "A9 两屏各自的区间各归各的",
+            [(sc.start, sc.end) for sc in screens] == [(15.0, 32.0), (32.0, 53.5)],
+            str([(sc.start, sc.end) for sc in screens]),
+        )
+        check("A9 屏 text 随屏保存", [sc.text for sc in screens] == ["一", "二三"])
+        check(
+            "A9 各屏区间分别用于命中",
+            win(screens[0].segments[0], [(sc.start, sc.end) for sc in screens])
+            == (14.5, 32.5),
+        )
+        stext = src("jpsub/sensitive.py")
+        check(
+            "A9 不再依赖 segments.orig.json/read_meta/_screen_spans",
+            all(
+                tok not in stext
+                for tok in ("segments_orig", "read_meta", "_screen_spans")
+            ),
+        )
+        check(
+            "A9 文案只提 screens.json",
+            "segments.json" not in stext and "screens.json" in stext,
         )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -670,14 +690,14 @@ def check_regression() -> None:
         text=True,
     )
     check("A6 py_compile 全部模块", r.returncode == 0, r.stderr[-300:])
+    # 不再嵌套跑别的验收脚本(整跑由 tests/run_all.py 负责,嵌套会重复跑);
+    # 改为证明这些脚本都在 precommit 映射里,改对应模块时一定会跑。
     for script in ("verify_port_tools.py", "verify_deman_split.py"):
-        r = subprocess.run(
-            [sys.executable, str(ROOT / "tests" / script)],
-            capture_output=True,
-            text=True,
-            cwd=str(ROOT),
+        check(
+            f"A6 {script} 由 precommit 映射驱动",
+            (ROOT / "tests" / script).is_file() and bool(harness.triggers(script)),
+            "脚本不存在或映射缺失",
         )
-        check(f"A6 {script} 通过", r.returncode == 0, (r.stdout + r.stderr)[-300:])
 
 
 def main() -> int:

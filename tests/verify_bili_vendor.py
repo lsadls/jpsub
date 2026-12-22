@@ -17,7 +17,7 @@ import sys
 
 LOCAL = pathlib.Path(__file__).resolve().parent.parent / "jpsub" / "bili.py"
 REPO = pathlib.Path(__file__).resolve().parent.parent
-# 仓库内固化的上游基线(供离线校验;勿修改)。更新方式见 docs/bili.md。
+# 仓库内固化的上游基线(供离线校验;勿修改)。更新方式见 docs/bili-maintenance.md。
 FIXTURE = REPO / "tests" / "fixtures" / "bili_webup_1.2.9.py"
 
 RETAINED = [
@@ -26,7 +26,6 @@ RETAINED = [
     "BiliBili.login_by_cookies",
     "BiliBili.upos",
     "BiliBili._upload",
-    "BiliBili.submit_web",
     "BiliBili.cover_up",
     "BiliBili.__enter__",
     "BiliBili.__exit__",
@@ -63,6 +62,8 @@ MODIFIED = [
     "BiliBili.__init__",
     "BiliBili.login",
     "BiliBili.submit",
+    # submit_web: 改打 /x/vu/web/add/v3（旧接口把定时下限卡在 2 小时），并带毫秒 t
+    "BiliBili.submit_web",
     # probe: 单条线路失败改成换下一条（上游直接 return），全线路失败抛错而不是返回 None
     "BiliBili.probe",
     # upload_file: 线路未确定时提前抛错（上游会对 None 下标）

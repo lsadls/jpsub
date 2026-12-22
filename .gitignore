@@ -4,16 +4,22 @@ __pycache__/
 *.egg-info/
 output/
 .env
+.env.*
+!.env.example
 bin/
 yt-dlp.exe
 archive/
-# Comet 归档产物要进仓库(历史归档均已跟踪);上面这条只针对根目录/其他 archive/
-!/docs/comet/archive/
-# 旧文档归档的 markdown 要进仓库
-!/archive/*.md
 ass/
 todo.md
+.scratch/
+workflows/
 logs/
+*.log
+*.log.1
+.jpsub/
+.worktrees/
+.DS_Store
+Thumbs.db
 cookies.json
 /data/
 .python-version

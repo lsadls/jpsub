@@ -9,16 +9,20 @@
 
 from __future__ import annotations
 
+import ast
+import io
 import json
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
+import tokenize
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import harness
 
 GOLDEN = Path(__file__).resolve().parent / "fixtures" / "workdir_golden" / "layout.json"
 
@@ -65,22 +69,54 @@ def src(rel: str) -> str:
     return (ROOT / rel).read_text(encoding="utf-8")
 
 
+def src_code(rel: str) -> str:
+    """源码去掉注释与 docstring 后的文本。
+
+    判定唯一性这类断言查的是「代码里还有没有内联拼路径」，注释和文档里提到
+    `.jpsub/segments.json` 是正常说明，不该算违规。
+    """
+    text = (ROOT / rel).read_text(encoding="utf-8")
+    spans: list[tuple[int, int, int, int]] = []
+    for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+        if tok.type == tokenize.COMMENT:
+            spans.append((*tok.start, *tok.end))
+    for node in ast.walk(ast.parse(text)):
+        if (
+            isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        ):
+            spans.append(
+                (node.lineno, node.col_offset, node.end_lineno, node.end_col_offset)
+            )
+    rows = [list(line) for line in text.splitlines()]
+    for srow, scol, erow, ecol in spans:
+        for row in range(srow, erow + 1):
+            line = rows[row - 1]
+            start = scol if row == srow else 0
+            end = ecol if row == erow else len(line)
+            for col in range(start, min(end, len(line))):
+                line[col] = " "
+    return "\n".join("".join(r) for r in rows)
+
+
 # ---- A1:接口与判定唯一性 ----
 
 
 def check_interface() -> None:
     from jpsub import workdir
 
-    for sym in ("WorkDir", "HIDDEN_DIR", "ORIG_NAME"):
+    for sym in ("WorkDir", "HIDDEN_DIR", "SCREENS_NAME"):
         check(f"A1 workdir 公开 {sym}", hasattr(workdir, sym))
+    for gone in ("ORIG_NAME",):
+        check(f"A1 workdir 不再公开 {gone}", not hasattr(workdir, gone))
     w = workdir.WorkDir.at("/tmp/x")
     for attr in (
         "root",
         "name",
         "stem",
         "hidden",
-        "segments",
-        "segments_orig",
+        "screens",
         "cache",
         "comment",
         "masks",
@@ -93,6 +129,8 @@ def check_interface() -> None:
         "ass",
     ):
         check(f"A1 WorkDir.{attr}", hasattr(w, attr))
+    for gone in ("segments", "segments_orig"):
+        check(f"A1 WorkDir 不再有 {gone}", not hasattr(w, gone))
     for meth in (
         "of",
         "at",
@@ -107,18 +145,29 @@ def check_interface() -> None:
         "tags",
         "read_crop",
         "resolve_crop",
-        "read_segments",
-        "write_segments",
-        "save_orig",
-        "restore_from_orig",
+        "read_screens",
+        "write_screens",
+        "restore_baseline",
         "backup",
         "backup_names",
         "backup_src",
     ):
         check(f"A1 WorkDir.{meth}()", callable(getattr(w, meth, None)))
+    for gone in (
+        "read_segments",
+        "write_segments",
+        "save_orig",
+        "restore_from_orig",
+        "save_screens",
+    ):
+        check(f"A1 WorkDir 不再有 {gone}()", not callable(getattr(w, gone, None)))
+    for gone in ("read_meta", "write_meta"):
+        from jpsub import handoff
+
+        check(f"A1 handoff 不再有 {gone}", not hasattr(handoff, gone))
 
     # 判定只有一处:utils/home 不再内联判断
-    utext = src("jpsub/utils.py")
+    utext = src_code("jpsub/utils.py")
     for token in (".jpsub", "segments.json", "info.txt", "cover.jpg"):
         check(f"A1 utils 不再内联判定 {token}", token not in utext)
     htext = src("jpsub/home.py")
@@ -237,7 +286,7 @@ def check_golden() -> None:
     from jpsub.workdir import WorkDir
 
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
-    root = Path(tempfile.mkdtemp(prefix="wdverify-"))
+    root = Path(harness.scratch(prefix="wdverify-"))
     try:
 
         def mk(path: Path, files=(), dirs=()) -> Path:
@@ -257,7 +306,7 @@ def check_golden() -> None:
             ),
             "hidden_only": mk(out / "条目B", ["条目B.mp4"], [".jpsub"]),
             "info_only": mk(out / "条目C", ["info.txt", "条目C.mp4"]),
-            "segments_only": mk(out / "条目D", ["segments.json", "v.mp4"]),
+            "screens_only": mk(out / "条目D", ["screens.json", "v.mp4"]),
             "cover_only": mk(out / "条目E", ["cover.jpg"]),
             "bare_video": mk(out / "条目F", ["条目F.mp4"]),
             "empty_dir": mk(out / "条目G"),
@@ -300,7 +349,7 @@ def check_golden() -> None:
             "full",
             "hidden_only",
             "info_only",
-            "segments_only",
+            "screens_only",
             "cover_only",
             "bare_video",
             "empty_dir",
@@ -310,8 +359,7 @@ def check_golden() -> None:
             got_layout[name] = {
                 "item_stem": wd.name,
                 "hidden_dir": rel(wd.hidden),
-                "seg_path": rel(wd.segments),
-                "orig_path": rel(wd.segments_orig),
+                "screens_path": rel(wd.screens),
                 "cache_path": rel(wd.cache),
                 "comment_path": rel(wd.comment),
                 "masks_path": rel(wd.masks),
@@ -475,75 +523,291 @@ def check_golden() -> None:
         shutil.rmtree(root, ignore_errors=True)
 
 
-# ---- A3 补充:段落原始备份与还原 ----
+# ---- A3 补充:屏结构与还原基线 ----
 
 
-def check_restore() -> None:
+def check_baseline() -> None:
+    """还原基线靠屏 `text` 重建,不再有 segments.orig.json/comment/long 元信息。"""
+    from jpsub import handoff
     from jpsub.segment import Segment
     from jpsub.workdir import WorkDir
 
-    tmp = Path(tempfile.mkdtemp(prefix="wdrestore-"))
+    tmp = Path(harness.scratch(prefix="wdrestore-"))
     try:
         wd = WorkDir.at(tmp / "条目")
         wd.ensure()
-        segs = [Segment(0.0, 1.0, "あ"), Segment(1.0, 2.0, "い", tr="啊")]
-        wd.save_orig(segs)
-        check("A3 save_orig 写出 segments.orig.json", wd.segments_orig.is_file())
-        wd.write_segments([Segment(0.0, 1.0, "改", tr="改")], comment="描述")
-        n = wd.restore_from_orig()
-        back = wd.read_segments()
-        check("A3 restore_from_orig 段数", n == 2, str(n))
+        # OCR 链路:两屏整段,拆句后每屏两子项并带译文
+        screens = handoff.wrap_segments(
+            [Segment(0.0, 1.0, "あい"), Segment(1.0, 2.0, "うえ")]
+        )
+        wd.write_screens(screens)
+        check("A3 screens.json 由 wrap_segments 写出", wd.screens.is_file())
+        check("A3 OCR 每段一屏不算拆句", not handoff.is_split(wd.read_screens()))
+        raw = json.loads(wd.screens.read_text(encoding="utf-8"))
         check(
-            "A3 restore_from_orig 原文回到 OCR 状态",
-            [s.text for s in back] == ["あ", "い"],
+            "A3 screens.json 只有 screens 键,无 comment/long",
+            set(raw) == {"screens"}
+            and all(
+                set(s) == {"start", "end", "text", "segments"} for s in raw["screens"]
+            ),
+            str(raw)[:200],
+        )
+        # 长文拆句:子项时间分摊、tr 非空;write_segments 按重叠归回旧屏并保留 text
+        split = [
+            Segment(0.0, 0.4, "あ", tr="啊"),
+            Segment(0.4, 1.0, "い", tr="咦"),
+            Segment(1.0, 1.5, "う", tr="呜"),
+            Segment(1.5, 2.0, "え", tr="诶"),
+        ]
+        handoff.write_segments(split, wd.screens)
+        got = wd.read_screens()
+        check(
+            "A3 拆句后仍是两屏且保留屏 text", [s.text for s in got] == ["あい", "うえ"]
         )
         check(
-            "A3 restore_from_orig 保留 comment", True
-        )  # comment 由 write_meta 维护,不参与还原
-        wd2 = WorkDir.at(tmp / "无备份")
-        wd2.ensure()
+            "A3 子项按重叠最长归属各屏",
+            [[x.text for x in s.segments] for s in got] == [["あ", "い"], ["う", "え"]],
+            str([[x.text for x in s.segments] for s in got]),
+        )
+        check("A3 拆过句 is_split 为真", handoff.is_split(got))
+        n = wd.restore_baseline()
+        back = handoff.read_segments(wd.screens)
+        check("A3 restore_baseline 段数=整屏条数", n == 2, str(n))
+        check(
+            "A3 restore_baseline 换回整条原文并清译文",
+            [(s.start, s.end, s.text, s.tr) for s in back]
+            == [(0.0, 1.0, "あい", None), (1.0, 2.0, "うえ", None)],
+            str(back),
+        )
+        check(
+            "A3 还原后屏 text 仍在",
+            [s.text for s in wd.read_screens()] == ["あい", "うえ"],
+        )
+
+        # 视觉整读屏(无 text):只清译文,保留子项原文
+        wd2 = WorkDir.at(tmp / "视觉")
+        wd2.write_screens(
+            [
+                handoff.Screen(
+                    0.0,
+                    3.0,
+                    [Segment(0.0, 1.0, "x", tr="改"), Segment(1.0, 2.0, "y", tr="改")],
+                )
+            ]
+        )
+        n2 = wd2.restore_baseline()
+        back2 = handoff.read_segments(wd2.screens)
+        check(
+            "A3 无屏 text 的屏保留子项原文、只清译文",
+            n2 == 2 and [(s.text, s.tr) for s in back2] == [("x", None), ("y", None)],
+            str(back2),
+        )
+        wd3 = WorkDir.at(tmp / "空")
+        wd3.ensure()
         try:
-            wd2.restore_from_orig()
-            check("A3 无原始备份时抛 FileNotFoundError", False, "没有抛异常")
+            wd3.restore_baseline()
+            check("A3 无 screens.json 时抛 FileNotFoundError", False, "没有抛异常")
         except FileNotFoundError:
-            ok("A3 无原始备份时抛 FileNotFoundError")
+            ok("A3 无 screens.json 时抛 FileNotFoundError")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-# ---- A3 补充:save_work 的 OCR 原始备份只写一次 ----
+def check_migrate() -> None:
+    """旧工作目录一次性迁移:segments.json(+orig/comments) → screens.json。"""
+    from jpsub import handoff
+    from jpsub.workdir import WorkDir
+
+    tmp = Path(harness.scratch(prefix="wdmigrate-"))
+    try:
+        # 1) 非长文旧目录:每段一屏;comment 写进 comment.txt;旧文件删除
+        wd = WorkDir.at(tmp / "旧普通")
+        wd.ensure()
+        wd.screens.parent.mkdir(parents=True, exist_ok=True)
+        (wd.hidden / "segments.json").write_text(
+            json.dumps(
+                {
+                    "segments": [
+                        {"start": 0.0, "end": 1.0, "text": "あ", "tr": "啊"},
+                        {"start": 1.0, "end": 2.0, "text": "い"},
+                    ],
+                    "comment": "旧描述",
+                    "long": False,
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        got = handoff.read_screens(wd.screens)
+        check("A3 迁移:每段一屏 text=段原文", [s.text for s in got] == ["あ", "い"])
+        check(
+            "A3 迁移:子项保留原译文",
+            [(x.text, x.tr) for x in handoff.flatten(got)]
+            == [("あ", "啊"), ("い", None)],
+        )
+        check(
+            "A3 迁移:comment 写进 comment.txt",
+            wd.comment.read_text(encoding="utf-8") == "旧描述",
+        )
+        check(
+            "A3 迁移:写出 screens.json 并删旧文件",
+            wd.screens.is_file()
+            and not (wd.hidden / "segments.json").exists()
+            and not (wd.hidden / "segments.orig.json").exists(),
+        )
+        # 已有 comment.txt 时不被旧 comment 覆盖
+        wd_c = WorkDir.at(tmp / "旧带comment")
+        wd_c.ensure()
+        wd_c.comment.write_text("新描述", encoding="utf-8")
+        (wd_c.hidden / "segments.json").write_text(
+            json.dumps(
+                {
+                    "segments": [{"start": 0.0, "end": 1.0, "text": "a"}],
+                    "comment": "旧描述",
+                }
+            ),
+            encoding="utf-8",
+        )
+        wd_c.read_screens()
+        check(
+            "A3 迁移:comment.txt 已存在时不覆盖",
+            wd_c.comment.read_text(encoding="utf-8") == "新描述",
+        )
+        # 2) 长文旧目录:long=true 且有 orig → 每屏一条 orig,子项按重叠归属
+        wd2 = WorkDir.at(tmp / "旧长文")
+        wd2.ensure()
+        (wd2.hidden / "segments.json").write_text(
+            json.dumps(
+                {
+                    "segments": [
+                        {"start": 0.0, "end": 0.5, "text": "あ", "tr": "啊"},
+                        {"start": 0.5, "end": 1.0, "text": "い", "tr": "咦"},
+                        {"start": 1.0, "end": 2.0, "text": "う", "tr": "呜"},
+                    ],
+                    "comment": None,
+                    "long": True,
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        (wd2.hidden / "segments.orig.json").write_text(
+            json.dumps(
+                {
+                    "segments": [
+                        {"start": 0.0, "end": 1.0, "text": "あい"},
+                        {"start": 1.0, "end": 2.0, "text": "う"},
+                    ],
+                    "comment": None,
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        got2 = handoff.read_screens(wd2.screens)
+        check(
+            "A3 迁移:长文每屏=一条 orig 且带 text",
+            [s.text for s in got2] == ["あい", "う"],
+        )
+        check(
+            "A3 迁移:长文子项按重叠归属",
+            [[(x.text, x.tr) for x in s.segments] for s in got2]
+            == [[("あ", "啊"), ("い", "咦")], [("う", "呜")]],
+            str([[(x.text, x.tr) for x in s.segments] for s in got2]),
+        )
+        check(
+            "A3 迁移:长文旧文件已删",
+            not (wd2.hidden / "segments.orig.json").exists()
+            and not (wd2.hidden / "segments.json").exists()
+            and not wd2.comment.exists(),
+        )
+        # 3) 两者都没有:FileNotFoundError
+        wd3 = WorkDir.at(tmp / "空")
+        wd3.ensure()
+        try:
+            handoff.read_screens(wd3.screens)
+            check(
+                "A3 无旧文件时 read_screens 抛 FileNotFoundError", False, "没有抛异常"
+            )
+        except FileNotFoundError:
+            ok("A3 无旧文件时 read_screens 抛 FileNotFoundError")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
-def check_save_work_orig() -> None:
-    """save_work(fresh=False) 第二次不得覆盖 .jpsub/segments.orig.json。
+def check_regroup() -> None:
+    """regroup 边界:无重叠新段自成屏(text=None)、空屏丢弃、子项按开始排序。"""
+    from jpsub import handoff
+    from jpsub.segment import Segment
 
-    改动前 orig_file 指向 `<work>/segments.orig.json`(从未被写),存在性判断恒为
-    「不存在」,于是每次 save 都重写 OCR 原始备份 —— 本次统一到 `.jpsub/` 后修掉。
-    """
-    from jpsub import pipeline
+    old = [
+        handoff.Screen(0.0, 1.0, [Segment(0.0, 1.0, "a")], text="a"),
+        handoff.Screen(1.0, 2.0, [Segment(1.0, 2.0, "b")], text="b"),
+    ]
+    out = handoff.regroup(old, [Segment(1.5, 2.0, "b2"), Segment(5.0, 6.0, "新")])
+    check("A3 regroup 空屏丢弃", [s.text for s in out] == ["b", None], str(out))
+    check(
+        "A3 regroup 无重叠新段自成屏且保留旧屏 text",
+        [(s.start, s.end, [x.text for x in s.segments]) for s in out]
+        == [(1.0, 2.0, ["b2"]), (5.0, 6.0, ["新"])],
+        str(out),
+    )
+    wrote = handoff.regroup(
+        [handoff.Screen(0.0, 2.0, [], text="a")],
+        [Segment(1.0, 1.5, "后"), Segment(0.0, 0.5, "前")],
+    )
+    check(
+        "A3 regroup 子项按开始时间排序",
+        [x.text for x in wrote[0].segments] == ["前", "后"],
+    )
+
+
+# ---- A3 补充:save_work 落盘 screens.json ----
+
+
+def check_save_work_screens() -> None:
+    """OCR save_work 写 screens.json(每段一屏 text=段原文),不再写 .orig。"""
+    from jpsub import handoff, pipeline
     from jpsub.segment import Segment
     from jpsub.workdir import WorkDir
 
-    tmp = Path(tempfile.mkdtemp(prefix="wdsavework-"))
+    tmp = Path(harness.scratch(prefix="wdsavework-"))
     try:
         wd = WorkDir.at(tmp / "条目")
         wd.ensure()
         req = pipeline.ExtractRequest(video=tmp / "条目.mp4", work=wd.root, quiet=True)
-        first = [Segment(0.0, 1.0, "あ"), Segment(1.0, 2.0, "い")]
+        first = [Segment(0.0, 1.0, "あ", tr="啊"), Segment(1.0, 2.0, "い")]
         pipeline.save_work(req, first, wd.root, fresh=True)
-        before = wd.segments_orig.read_text(encoding="utf-8")
-        check("A3 save_work 写出 .jpsub/segments.orig.json", wd.segments_orig.is_file())
-        second = [Segment(0.0, 1.0, "改"), Segment(1.0, 2.0, "変")]
-        pipeline.save_work(req, second, wd.root, fresh=False)
-        after = wd.segments_orig.read_text(encoding="utf-8")
-        check("A3 二次 save_work 不覆盖 OCR 原始备份", before == after)
+        check("A3 save_work 写出 screens.json", wd.screens.is_file())
         check(
-            "A3 segments.json 已更新", "改" in wd.segments.read_text(encoding="utf-8")
+            "A3 save_work 不写 segments.orig.json",
+            not (wd.hidden / "segments.orig.json").exists(),
         )
-        n = wd.restore_from_orig()
+        before = wd.read_screens()
         check(
-            "A3 还原改动回到首次 OCR 原文",
-            n == 2 and [s.text for s in wd.read_segments()] == ["あ", "い"],
+            "A3 save_work 每段一屏且 text=段原文",
+            [s.text for s in before] == ["あ", "い"]
+            and [[x.text for x in s.segments] for s in before] == [["あ"], ["い"]],
+        )
+        # 重跑同原文段:保留旧译文快照;屏 text 随新原文更新
+        second = [Segment(0.0, 1.0, "あ"), Segment(1.0, 2.0, "い")]
+        pipeline.save_work(req, second, wd.root, fresh=False)
+        after = handoff.flatten(wd.read_screens())
+        check(
+            "A3 二次 save_work 保留旧译文",
+            [(s.text, s.tr) for s in after] == [("あ", "啊"), ("い", None)],
+            str(after),
+        )
+        check(
+            "A3 覆盖前备份到 .jpsub/backup",
+            bool(wd.backup_names("screens.json")),
+        )
+        n = wd.restore_baseline()
+        check(
+            "A3 还原基线回到整屏原文并清译文",
+            n == 2
+            and [(s.text, s.tr) for s in handoff.read_segments(wd.screens)]
+            == [("あ", None), ("い", None)],
         )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -561,13 +825,13 @@ def check_smoke() -> None:
     from jpsub import mask as mask_mod
     from jpsub.workdir import WorkDir
 
-    tmp = Path(tempfile.mkdtemp(prefix="wdsmoke-"))
+    tmp = Path(harness.scratch(prefix="wdsmoke-"))
     try:
         out = tmp / "output"
         work = out / "条目_sm12345"
         (work / ".jpsub").mkdir(parents=True)
         fx = ROOT / "tests" / "fixtures" / "pipeline_golden"
-        for f in ("segments.json", "cache.json", "style.json"):
+        for f in ("screens.json", "cache.json", "style.json"):
             (work / ".jpsub" / f).write_bytes((fx / f).read_bytes())
         (work / "info.txt").write_text("标签:动画\n", encoding="utf-8")
         (work / "条目_sm12345.mp4").write_bytes(
@@ -585,17 +849,19 @@ def check_smoke() -> None:
         )
         check("A4 home 条目带 crop 字段", "crop" in items[0])
 
-        # edit 读写 segments/style
+        # edit 读写 screens/style
         e = edit_mod._Editor(work)
         rows = e.rows()
-        check("A4 edit 读到 segments", len(rows) > 0, str(len(rows)))
+        check("A4 edit 读到 screens", len(rows) > 0, str(len(rows)))
         check("A4 edit 读到 style", isinstance(e.save_style(None), dict))
         check("A4 edit 工作目录是 WorkDir", isinstance(e.work, WorkDir))
 
         # edit 的写路径必须真的能用(保存译文/续翻/格式转换)
         srv = e.app.srv
         addr = f"http://127.0.0.1:{srv.server_address[1]}"
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=lambda: srv.serve_forever(poll_interval=0.05), daemon=True
+        ).start()
         try:
             payload = {
                 "rows": [
@@ -617,7 +883,7 @@ def check_smoke() -> None:
             check(
                 "A4 edit POST /save 落盘",
                 "冒烟译文"
-                in (work / ".jpsub" / "segments.json").read_text(encoding="utf-8"),
+                in (work / ".jpsub" / "screens.json").read_text(encoding="utf-8"),
             )
             # 新增字幕只填译文、原文留空:原文必须仍为空,不能被译文顶替
             base = [
@@ -639,7 +905,7 @@ def check_smoke() -> None:
                     ]
                 },
             )
-            saved = handoff.read_segments(work / ".jpsub" / "segments.json")
+            saved = handoff.read_segments(work / ".jpsub" / "screens.json")
             added = [x for x in saved if x.text == ""]
             check(
                 "A4 只填译文的新增行原文保持为空",
@@ -679,7 +945,7 @@ def check_smoke() -> None:
                 bool(seen) and seen[0].long is False,
                 str(seen),
             )
-            st, body = _post(addr, "/conv", {"file": ".jpsub/segments.json"})
+            st, body = _post(addr, "/conv", {"file": ".jpsub/screens.json"})
             check(
                 "A4 edit POST /conv 拒绝非字幕扩展名",
                 st == 200 and body.get("ok") is False,
@@ -707,8 +973,17 @@ def check_smoke() -> None:
             "A4 mask 备份落在 .jpsub/backup",
             (work / ".jpsub" / "backup" / "冒烟.tar.gz").is_file(),
         )
+        port = p.app.srv.server_address[1]
         p.app.srv.server_close()
-        check("A4 服务已关闭", True)
+        import socket
+
+        with socket.socket() as sock:
+            sock.settimeout(0.5)
+            check(
+                "A4 服务已关闭",
+                sock.connect_ex(("127.0.0.1", port)) != 0,
+                f"端口 {port} 仍可连",
+            )
         _ = threading  # 冒烟不并发
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -719,8 +994,14 @@ def check_smoke() -> None:
 
 def check_docs() -> None:
     idx = src("AGENTS.md")
-    check("A5 AGENTS.md 的 Docs Index 列出 workdir.md", "workdir.md" in idx)
-    check("A5 docs/workdir.md 存在", (ROOT / "docs" / "workdir.md").is_file())
+    check(
+        "A5 AGENTS.md 的 Docs Index 列出工作目录页",
+        "- 工作目录.md" in idx and "- 01-工作目录与权威数据.md" in idx,
+    )
+    check(
+        "A5 工作目录参考页存在",
+        (ROOT / "docs" / "reference" / "工作目录.md").is_file(),
+    )
     cl = src("CHANGELOG.md")
     check("A5 CHANGELOG 记录 workdir", "workdir" in cl or "WorkDir" in cl)
 
@@ -740,13 +1021,12 @@ def check_regression() -> None:
         text=True,
     )
     check("A6 py_compile 全部模块", r.returncode == 0, r.stderr[-300:])
-    r = subprocess.run(
-        [sys.executable, str(ROOT / "tests" / "verify_pipeline.py")],
-        capture_output=True,
-        text=True,
-        cwd=str(ROOT),
+    check(
+        "A6 verify_pipeline.py 由 precommit 映射驱动",
+        (ROOT / "tests" / "verify_pipeline.py").is_file()
+        and bool(harness.triggers("verify_pipeline.py")),
+        "脚本不存在或映射缺失",
     )
-    check("A6 verify_pipeline.py 通过", r.returncode == 0, r.stdout[-300:])
 
 
 def main() -> int:
@@ -757,7 +1037,13 @@ def main() -> int:
     groups = {
         "interface": [check_interface, check_isolation],
         "removed": [check_removed],
-        "golden": [check_golden, check_restore, check_save_work_orig],
+        "golden": [
+            check_golden,
+            check_baseline,
+            check_migrate,
+            check_regroup,
+            check_save_work_screens,
+        ],
         "smoke": [check_smoke],
         "docs": [check_docs],
         "regression": [check_regression],

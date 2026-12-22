@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import bisect
 import json
 import shutil
 import tempfile
@@ -29,7 +28,7 @@ from .cache import TranslationCache
 
 @dataclass
 class ExtractRequest:
-    """抽帧 → 关键帧筛选 → OCR → segments.json。"""
+    """抽帧 → 关键帧筛选 → OCR → screens.json。"""
 
     video: Path
     work: Path | None = None  # None = 按视频路径推导(workdir.WorkDir.of)
@@ -61,7 +60,7 @@ class ExtractRequest:
 
 @dataclass
 class TranslateRequest:
-    """segments.json 的待翻句子 → AI → 写回 segments.json 与缓存。"""
+    """screens.json 的待翻句子 → AI → 写回 screens.json 与缓存。"""
 
     work: Path | None = None  # None = 由 video 推断(主页「翻译」只带视频路径)
     video: Path | None = None
@@ -86,7 +85,7 @@ class TranslateRequest:
 
 @dataclass
 class RenderRequest:
-    """segments.json + 缓存 → ASS / BCC。"""
+    """screens.json + 缓存 → ASS / BCC。"""
 
     work: Path
     output: Path | None = None  # None = 工作目录内以条目名命名的 .ass
@@ -451,16 +450,21 @@ def ocr_segments(
 
 def vision_segments(
     req: ExtractRequest, extract_dir: Path, work: Path | None = None
-) -> list[segment.Segment]:
-    """视觉整读工作流:抽帧 → 关键帧 → 逐帧原图按顺序读 → 字幕段。
+) -> tuple[list[segment.Segment], list[handoff.Screen]]:
+    """视觉整读工作流:抽帧 → 关键帧 → 逐帧原图按顺序读 → (字幕段, 屏结构)。
 
     与 ocr_segments 的产物形状一致(段 + 原文 + 译文),区别是原文和译文一次拿到,
     不再经过百度 OCR 与文本翻译。模型漏帧(没给译文)的段 tr 留空,后续翻译阶段
     会按文本路线补翻,不会留下空洞。
+
+    第二个返回值是屏结构(`handoff.Screen`):一屏(一关键帧)一条,屏自己带该帧的
+    可视区间,单个字幕是屏的子项。读图模型已把一屏拆成单句,单句段的时间只是按字数
+    分摊的秒数,画面上的文字在整屏期间一直可见,打码「按整屏算时间」要的就是屏区间;
+    写进 `.jpsub/screens.json`。
     """
     from . import vision as _vision
 
-    t0 = time.monotonic()
+    t_start = time.monotonic()
     quiet = req.quiet
     paths, spans, _masks, _cores, frame_dur, offset = select_keyframes(
         req, extract_dir, quiet
@@ -486,23 +490,17 @@ def vision_segments(
         print(f"视觉整读缓存:复用 {len(key_paths) - len(todo)} 帧,新读 {len(todo)} 帧")
     # 不预写占位:缓存里「存在且为空」= 读过且确认无字幕,预写会让中断后的帧被当成无字帧跳过
 
-    def _flush(batch: dict[int, tuple[str, str]]) -> None:
+    def _flush(batch: dict[int, list[tuple[str, str]]]) -> None:
         """每批读完就落盘,中断不用从头再读(键是 todo 的下标)。"""
-        for i, (src, tr) in batch.items():
+        for i, pairs in batch.items():
             if 0 <= i < len(todo):
-                cache[todo[i].name] = [src, tr]
+                cache[todo[i].name] = [[src, tr] for src, tr in pairs]
         _vision.save_cache(cache_path, cache, meta)
 
     if todo:
         comment = None
-        if wd is not None:
-            comment = (
-                wd.comment.read_text(encoding="utf-8").strip()
-                if wd.comment.exists()
-                else None
-            )
-        if not comment and wd is not None:
-            comment = handoff.read_meta(wd.segments).get("comment")
+        if wd is not None and wd.comment.exists():
+            comment = wd.comment.read_text(encoding="utf-8").strip() or None
         glossary = load_glossary(work, req.glossary) if work else {}
         if glossary and not quiet:
             print(f"名词对照表:{len(glossary)} 条(整表交给视觉模型)")
@@ -516,37 +514,81 @@ def vision_segments(
             quiet=quiet,
             on_batch=_flush,
         )
-        for i, (src, tr) in got.items():
+        for i, frame_pairs in got.items():
             if 0 <= i < len(todo):
-                cache[todo[i].name] = [src, tr]
+                cache[todo[i].name] = [[src, tr] for src, tr in frame_pairs]
         _vision.save_cache(cache_path, cache, meta)
         miss = [p for p in todo if p.name not in cache]
         if miss and not quiet:
             # 块数与图片数对不上且拆到单帧仍对不上:这些帧没有原文,重跑会只补这几帧
             print(f"  视觉整读:{len(miss)} 帧没读出来(模型块数对不上),重跑只会补这几帧")
 
-    # 逐帧 (时间, 原文, 译文):段边界沿用停顿触发的结果
-    entries: list[tuple[float, str, str]] = []
+    # 逐帧句对 → 屏:拆单句由读图模型完成(一屏多句就是块内多组「原:/译:」),
+    # 这里只按停顿触发的关键帧区间给每句分时间;同句在相邻关键帧持续出现时合并成段。
+    # 同一页可能被关键帧筛选切成相邻两段(画面淡出等),两段读出的原文逐句相同时
+    # 并入前一屏并把屏区间延到后一段末尾,不重复建屏。
+    pages: list[tuple[float, float, list[tuple[str, str]]]] = []
     for s, e, k in spans:
-        src, tr = cache.get(paths[k].name, ["", ""])
-        for i in range(s, e + 1):
-            entries.append((offset + i * frame_dur, src, tr))
-    timed = [(t, src) for t, src, _ in entries]
-    segs = segment.build_segments(timed, frame_dur=frame_dur, threshold=req.similarity)
-    _attach_tr(segs, entries)
+        items = [
+            (txt, tr)
+            for src, tr in (cache.get(paths[k].name) or [])
+            if (txt := segment.normalize(src))
+        ]
+        if not items:
+            continue
+        f0 = offset + s * frame_dur
+        f1 = offset + (e + 1) * frame_dur
+        if (
+            pages
+            and f0 <= pages[-1][1] + 1e-6
+            and [txt for txt, _ in items] == [txt for txt, _ in pages[-1][2]]
+        ):
+            p0, p1, prev = pages[-1]
+            pages[-1] = (
+                p0,
+                max(p1, f1),
+                [(txt, tr or old_tr) for (txt, tr), (_, old_tr) in zip(items, prev)],
+            )
+            continue
+        pages.append((f0, f1, items))
+    segs: list[segment.Segment] = []
+    screens: list[handoff.Screen] = []
+    for f0, f1, items in pages:
+        durs = _distribute_dur([txt for txt, _ in items], f0, f1)
+        cur_t = f0
+        for i, ((txt, tr), dur) in enumerate(zip(items, durs)):
+            end = f1 if i == len(items) - 1 else min(cur_t + dur, f1)
+            segs.append(segment.Segment(cur_t, end, txt, tr=tr or None))
+            cur_t = end
+        # 屏先只记关键帧区间(整屏期间文字一直可见),子项等跨帧合并后再回填
+        screens.append(handoff.Screen(f0, f1, [], text=None))
+    merged: list[segment.Segment] = []
+    for seg in segs:
+        if (
+            merged
+            and seg.text == merged[-1].text
+            and seg.start <= merged[-1].end + frame_dur * 1.5
+        ):
+            merged[-1].end = max(merged[-1].end, seg.end)
+            if not merged[-1].tr:
+                merged[-1].tr = seg.tr
+            continue
+        merged.append(seg)
+    segs = merged
+    screens = handoff.regroup(screens, segs)  # 合并后的单句段按重叠回填各屏子项
     # 译文同时写进翻译缓存:渲染/调整器/续翻都认这一份,重跑也免重读
     if wd is not None:
         trc = TranslationCache(wd.cache)
-        for seg in segs:
-            if seg.text and seg.tr and not handoff.is_bad_tr(seg.tr):
-                trc.put(seg.text, seg.tr)
+        for x in segs:
+            if x.text and x.tr and not handoff.is_bad_tr(x.tr, x.text):
+                trc.put(x.text, x.tr)
         trc.save()
     n_tr = sum(1 for x in segs if x.tr)
     saved = 100 * (1 - len(key_idx) / max(1, len(paths)))
     print(
         f"视觉整读:读 {len(key_idx)}/{len(paths)} 帧(省 {saved:.0f}% 抽帧),"
         f"合并为 {len(segs)} 条字幕,{n_tr} 条自带译文"
-        f" (用时 {time.monotonic() - t0:.1f}s)"
+        f" (用时 {time.monotonic() - t_start:.1f}s)"
     )
     utils.dbg(
         {
@@ -556,36 +598,7 @@ def vision_segments(
             "segs": [[round(x.start, 3), round(x.end, 3), x.text, x.tr] for x in segs],
         }
     )
-    return segs
-
-
-def _attach_tr(
-    segs: list[segment.Segment], entries: list[tuple[float, str, str]]
-) -> None:
-    """把逐帧译文贴回合后的段:取段内原文一致(同 build_segments 保留最长文本)的帧译文。
-
-    build_segments 合并相邻同文帧时保留最长文本,所以「原文与段文本一致」的帧就是该段
-    的来源帧;找不到一致的就留空,交给文本翻译兜底,绝不按位置硬贴。
-    比较前先过 segment.normalize:段文本在建段时被规范化过(全角?→半角等),
-    直接比原文会让「视觉读到的原文」和「建段后的文本」差一个标点就贴不上。
-    """
-    times = [t for t, _, _ in entries]
-    for seg in segs:
-        lo = bisect.bisect_left(times, seg.start - 1e-6)
-        hi = bisect.bisect_right(times, seg.end + 1e-6)
-        exact = ""
-        partials: list[str] = []
-        for t, src, z in entries[lo:hi]:
-            if not z or handoff.is_bad_tr(z):
-                continue
-            n = segment.normalize(src)
-            if n == seg.text:
-                exact = z
-            elif n.startswith(seg.text) or seg.text.startswith(n):
-                # 引号续接/半途截断时段文本可能是几帧的拼接或截断,取重叠的那一帧
-                partials.append(z)
-        # 近似候选必须唯一:窗口里两帧都对得上时贴谁都可能贴错,宁可留给文本翻译兜底
-        seg.tr = exact or (partials[0] if len(partials) == 1 else "") or None
+    return segs, screens
 
 
 def ocr_batch_stage(
@@ -598,7 +611,7 @@ def ocr_batch_stage(
     quiet: bool = False,
     progress=None,
 ) -> Path:
-    """批量模式阶段B:读取 _batch 元数据,OCR 关键帧,产出 segments.json。
+    """批量模式阶段B:读取 _batch 元数据,OCR 关键帧,产出 screens.json。
 
     quiet=True 时不打印中间统计(缓存/去重/合并),由调用方统一展示。
     """
@@ -679,47 +692,42 @@ def ocr_batch_stage(
 
 
 def save_work(
-    req: ExtractRequest, segs: list[segment.Segment], work: Path, *, fresh: bool = False
+    req: ExtractRequest,
+    segs: list[segment.Segment],
+    work: Path,
+    *,
+    fresh: bool = False,
+    screens: list[handoff.Screen] | None = None,
 ) -> Path:
     """把 OCR 段落写进工作目录(单视频与批量模式共用):
 
-    - segments.json 覆盖前自动备份到 backup/<时间戳>/;
-    - fresh=True(刚跑完 OCR)或没有原始备份时,同步写 segments.orig.json。
+    - 覆盖前自动备份 screens.json 到 `.jpsub/backup/`;
+    - `screens is None` 按 OCR 链路建屏(`handoff.wrap_segments`:每段一屏、
+      text=段原文),视觉整读传它的屏结构(无 text);
+    - 已有识别结果里同键同原文的段保留旧 tr(重跑免重翻)。
 
-    原文/译文统一以 segments.json 为准。
+    结构与还原口径见 docs/learn/01-工作目录与权威数据.md。
     """
     wd = workdir.WorkDir.at(work)
     cache = TranslationCache(req.cache or wd.cache)
-    comment_path = wd.comment  # download --comment 写入的视频描述
-    seg_file = wd.segments
-    orig_file = wd.segments_orig
-    old_meta = handoff.read_meta(seg_file) if seg_file.exists() else {}
-    # comment.txt 缺失或为空时沿用 segments.json 里已有的描述:重跑 OCR / 批量模式
-    # 否则会把 comment 写成 None/空串,翻译侧拿不到视频背景,译文质量下降
-    from_txt = (
-        comment_path.read_text(encoding="utf-8").strip()
-        if comment_path.exists()
-        else ""
-    )
-    comment = from_txt or old_meta.get("comment")
-    if seg_file.exists():
+    seg_file = wd.screens
+    try:
+        old_screens = handoff.read_screens(seg_file)  # 旧目录在读时迁移
+    except FileNotFoundError:
+        old_screens = None
+    if old_screens is not None:
         # 已有识别结果:同键同原文的段保留旧 tr 快照(重跑免重翻;--force 时
         # 由 translate 的 force 全量覆盖,这里保留只为 extract --notrans 不丢译文)
         # 键用纯秒数表示(0.01s 精度),旧军方时间键体系已废弃
-        old = {f"{s.start:.2f}-{s.end:.2f}": s for s in handoff.read_segments(seg_file)}
+        old = {f"{s.start:.2f}-{s.end:.2f}": s for s in handoff.flatten(old_screens)}
         for s in segs:
             o = old.get(f"{s.start:.2f}-{s.end:.2f}")
             if o and o.text == s.text and not handoff.is_untranslated(o.tr or ""):
                 s.tr = o.tr
-    wd.backup(seg_file, orig_file)  # 覆盖前备份
-    handoff.write_segments(
-        segs,
-        seg_file,
-        comment=comment,
-        long=old_meta.get("long"),
+    wd.backup(seg_file)  # 覆盖前备份
+    handoff.write_screens(
+        screens if screens is not None else handoff.wrap_segments(segs), seg_file
     )
-    if fresh or not orig_file.exists():
-        wd.save_orig(segs)  # OCR 原始备份(调整器「还原改动」用)
     if not req.quiet:
         print(f"工作目录:{work}")
         todo = handoff.pending_texts(segs, cache)
@@ -762,8 +770,8 @@ def long_translate(
 ) -> dict[str, str]:
     """长文模式(--long):每条原文按「。」拆成单句,逐句单独翻译后按原序拼回。
 
-    单句失败只丢那一句(以[[原文]]占位),不会毁掉整条;拆出的重复句子只翻一次。
-    整条一句都没译成(含无句末标点、拆不出句的原文)时整条记 [[原文]],不把
+    单句失败只丢那一句(以 [[原句]] 占位),不会毁掉整条;拆出的重复句子只翻一次。
+    整条一句都没译成(含无句末标点、拆不出句的原文)时整条记 [[原句]],不把
     空串当译文写回 segments——否则 expand_long_segments 的保留整条分支会因
     tr 为空把原文当成译文。cache 传入时单句译文进缓存(use_cache=False 时不读缓存,
     也就是「重翻」必须整条重新翻译,不能拿旧单句译文凑);
@@ -774,7 +782,7 @@ def long_translate(
     seen: set[str] = set()
     for _k, t in items:
         # 拆句:见 handoff.split_sents(引号感知,闭引号后必拆)
-        parts = handoff.split_sents(t)
+        parts = handoff.merge_short_sents(handoff.split_sents(t))
         split_of.append(parts)
         for p in parts:
             if p not in seen:
@@ -799,7 +807,7 @@ def long_translate(
     def _on_batch(d: dict) -> None:
         for k, v in d.items():
             got[k] = v
-            if cache is not None and v and not handoff.is_bad_tr(v):
+            if cache is not None and v and not handoff.is_bad_tr(v, k):
                 cache.put(k, v)  # 单句译文也进缓存,下次长文模式直用
 
     if todo:
@@ -824,14 +832,14 @@ def long_translate(
         miss: list[str] = []
         for p in parts:
             tr = got.get(p, "")
-            if tr and not handoff.is_bad_tr(tr):
+            if tr and not handoff.is_bad_tr(tr, p):
                 buf.append(tr)
             else:
-                miss.append(p)  # 先记缺失:整条无有效句时退回原文,不写占位
-                buf.append(tr or "")
+                miss.append(p)  # 先记缺失:整条无有效句时退回原文
+                buf.append(handoff.orig_mark(p))  # 单句失败:[[原句]] 占位,续翻只补这句
         merged = "".join(buf)
         if len(miss) == len(parts):
-            merged = f"[[{k}]]"  # 整条一句没译成:[[原文]] 占位,续翻整条重试
+            merged = handoff.orig_mark(k)  # 整条一句没译成:占位,续翻整条重试
         out[k] = merged
         if on_item:
             on_item(k, merged)
@@ -878,12 +886,13 @@ def expand_long_segments(
     n = 0
     for s in segs:
         parts = handoff.split_sents(s.text) if s.text else []
+        parts = handoff.merge_short_sents(parts)
         if len(parts) <= 1:
             out.append(s)
             continue
         trs = [cache.get(p) if cache else None for p in parts]
-        missing = [p for p, tr in zip(parts, trs) if not tr or handoff.is_bad_tr(tr)]
-        merged_bad = bool(s.tr) and handoff.is_bad_tr(s.tr)
+        missing = [p for p, tr in zip(parts, trs) if not tr or handoff.is_bad_tr(tr, p)]
+        merged_bad = bool(s.tr) and handoff.is_bad_tr(s.tr, s.text)
         if missing and not merged_bad:
             out.append(s)  # 对应不到句,保持整条
             continue
@@ -898,7 +907,9 @@ def expand_long_segments(
                     prev,
                     cur,
                     p,
-                    tr=tr if tr and not handoff.is_bad_tr(tr) else f"[[{p}]]",
+                    tr=tr
+                    if tr and not handoff.is_bad_tr(tr, p)
+                    else handoff.orig_mark(p),
                 )
             )
             prev = cur
@@ -907,11 +918,12 @@ def expand_long_segments(
 
 
 def has_pending(work: Path) -> bool:
-    """segments.json 是否有未翻译的句子。"""
+    """screens.json 里是否有未翻译的句子(没有识别结果视为无待翻)。"""
     wd = workdir.WorkDir.at(work)
-    if not wd.segments.exists():
+    try:
+        segs = handoff.read_segments(wd.screens)
+    except FileNotFoundError:
         return False
-    segs = handoff.read_segments(wd.segments)
     cache = TranslationCache(wd.cache)
     return bool(handoff.pending_texts(segs, cache))
 
@@ -1001,16 +1013,17 @@ def _filter_low_text_spans(
 
 
 def extract(req: ExtractRequest) -> Path:
-    """抽帧 → 筛选 → OCR,产出工作目录内的 segments.json;预览模式只留帧。"""
+    """抽帧 → 筛选 → OCR/视觉整读,产出工作目录内的 screens.json;预览模式只留帧。"""
     work = Path(req.work) if req.work else workdir.WorkDir.of(req.video).root
     work.mkdir(parents=True, exist_ok=True)
     # --extract-only 或 --selected-only 任一出现:只抽帧不 OCR,并保留截图
     preview = req.preview or req.selected_only
     keep = work  # 预览模式下帧保存到工作目录
     extract_dir = Path(tempfile.mkdtemp(prefix="jpsub_"))
-    # OCR/筛选中途失败时沿用已有 segments.json,不能把上一次的陈旧结果当成本次识别写回
-    seg_file = workdir.WorkDir.at(work).segments
-    reused = False  # segs 是否沿用已有 segments.json(而非本次识别),决定失败提示
+    # OCR/筛选中途失败时沿用已有 screens.json,不能把上一次的陈旧结果当成本次识别写回
+    seg_file = workdir.WorkDir.at(work).screens
+    reused = False  # segs 是否沿用已有 screens.json(而非本次识别),决定失败提示
+    screens: list[handoff.Screen] | None = None  # 视觉整读的屏结构,写 screens.json
     try:
         if preview:
             all_frames = frames.extract_frames(
@@ -1056,14 +1069,21 @@ def extract(req: ExtractRequest) -> Path:
                 shutil.copy2(fp, keep / fp.name)
             print(f"保留 {len(saved_frames)} 帧 -> {keep}")
         else:
-            if seg_file.exists() and not req.force:
-                # 已有识别结果:跳过抽帧/OCR,直接沿用(--force 可强制重跑)
-                print(f"已有 {seg_file},跳过 OCR(--force 可强制重跑)")
-                segs = handoff.read_segments(seg_file)
-                reused = True
-                return save_work(req, segs, work, fresh=False)
+            if not req.force:
+                # 已有识别结果(含只有旧 segments.json 的目录,读时自动迁移):
+                # 跳过抽帧/OCR,原样沿用屏结构(--force 可强制重跑)
+                try:
+                    screens = handoff.read_screens(seg_file)
+                except FileNotFoundError:
+                    screens = None
+                if screens is not None:
+                    print(f"已有 {seg_file},跳过 OCR(--force 可强制重跑)")
+                    segs = handoff.flatten(screens)
+                    reused = True
+                    return save_work(req, segs, work, fresh=False, screens=screens)
             if req.vision:
-                segs = vision_segments(req, extract_dir, work)
+                _, screens = vision_segments(req, extract_dir, work)
+                segs = handoff.flatten(screens)  # 段即屏子项的引用
             else:
                 engine = req.engine or make_engine()
                 segs, _ = ocr_segments(req, extract_dir, engine, work=work)
@@ -1078,7 +1098,7 @@ def extract(req: ExtractRequest) -> Path:
         print(f"仅抽帧完成 -> {keep}")
         return work
 
-    return save_work(req, segs, work, fresh=True)
+    return save_work(req, segs, work, fresh=True, screens=screens)
 
 
 def _work_of(work: Path | None, video: Path | None) -> Path:
@@ -1091,33 +1111,34 @@ def _work_of(work: Path | None, video: Path | None) -> Path:
 
 
 def translate(req: TranslateRequest) -> Path:
-    """翻译工作目录里的 segments.json:待翻句子发给 AI,译文写回段的 tr 并落盘。"""
+    """翻译工作目录里的 screens.json:待翻句子发给 AI,译文写回段的 tr 并落盘。"""
     quiet = req.quiet
     work = _work_of(req.work, req.video)
     wd = workdir.WorkDir.at(work)
-    seg_file = wd.segments
-    if not seg_file.exists():
-        raise SystemExit(f"错误:找不到 {seg_file},先运行 extract")
+    seg_file = wd.screens
+    try:
+        screens = handoff.read_screens(seg_file)
+    except FileNotFoundError:
+        raise SystemExit(f"错误:找不到 {seg_file},先运行 extract") from None
     cache = TranslationCache(req.cache or wd.cache)
-    segs = handoff.read_segments(seg_file)
-    # 显式关掉长文(网页取消勾选「长文」/--no-long):翻译的输入本就该是 OCR 分段,
-    # 上次长文展开已把段落拆成单句,这里用 OCR 原始备份把它换回整条再翻
-    if req.long is False and wd.segments_orig.exists():
-        orig_segs = handoff.read_segments(wd.segments_orig)
-        if len(orig_segs) != len(segs) or any(
-            (a.start, a.end, a.text) != (b.start, b.end, b.text)
-            for a, b in zip(orig_segs, segs)
-        ):
+    segs = handoff.flatten(screens)  # 屏子项的引用:改 tr 即改屏内子项
+    # 显式关掉长文(网页取消勾选「长文」/--no-long):拆没拆句由屏结构判断,
+    # 带整屏原文的屏(OCR 链路)换回整条再翻;视觉整读屏无 text,模型拆好的单句保持原样
+    if req.long is False:
+        changed = False
+        for sc in screens:
+            if not sc.text:
+                continue
+            if len(sc.segments) == 1 and sc.segments[0].text == sc.text:
+                continue
+            sc.segments = [segment.Segment(sc.start, sc.end, sc.text)]
+            changed = True
+        if changed:
             wd.backup(seg_file)  # 换段落结构前备份
-            segs = orig_segs
-            handoff.write_segments(
-                segs,
-                seg_file,
-                comment=handoff.read_meta(seg_file).get("comment"),
-                long=False,
-            )
+            handoff.write_screens(screens, seg_file)
+            segs = handoff.flatten(screens)
             if not quiet:
-                print(f"关闭长文:段落已回到 OCR 原始分段({len(segs)} 条),按整条翻译")
+                print(f"关闭长文:段落已回到整条原文({len(segs)} 条)")
 
     def _expand_and_write() -> None:
         """长文模式收尾:把拆句翻译的段展开成单句段并落盘(已展开则为空操作)。"""
@@ -1126,12 +1147,7 @@ def translate(req: TranslateRequest) -> Path:
             return
         segs[:] = new
         cache.save()
-        handoff.write_segments(
-            segs,
-            seg_file,
-            comment=handoff.read_meta(seg_file).get("comment"),
-            long=True,
-        )
+        handoff.write_segments(segs, seg_file)  # regroup 保留旧屏 start/end/text
         if not quiet:
             print(f"长文拆句:{n} 条已展开为单句段")
 
@@ -1144,20 +1160,22 @@ def translate(req: TranslateRequest) -> Path:
         for s in segs:
             if s.text and not (s.tr and not handoff.is_bad_tr(s.tr)):
                 v = cache.get(s.text)
-                if v and not handoff.is_untranslated(v):
+                if v and not handoff.is_bad_tr(v, s.text):
                     s.tr = v
                     backfilled += 1
         if backfilled and not quiet:
             print(f"从缓存回填 {backfilled} 条缺失译文")
         texts = handoff.pending_texts(segs, cache)
     if not texts:
+        if backfilled:
+            wd.backup(seg_file)
+            handoff.write_screens(screens, seg_file)
         if not quiet:
             print("没有待翻译的句子(全部已译,--force 可强制重翻)")
-        # 只有显式 --long 才补写长文标记(全部已译时不动 segments.json);
+        # 拆没拆句看屏结构:显式 --long 时旧产物若仍是整条屏,这里补展开成单句段;
         # 标签自动启用不替用户改动文件
         if req.long:
-            handoff.write_meta(seg_file, long=True)  # 长文标记写进元信息,edit 自动展开
-            _expand_and_write()  # 旧版 long 产物仍是整条,这里补展开
+            _expand_and_write()
         return seg_file
     tags = wd.tags()  # 原视频标签:随 system 一次性发给 AI 供参考题材风格
     # 长文模式:显式 True/False(UI 勾选「长文」、--long/--no-long)优先;只有未指定
@@ -1169,15 +1187,15 @@ def translate(req: TranslateRequest) -> Path:
         if hit and not quiet:
             print(f"标签命中 {hit},自动启用长文模式")
     items = [(t, t) for t in texts]  # 键即原文,译文按原文回填各段
-    wd.backup(seg_file)  # 翻译结果会写回 segments,先备份
+    wd.backup(seg_file)  # 翻译结果会写回 screens.json,先备份
     cfg = req.cfg or ai.resolve_config(
         api_base=req.api_base,
         api_key=req.api_key,
         model=req.model,
     )
-    comment = req.comment  # 命令行/请求显式指定优先
-    if comment is None:
-        comment = handoff.read_meta(seg_file).get("comment")
+    comment = req.comment  # 命令行/请求显式指定优先,其次工作目录 comment.txt
+    if comment is None and wd.comment.exists():
+        comment = wd.comment.read_text(encoding="utf-8").strip() or None
     if tags and not quiet:
         print(f"视频标签:{tags}")
     glossary = load_glossary(work, req.glossary)
@@ -1195,24 +1213,19 @@ def translate(req: TranslateRequest) -> Path:
     acc: dict[str, str] = {}  # 每批累积的部分结果:中断时保留已完成部分
 
     def _persist() -> None:
-        """把累积译文写回 segments(含 [[未译]] 占位)与缓存并落盘。"""
+        """把累积译文写回 segments(含 [[原句]] 占位)与缓存并落盘。"""
         n = 0
         for s in segs:
             tr = acc.get(s.text)
             if tr is None:
                 continue
-            s.tr = tr  # 含未译占位:调整器里橙色显示,可重翻
-            if not handoff.is_untranslated(tr):
+            s.tr = tr  # 含占位:调整器里橙色显示,可重翻
+            if not handoff.is_bad_tr(tr, s.text):
                 cache.put(s.text, tr)
                 n += 1
         cache.save()  # 长文模式的单句缓存也在此落盘(中断续翻的关键)
         if acc:
-            handoff.write_segments(
-                segs,
-                seg_file,
-                comment=handoff.read_meta(seg_file).get("comment"),
-                long=long_flag,
-            )
+            handoff.write_segments(segs, seg_file)
         if n and not quiet:
             print(f"译文已写回 {seg_file}(新翻译 {n} 句)")
 
@@ -1241,20 +1254,15 @@ def translate(req: TranslateRequest) -> Path:
         # 长文模式:整条按「。」拆句逐句翻译,单句问题不连累整条;
         # 每翻完一条就把合并译文写回 segments 并落盘,中断不丢已完成部分
         def _on_item(k: str, merged: str) -> None:
-            # 含 [[原文]] 占位(该条有失败句)也写回 segments,替换掉旧的脏译文;
+            # 含 [[原句]] 占位(该条有失败句)也写回 segments,替换掉旧的脏译文;
             # 只是整条不进缓存,下次续翻只重翻失败的单句
             for s in segs:
                 if s.text == k:
                     s.tr = merged
-            if "[[" not in merged:
+            if not handoff.is_bad_tr(merged, k):
                 cache.put(k, merged)
             cache.save()
-            handoff.write_segments(
-                segs,
-                seg_file,
-                comment=handoff.read_meta(seg_file).get("comment"),
-                long=True,
-            )
+            handoff.write_segments(segs, seg_file)
 
         try:
             long_translate(
@@ -1306,13 +1314,13 @@ def translate(req: TranslateRequest) -> Path:
 
 
 def render(req: RenderRequest) -> Path:
-    """用 segments.json + 缓存生成 ASS(或 BCC);完全没有译文时用日文原文。"""
+    """用 screens.json + 缓存生成 ASS(或 BCC);完全没有译文时用日文原文。"""
     t0 = time.monotonic()
     work = Path(req.work)
     wd = workdir.WorkDir.at(work)
-    seg_file = wd.segments
+    seg_file = wd.screens
     cache = TranslationCache(req.cache or wd.cache)
-    segs = handoff.read_segments(seg_file)
+    segs = handoff.read_segments(seg_file)  # = flatten(screens),旧目录在此一次性迁移
     out = Path(req.output) if req.output else wd.ass
     if req.bcc:
         out = out.with_suffix(".bcc")
@@ -1381,8 +1389,15 @@ def finish(req: RunRequest, work: Path) -> Path:
     video = req.extract.video
     if req.translate is None:
         return work
-    # force(run --force/重新OCR翻译)必须重翻:save_work 会保留同键同原文的旧译文,
-    # 只看 has_pending 会判成"无待译"而整条跳过,用户点了重跑却什么都没重翻
+    if req.extract.vision:
+        # 视觉整读识别一次就给出原文+译文(重新OCR翻译也一样),force 只该重跑识别:
+        # 再让文本 AI 把刚拿到的视觉译文整段重翻,既覆盖读图译文又多花一份钱
+        # (2026-12-20 日志:90 段全自带译文,随后仍重翻 140 单句、13563 token)。
+        # OCR 路线识别只出原文,run --force 保持全量重翻;视觉路线的缺译/坏译句
+        # 仍由下面的 has_pending 兜底。
+        req.translate.force = False
+    # force(run --force/重新OCR翻译,OCR 路线)必须重翻:save_work 会保留同键同原文的
+    # 旧译文,只看 has_pending 会判成"无待译"而整条跳过,用户点了重跑却什么都没重翻
     t_tr = time.monotonic()
     pending = req.translate.force or has_pending(work)
     if pending:

@@ -34,7 +34,7 @@ def main() -> int:
             encoding="utf-8",
         )
         (work / "video.mp4").write_bytes(b"\x00" * 2048)
-        # 用隔离 HOME,确保没有现存 cookies
+        # 隔离 HOME(旧版 cookie 在 $HOME;现在真源是 .env 的 BILI_COOKIE)
         home = Path(td) / "home"
         home.mkdir()
 
@@ -42,8 +42,17 @@ def main() -> int:
         env["HOME"] = str(home)
         env["PYTHONPATH"] = str(REPO)
 
+        # 登录态真源是程序根 .env 的 BILI_COOKIE(不是 HOME),隔离 HOME 挡不住:
+        # 子进程里先把 BILI_COOKIE 清空,否则本测试会用真实账号向 B 站发投稿
+        code = (
+            "import sys\n"
+            "from jpsub import settings\n"
+            "settings.BILI_COOKIE = ''\n"
+            "from jpsub.cli import main\n"
+            "sys.exit(main(sys.argv[1:]))\n"
+        )
         p = subprocess.run(
-            [sys.executable, "-m", "jpsub.cli", "upload", str(work)],
+            [sys.executable, "-c", code, "upload", str(work)],
             capture_output=True,
             text=True,
             env=env,
@@ -67,6 +76,8 @@ def main() -> int:
             fails.append("未给出「未登录」提示")
         if p.returncode == 0:
             fails.append("未登录仍返回成功退出码")
+        if "投稿成功" in out:
+            fails.append("带着真实登录态投稿了(子进程必须清空 BILI_COOKIE)")
 
         if fails:
             for f in fails:

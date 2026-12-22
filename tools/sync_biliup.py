@@ -2,7 +2,7 @@
 """拉取上游 biliup 的 bili_webup.py,与本仓库 vendored 子集 jpsub/bili.py 比对。
 
 用途:应对 B 站接口变更 —— 上游发布新版本后,跑本脚本得到结构化差异报告,
-人工判断哪些改动需要移植到 jpsub/bili.py(见 docs/bili.md 的更新流程)。
+人工判断哪些改动需要移植到 jpsub/bili.py(见 docs/bili-maintenance.md 的更新流程)。
 
 锚定来源(PyPI wheel,而非 GitHub tag):
   上游 v1.2.9 的 GitHub tag 已被 Rust/Next.js 重写,Python 包路径不复存在;
@@ -34,7 +34,7 @@ import zipfile
 REPO = pathlib.Path(__file__).resolve().parent.parent
 LOCAL = REPO / "jpsub" / "bili.py"
 
-# 当前 vendored 基线(改 jpsub/bili.py 时同步更新此处与 docs/bili.md)。
+# 当前 vendored 基线(改 jpsub/bili.py 时同步更新此处与 docs/bili-maintenance.md)。
 BASELINE_VERSION = "1.2.9"
 BASELINE_SHA256 = "437aa49650c9205dd54dae9a161642bfe5e84f931a77c2550f8a0874feefd15d"
 WHEEL_MEMBER = "biliup/plugins/bili_webup.py"

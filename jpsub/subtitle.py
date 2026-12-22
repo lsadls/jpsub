@@ -2,7 +2,7 @@
 
 把现成字幕文件(SRT/ASS/TXT)读成条目,按时间间隔上限合并碎片与打字帧、
 智能去重,再排版转换或导出为 SRT/ASS/TXT;导入时写入工作目录
-segments.json(原文进 text),接既有 render/edit/翻译/烧录链路。
+screens.json(原文进 text),接既有 render/edit/翻译/烧录链路。
 
 程序零网络。
 """
@@ -654,9 +654,9 @@ def import_to_work(
     layout_space: bool = True,
     layout_newline: bool = True,
 ) -> tuple[Path, int]:
-    """解析字幕文件并写入工作目录 segments.json(原文进 text)。
+    """解析字幕文件并写入工作目录 screens.json(原文进 text)。
 
-    返回 (segments.json 路径, 写入条目数)。merge=False 时保留原始条目。
+    返回 (screens.json 路径, 写入条目数)。merge=False 时保留原始条目。
     """
     from . import handoff
     from .segment import Segment as _Seg
@@ -671,8 +671,7 @@ def import_to_work(
             e.text = layout_convert(e.text, space=layout_space, newline=layout_newline)
     segs = [_Seg(e.start, e.end, e.text) for e in entries if e.text.strip()]
     wd = workdir.WorkDir.at(work)
-    seg_file = wd.segments
     work.mkdir(parents=True, exist_ok=True)
-    handoff.write_segments(segs, seg_file, comment=None)
-    wd.save_orig(segs)
-    return seg_file, len(segs)
+    # 无旧屏(导入)= 每段一屏 text=段原文;旧工作目录由 read_screens 一次性迁移
+    handoff.write_segments(segs, wd.screens)
+    return wd.screens, len(segs)

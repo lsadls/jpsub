@@ -5,7 +5,7 @@
 
 基线来源:tests/fixtures/bili_webup_1.2.9.py(上游 biliup 1.2.9 原文件,
 sha256 = 437aa496...,与 jpsub/bili.py 顶部记录的 vendored 基线一致)。
-基线不可用或不匹配时跳过。基线更新方式见 docs/bili.md。
+基线不可用或不匹配时跳过。基线更新方式见 docs/bili-maintenance.md。
 
 运行:python -m unittest tests.verify_bili_parity
 """
@@ -240,7 +240,15 @@ class ParityTest(unittest.TestCase):
             len(up_log), len(lo_log), f"请求数不同:\n上={up_log}\n下={lo_log}"
         )
         for i, (u, l) in enumerate(zip(up_log, lo_log)):
-            self.assertEqual(normalize(u), normalize(l), f"第 {i} 个请求不一致")
+            u, l = normalize(u), normalize(l)
+            if "vu/web/add" in u["url"]:
+                # 提交接口是有意偏离:本地改打 `/x/vu/web/add/v3`(定时下限按创作中心页面
+                # 的 ≥5 分钟,见 jpsub/bili.py 的 submit_web)。URL 与动态 t 不参与对拍,
+                # 提交表单仍逐字段比对。
+                self.assertEqual(u["method"], l["method"], f"第 {i} 个请求方法不一致")
+                self.assertEqual(u["json"], l["json"], f"第 {i} 个提交表单不一致")
+                continue
+            self.assertEqual(u, l, f"第 {i} 个请求不一致")
 
         # 分片上传的 URL/参数(元数据)一致
         up_parts = [e for e in up_aio if e["method"] == "PUT"]
@@ -256,7 +264,12 @@ class ParityTest(unittest.TestCase):
         lo_log, _ = run_flow(self._local(), payload)
         up_add = next(e for e in up_log if "vu/web/add" in e["url"])
         lo_add = next(e for e in lo_log if "vu/web/add" in e["url"])
-        self.assertEqual(up_add["url"], lo_add["url"], "提交 URL(含 csrf)不一致")
+        self.assertIn("vu/web/add?", up_add["url"], "上游基线提交路径变了,需重新裁剪")
+        self.assertIn(
+            "vu/web/add/v3", lo_add["url"], "本地提交应走 v3(定时下限 ≥5 分钟)"
+        )
+        self.assertEqual((lo_add["params"] or {}).get("csrf"), "JCT", "v3 提交缺 csrf")
+        self.assertIn("t", lo_add["params"] or {}, "v3 提交缺毫秒时间戳 t")
         self.assertEqual(up_add["json"], lo_add["json"], "提交表单不一致")
 
     def test_chunk_boundaries(self):

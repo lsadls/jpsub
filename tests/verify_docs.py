@@ -1,9 +1,11 @@
 """文档站自动检查：links / cross-links / coverage / examples / redirects。
 
 对齐 perfect-docs skill 的 5 项 CI 检查。运行：.venv/bin/python tests/verify_docs.py
-规范页在 docs/ 的子目录中：quick-start/、learn/、guides/、reference/，
-导航在仓库根 AGENTS.md 的 Docs Index，另有开发者专题页；docs/ 根旧文档为跳转桩，正文在 archive/；桩参与 links 与 redirects，archive 正文只参与 links。
+规范页在 docs/ 的子目录中：quick-start/、learn/、guides/、reference/、agents/，
+导航在仓库根 AGENTS.md 的 Docs Index，另有开发者专题页；旧文档正文在 archive/，只参与 links；
+docs/ 根不再保留跳转桩，旧扁平页的去向登记在 docs/urls.redirects.txt。
 """
+
 import re
 import sys
 from pathlib import Path
@@ -11,26 +13,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
 
+
 def canon_files() -> list[str]:
     out = ["GLOSSARY.md", "docs-checks.md", "web-protocol.md", "bili-maintenance.md"]
-    for sub in ["quick-start", "learn", "guides", "reference"]:
+    for sub in ["quick-start", "learn", "guides", "reference", "agents"]:
         out += [str(p.relative_to(DOCS)) for p in sorted((DOCS / sub).glob("*.md"))]
     return out
 
+
 CANON = canon_files() + ["readme.md"]
 ARCHIVE = ["../archive/" + p.name for p in sorted((ROOT / "archive").glob("*.md"))]
-LEGACY = [
-    "install.md", "settings.md", "home.md", "edit.md", "mask.md",
-    "cli.md", "vision.md", "upload.md", "batch.md", "faq.md", "perf.md",
-    "workdir.md", "webapp.md", "bili.md", "deman.md", "update.md",
-]
 URL_LIST = DOCS / "urls.txt"
 errors: list[str] = []
+
 
 def url_entries() -> list[str]:
     """重新生成完整 URL 清单：每页 + 每个稳定锚点。"""
     out: list[str] = []
-    for name in sorted(set(CANON + LEGACY)):
+    for name in sorted(CANON):
         _, anchors = load(name)
         out.append(name)
         for a in sorted(anchors):
@@ -38,10 +38,12 @@ def url_entries() -> list[str]:
                 out.append(f"{name}#{a}")
     return out
 
+
 def slug(text: str) -> str:
     text = re.sub(r"[`*_\[\]()]", "", text).strip().lower()
     text = re.sub(r"[^\w\u4e00-\u9fff\s-]", "", text)
     return text.replace(" ", "-")
+
 
 def anchors_of(text: str) -> set[str]:
     out = set(re.findall(r'<a\s+id="([^"]+)"', text))
@@ -51,7 +53,9 @@ def anchors_of(text: str) -> set[str]:
             out.add(slug(m.group(1)))
     return out
 
+
 CACHE: dict[str, tuple[str, set[str]]] = {}
+
 
 def load(name: str) -> tuple[str, set[str]]:
     if name not in CACHE:
@@ -59,9 +63,10 @@ def load(name: str) -> tuple[str, set[str]]:
         CACHE[name] = (CACHE[name][0], anchors_of(CACHE[name][0]))
     return CACHE[name]
 
+
 # ---------- 1. Links ----------
 def check_links() -> None:
-    for name in CANON + LEGACY + ARCHIVE:
+    for name in CANON + ARCHIVE:
         text, own_anchors = load(name)
         base = (DOCS / name).parent
         for target in re.findall(r"\]\(([^)]+)\)", text):
@@ -85,6 +90,7 @@ def check_links() -> None:
                 if frag not in load(rel)[1]:
                     errors.append(f"[links] {name}: 锚点不存在 {target}")
 
+
 # ---------- 2. Cross-links ----------
 def entry_names() -> set[str]:
     names = set()
@@ -98,6 +104,7 @@ def entry_names() -> set[str]:
             if m:
                 names.add(m.group(1))
     return names
+
 
 def check_crosslinks() -> None:
     entries = entry_names()
@@ -115,11 +122,20 @@ def check_crosslinks() -> None:
                 looks_export = (
                     token.startswith("--")
                     or re.fullmatch(r"[A-Z][A-Z0-9_]{2,}", token) is not None
-                    or token in {"segments.json", "segments.orig.json", "cache.json",
-                                 "masks.json", ".env", "WorkDir", "jpsub"}
+                    or token
+                    in {
+                        "screens.json",
+                        "cache.json",
+                        "masks.json",
+                        ".env",
+                        "WorkDir",
+                        "jpsub",
+                    }
                 )
                 if looks_export and token in entries:
-                    errors.append(f"[cross] {name}:{line_no}: export `{token}` 未链接到 entry")
+                    errors.append(
+                        f"[cross] {name}:{line_no}: export `{token}` 未链接到 entry"
+                    )
 
     # Reference 的每个 entry 须链回 Learn（skill: Reference to Learn）
     for name in CANON:
@@ -128,6 +144,7 @@ def check_crosslinks() -> None:
         text, _ = load(name)
         if not re.search(r"\]\([^)]*learn/", text):
             errors.append(f"[cross] {name}: 无链回 Learn 的链接")
+
 
 # ---------- 3. Coverage ----------
 def check_coverage() -> None:
@@ -152,6 +169,7 @@ def check_coverage() -> None:
         if f not in entries and f not in listed:
             errors.append(f"[coverage] 参数 `{f}` 无 entry")
 
+
 # ---------- 4. Examples ----------
 def check_examples() -> None:
     fence = re.compile(r"^```([^\s`]*)")
@@ -168,7 +186,15 @@ def check_examples() -> None:
             if not inside and m:
                 inside = True
                 lang = m.group(1)
-                if lang and lang not in {"bash", "sh", "python", "json", "text", "ini", "console"}:
+                if lang and lang not in {
+                    "bash",
+                    "sh",
+                    "python",
+                    "json",
+                    "text",
+                    "ini",
+                    "console",
+                }:
                     errors.append(f"[examples] {name}: 未标明用途的代码块 ```{lang}")
                 continue
             if inside and line.strip() == "```":
@@ -181,14 +207,25 @@ def check_examples() -> None:
                 if tok not in flags and tok not in legacy_flags:
                     errors.append(f"[examples] {name}: bash 块参数 `{tok}` 源码不存在")
             cm = re.search(r"\bjpsub\s+(\w+)", line)
-            if cm and cm.group(1) not in subs and not re.fullmatch(r"[a-z]{2}\d+", cm.group(1)):
-                errors.append(f"[examples] {name}: bash 块子命令 `{cm.group(1)}` 源码不存在")
+            if (
+                cm
+                and cm.group(1) not in subs
+                and not re.fullmatch(r"[a-z]{2}\d+", cm.group(1))
+            ):
+                errors.append(
+                    f"[examples] {name}: bash 块子命令 `{cm.group(1)}` 源码不存在"
+                )
+
 
 # ---------- 5. Redirects ----------
 def check_redirects() -> None:
     actual = url_entries()
     if URL_LIST.exists():
-        committed = [l.strip() for l in URL_LIST.read_text(encoding="utf-8").splitlines() if l.strip()]
+        committed = [
+            l.strip()
+            for l in URL_LIST.read_text(encoding="utf-8").splitlines()
+            if l.strip()
+        ]
         gone = set(committed) - set(actual)
         redir = DOCS / "urls.redirects.txt"
         mapping = {}
@@ -200,12 +237,15 @@ def check_redirects() -> None:
         for g in gone:
             if g not in mapping:
                 errors.append(f"[redirects] {g} 离开 URL 清单但无重定向")
-    for name in LEGACY:
-        text, _ = load(name)
-        if not re.search(r"\]\([^)]*\.md(?:#[^)]*)?\)", text):
-            errors.append(f"[redirects] 旧文档 {name} 无跳转链接")
 
-for fn in (check_links, check_crosslinks, check_coverage, check_examples, check_redirects):
+
+for fn in (
+    check_links,
+    check_crosslinks,
+    check_coverage,
+    check_examples,
+    check_redirects,
+):
     fn()
 
 if errors:

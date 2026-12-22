@@ -19,7 +19,6 @@ import json
 import os
 import shutil
 import sys
-import tempfile
 import threading
 import time
 import urllib.error
@@ -27,10 +26,11 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import harness
 import webkit
 
 # 验收启动的主页会写日志:指到临时目录,别把测试噪音混进项目根 logs/
-os.environ.setdefault("JPSUB_LOG_DIR", tempfile.mkdtemp(prefix="jpsub_logs_"))
+os.environ.setdefault("JPSUB_LOG_DIR", harness.scratch(prefix="jpsub_logs_"))
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -201,7 +201,7 @@ def build_edit(tmp: Path):
     work = tmp / "golden_case_sm99999"
     (work / ".jpsub").mkdir(parents=True, exist_ok=True)
     fixture = ROOT / "tests" / "fixtures" / "pipeline_golden"
-    for f in ("segments.json", "cache.json", "style.json"):
+    for f in ("screens.json", "cache.json", "style.json"):
         (work / ".jpsub" / f).write_bytes((fixture / f).read_bytes())
     (work / "info.txt").write_text(
         (fixture / "info.txt").read_text(encoding="utf-8"), encoding="utf-8"
@@ -287,10 +287,12 @@ def check_upload_routes() -> None:
 
     from PIL import Image
 
-    tmp = Path(tempfile.mkdtemp(prefix="webapp-upl-"))
+    tmp = Path(harness.scratch(prefix="webapp-upl-"))
     home = build_home(tmp)
     srv = srv_of(home)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(
+        target=lambda: srv.serve_forever(poll_interval=0.05), daemon=True
+    ).start()
     addr = f"http://127.0.0.1:{srv.server_address[1]}"
     try:
         status, _, data = fetch(addr, "/upload-video?name=a.txt", "POST")
@@ -304,10 +306,12 @@ def check_upload_routes() -> None:
         srv.shutdown()
         srv.server_close()
 
-    tmp2 = Path(tempfile.mkdtemp(prefix="webapp-upl2-"))
+    tmp2 = Path(harness.scratch(prefix="webapp-upl2-"))
     pk = build_mask(tmp2)
     srv2 = srv_of(pk)
-    threading.Thread(target=srv2.serve_forever, daemon=True).start()
+    threading.Thread(
+        target=lambda: srv2.serve_forever(poll_interval=0.05), daemon=True
+    ).start()
     addr2 = f"http://127.0.0.1:{srv2.server_address[1]}"
     try:
         buf = io.BytesIO()
@@ -342,11 +346,13 @@ def check_upload_routes() -> None:
 def check_http(names: list[str]) -> None:
     for name in names:
         build, endpoints = TOOLS[name]
-        tmp = Path(tempfile.mkdtemp(prefix=f"webapp-{name}-"))
+        tmp = Path(harness.scratch(prefix=f"webapp-{name}-"))
         tool = build(tmp)
         srv = srv_of(tool)
         addr = f"http://127.0.0.1:{srv.server_address[1]}"
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=lambda srv=srv: srv.serve_forever(poll_interval=0.05), daemon=True
+        ).start()
         try:
             compare_endpoints(name, addr, endpoints)
             status, ctype, data = fetch(addr, "/")
@@ -367,13 +373,16 @@ def check_http(names: list[str]) -> None:
 def check_idle_quit() -> None:
     """A4:页面关闭 beacon(/quit)后无新请求才关闭服务;期间有请求则继续服务。"""
 
-    tmp = Path(tempfile.mkdtemp(prefix="webapp-idle-"))
+    tmp = Path(harness.scratch(prefix="webapp-idle-"))
     try:
         tool = build_edit(tmp)
         srv = srv_of(tool)
         addr = f"http://127.0.0.1:{srv.server_address[1]}"
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        timeout = getattr(tool.idle, "timeout", 1.5)
+        threading.Thread(
+            target=lambda: srv.serve_forever(poll_interval=0.05), daemon=True
+        ).start()
+        tool.idle.timeout = 0.4  # 只验行为,不等默认 1.5s 窗口
+        timeout = getattr(tool.idle, "timeout", 0.4)
 
         port = srv.server_address[1]
 
@@ -387,15 +396,15 @@ def check_idle_quit() -> None:
 
         # 发 /quit 后继续轮询:请求续期,服务不关
         post_json(addr, "/quit", {"from": "button"})
-        for _ in range(10):
-            time.sleep(0.3)
+        for _ in range(4):
+            time.sleep(0.15)
             fetch(addr, "/ping")
         check("A4 /quit 后仍有请求时不关闭", alive())
         check("A4 有请求时 /ping 仍可用", fetch(addr, "/ping")[0] == 200)
 
         # 再发 /quit 后保持静默:超过阈值后关闭
         post_json(addr, "/quit", {"from": "button"})
-        deadline = time.time() + timeout * 4 + 4
+        deadline = time.time() + timeout * 4 + 1.5
         while time.time() < deadline and alive():
             time.sleep(0.2)
         check("A4 /quit 后无请求则关闭服务", not alive(), "服务仍在运行")
@@ -406,12 +415,14 @@ def check_idle_quit() -> None:
 def check_request_semantics() -> None:
     """A3 补充:精确端点不接受 query 串;非法 JSON 仍回 {"ok": false}。"""
 
-    tmp = Path(tempfile.mkdtemp(prefix="webapp-sem-"))
+    tmp = Path(harness.scratch(prefix="webapp-sem-"))
     try:
         tool = build_edit(tmp)
         srv = srv_of(tool)
         addr = f"http://127.0.0.1:{srv.server_address[1]}"
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=lambda: srv.serve_forever(poll_interval=0.05), daemon=True
+        ).start()
         status, _, _ = fetch(addr, "/ping?x=1")
         check("A3 精确端点带 query 仍 404", status == 404, f"状态码 {status}")
         req = urllib.request.Request(addr + "/style", data=b"not-json", method="POST")
@@ -441,12 +452,14 @@ def check_request_semantics() -> None:
 
 def check_home_jobs() -> None:
     """A5:spawn / launch 两条任务路径与状态板 JSON 字段不变。"""
-    tmp = Path(tempfile.mkdtemp(prefix="webapp-jobs-"))
+    tmp = Path(harness.scratch(prefix="webapp-jobs-"))
     try:
         h = build_home(tmp)
         srv = srv_of(h)
         addr = f"http://127.0.0.1:{srv.server_address[1]}"
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=lambda: srv.serve_forever(poll_interval=0.05), daemon=True
+        ).start()
         try:
             idx = h.spawn("验收子进程", [sys.executable, "-c", "pass"], kind="launch")
             h.spawn(
@@ -454,7 +467,9 @@ def check_home_jobs() -> None:
                 [sys.executable, "-c", "import sys; sys.exit(3)"],
                 kind="launch",
             )
-            time.sleep(1.2)
+            end = time.time() + 5
+            while time.time() < end and h.jobs[idx]["st"] != "done":
+                time.sleep(0.05)
             check(
                 "A5 launch 任务退出不联动主页",
                 h.jobs[idx]["st"] == "done",
@@ -485,7 +500,7 @@ def check_home_inline_queue() -> None:
     """
     from jpsub import pipeline
 
-    tmp = Path(tempfile.mkdtemp(prefix="webapp-queue-"))
+    tmp = Path(harness.scratch(prefix="webapp-queue-"))
     orig = pipeline.run
     order: list[str] = []
     opened: list[bool] = []
@@ -555,14 +570,16 @@ def check_home_job_labels() -> None:
     不能出现点「重新OCR」却显示「抽帧」这类对不上的情况。"""
     from jpsub import pipeline
 
-    tmp = Path(tempfile.mkdtemp(prefix="webapp-labels-"))
+    tmp = Path(harness.scratch(prefix="webapp-labels-"))
     orig_run = pipeline.run
     pipeline.run = lambda req: None  # 内联任务不真跑,只看任务名
     try:
         h = build_home(tmp)
         srv = srv_of(h)
         addr = f"http://127.0.0.1:{srv.server_address[1]}"
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=lambda: srv.serve_forever(poll_interval=0.05), daemon=True
+        ).start()
         video = h.root / "aa.mp4"
         video.write_bytes(b"")
         spawned: list[str] = []
@@ -690,7 +707,7 @@ def check_api_config() -> None:
     """A5:主页「AI 接口」三组配置存在 .env,切换/保存只动 AI 相关行。"""
     from jpsub import settings
 
-    tmp = Path(tempfile.mkdtemp(prefix="webapp-apicfg-"))
+    tmp = Path(harness.scratch(prefix="webapp-apicfg-"))
     env = tmp / ".env"
     env.write_text(
         'X_KEEP = "keep"  # 别的配置\n'
@@ -714,7 +731,9 @@ def check_api_config() -> None:
         h = build_home(tmp)
         srv = srv_of(h)
         addr = f"http://127.0.0.1:{srv.server_address[1]}"
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=lambda: srv.serve_forever(poll_interval=0.05), daemon=True
+        ).start()
         try:
             status, _, data = fetch(addr, "/api-config")
             got = json.loads(data)
@@ -811,10 +830,10 @@ def check_api_config() -> None:
             srv.server_close()
     finally:
         settings.program_root = saved_root
+        # 只还原快照,不重读程序根 .env:验收不该依赖用户真实配置,
+        # 真实 .env 缺失或损坏也不该让本脚本报错
         for k, v in saved.items():
             setattr(settings, k, v)
-        settings._load_user_settings()  # 恢复项目根 .env 的值
-        settings.apply_profile()
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -900,12 +919,14 @@ def check_config_paths() -> None:
         got.replace("\n", " | "),
     )
 
-    tmp = Path(tempfile.mkdtemp(prefix="webapp-cfg-"))
+    tmp = Path(harness.scratch(prefix="webapp-cfg-"))
     try:
         h = build_home(tmp)
         srv = srv_of(h)
         addr = f"http://127.0.0.1:{srv.server_address[1]}"
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=lambda: srv.serve_forever(poll_interval=0.05), daemon=True
+        ).start()
         try:
             got = json.loads(fetch(addr, "/glossary?scope=global&name=")[2])
             prog = root / "glossary.txt"
@@ -928,7 +949,7 @@ def check_bili_login() -> None:
     from jpsub import bili_login
     from jpsub import settings as settings_mod
 
-    tmp = Path(tempfile.mkdtemp(prefix="webapp-login-"))
+    tmp = Path(harness.scratch(prefix="webapp-login-"))
     real_env_path = settings_mod.env_path
     # 登录态真源是程序根 .env 的 BILI_COOKIE,不落其他文件;
     # 测试把 .env 指到临时目录,不能改真实 .env
@@ -938,7 +959,9 @@ def check_bili_login() -> None:
         h = build_home(tmp)
         srv = srv_of(h)
         addr = f"http://127.0.0.1:{srv.server_address[1]}"
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=lambda: srv.serve_forever(poll_interval=0.05), daemon=True
+        ).start()
         try:
             got = post_json(addr, "/login-cookie", {"cookie": ""})
             check(
@@ -1058,7 +1081,7 @@ def check_info_edit() -> None:
     """A5:主页「复制info」弹窗——读全文(含标签行)、编辑后写回、标签同步、越界名拒绝。"""
     from jpsub import download
 
-    tmp = Path(tempfile.mkdtemp(prefix="webapp-info-"))
+    tmp = Path(harness.scratch(prefix="webapp-info-"))
     try:
         h = build_home(tmp)
         work = tmp / "out" / "sm1.jpsub"
@@ -1067,7 +1090,9 @@ def check_info_edit() -> None:
         info.write_text("标题: 原标题\n标签: A,B\n", encoding="utf-8")
         srv = srv_of(h)
         addr = f"http://127.0.0.1:{srv.server_address[1]}"
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=lambda: srv.serve_forever(poll_interval=0.05), daemon=True
+        ).start()
         try:
             got = json.loads(fetch(addr, "/info?name=sm1.jpsub")[2])
             check(

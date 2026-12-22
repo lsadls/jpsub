@@ -1,12 +1,12 @@
 """画面敏感文字自动打码:独立词表 + 复用已有 OCR 原文 + 定位到像素框。
 
 流程(打码总在 OCR 之后,不额外做全量逐帧 OCR):
-1. 读 <工作目录>/.jpsub/segments.json 的画面原文(text),按词表做子串匹配,得到命中段;
+1. 读 <工作目录>/.jpsub/screens.json 的画面原文(屏子项 text),按词表做子串匹配,得到命中段;
 2. 对每个命中段取代表帧(段中点)定位敏感词像素框:
    - 含位置版 OCR(accurate/general):按行框与行内字符序号比例切出整词框;
    - 降级(含位置版额度/可用性用尽,或 --sensitive-locate algo):算法在帧内检测文字行,
      把该段原文按行宽容量对应到检测到的行,再按字符序号比例切框;
-3. 命中段的打码区间 = 段(长句模式为该屏)的 start/end 各外扩 pad 秒(--sensitive-pad,
+3. 命中段的打码区间 = 段(有屏数据时取该段所属屏)的 start/end 各外扩 pad 秒(--sensitive-pad,
    默认 1.0;实际不少于一个 OCR 抽帧间隔),宁可多盖一秒,不能漏帧露出文字;
    相邻段中位置重合且同一批词的框合并为一条;
 4. 结果写 <工作目录>/.jpsub/masks.sensitive.json,由既有 `jpsub maskapply` 应用。
@@ -32,7 +32,7 @@ MERGE_GAP = 1.0  # 相邻段同位置同词的框间隔不超过该秒数时合�
 LINE_ROW_FRAC = 0.02  # 一行至少占整帧宽度该比例的文字像素才算文字行
 LINE_MIN_H = 8  # 文字行最小高度(px)
 LINE_MAX_FRAC = 0.09  # 文字行最大高度(占帧高):更高的多为画面/图案,不是字幕行
-FPS = 1.0  # 兜底逐帧 OCR 的抽帧率(仅 segments.json 缺失时使用)
+FPS = 1.0  # 兜底逐帧 OCR 的抽帧率(仅 screens.json 缺失时使用)
 WORD_PAD = 3  # 词框每侧外扩像素:字距紧邻的假名不糊边,又不会吞掉邻字
 PURE_LINE_RATIO = 0.2  # 命中字占该行可见字宽超过该比例即视为「整行即词」
 FONT_RATIO = 0.9  # 日文方块字宽约为行高的倍数(算法定位估行容量用)
@@ -465,12 +465,12 @@ def _merge(entries: list[MaskEntry]) -> list[MaskEntry]:
 
 
 def _segments_from_frames(video: Path, work: Path, engine, quiet: bool) -> list:
-    """segments.json 缺失时的兜底:抽全屏帧逐帧 OCR 取画面原文(消耗 OCR 额度)。"""
+    """screens.json 缺失时的兜底:抽全屏帧逐帧 OCR 取画面原文(消耗 OCR 额度)。"""
     from . import frames as frames_mod
     from .segment import Segment
 
     if not quiet:
-        print("[sensitive] 未找到 segments.json,回退到逐帧 OCR 取文本(消耗 OCR 额度)")
+        print("[sensitive] 未找到 screens.json,回退到逐帧 OCR 取文本(消耗 OCR 额度)")
     tmp = workdir.WorkDir.at(work).hidden / "sensitive_frames"
     try:
         paths = frames_mod.extract_frames(video, tmp, fps=FPS, crop="1", quiet=quiet)
@@ -481,55 +481,6 @@ def _segments_from_frames(video: Path, work: Path, engine, quiet: bool) -> list:
         Segment(i / FPS, (i + 1) / FPS, (t or "").strip(), "")
         for i, t in enumerate(texts)
     ]
-
-
-def _screen_spans(
-    work: Path, seg_file: Path, segs: list
-) -> list[tuple[float, float]] | None:
-    """长句模式下每屏的可见区间(拆句前的 OCR 原始段),非长句模式返回 None。
-
-    长文模式会按句长比例把一屏文字拆成多段(`pipeline.expand_long_segments`),拆出来的
-    段边界是「这句分摊到的秒数」,不是画面上这屏的可见时间:同一屏各句首尾相接,敏感词
-    命中其中一句就只盖那几秒,而该行文字在整屏期间一直可见(实测 15.0~53.5s 的一屏被拆成
-    15~32 / 32~37.7 / 37.7~47.1 / 47.1~53.5 四段,命中词只盖到 32.0 就断)。原始段的
-    start/end 才是这屏的可见区间,故长句模式用它算打码时间。
-
-    没有原始备份、或原始段不比拆句段粗(用户改过/还原过)时返回 None,按段边界照旧处理。"""
-    if not handoff.read_meta(seg_file).get("long"):
-        return None
-    orig = workdir.WorkDir.at(work).segments_orig
-    if not orig.is_file():
-        return None
-    try:
-        hosts = handoff.read_segments(orig)
-    except OSError, ValueError, KeyError, TypeError:  # 备份损坏:退回段边界,不影响打码
-        return None
-    if len(hosts) >= len(segs):
-        return None
-    # 段数满足不代表是同一批结果(备份可能来自上一次 OCR):要求拆句段的原文确实能在
-    # 某一屏的原文里找到(去空白后子串)。容忍少量手改(编辑页改过的句子不再是子串),
-    # 超过两成就整段不信这份备份,退回段边界。
-    screen_text = ["".join((h.text or "").split()) for h in hosts]
-    miss = 0
-    for seg in segs:
-        text = "".join((seg.text or "").split())
-        if text and not any(text in st for st in screen_text):
-            miss += 1
-    if miss > max(1, len(segs) // 5):
-        return None
-    return [(s.start, s.end) for s in hosts]
-
-
-def _screen_index(
-    spans: list[tuple[float, float]], start: float, end: float
-) -> int | None:
-    """与 [start,end) 重叠最长的那一屏;完全无重叠返回 None(时间轴对不上就不用它)。"""
-    best, best_ov = None, 0.0
-    for i, (s, e) in enumerate(spans):
-        ov = min(end, e) - max(start, s)
-        if ov > best_ov:
-            best, best_ov = i, ov
-    return best
 
 
 def _ocr_frame_dur(work: Path) -> float:
@@ -572,17 +523,20 @@ def _hit_window(
 ) -> tuple[float, float]:
     """命中段的打码区间:基准区间两端各外扩 margin 秒,再夹到片长内。
 
-    基准区间默认是命中的字幕段;长句模式下换成它所属的整屏区间(`_screen_spans`),
-    否则同屏里只盖到该句分摊到的那几秒。
+    基准区间默认是命中的字幕段;有屏数据时换成它所属的整屏区间(detect 按
+    screens.json 的屏算),否则同屏里只盖到该句分摊到的那几秒。
 
     外扩不再夹到相邻段/相邻屏的边界:段边界来自 OCR 抽帧,比真实画面最多晚/早一帧,
     夹到边界就等于「正好从文字出现那一帧开始」,漏一帧就露出没打码的字。margin 由
     `_margin` 保证不少于一个抽帧间隔,宁可多盖一秒也不漏(相邻内容多盖一点无妨)。"""
     start, end = seg.start, seg.end
     if spans:
-        hi = _screen_index(spans, seg.start, seg.end)
-        if hi is not None:
-            start, end = spans[hi]
+        # 只认「整段落在屏内」的屏:跨屏合并段(同句在相邻屏合并过)套任一屏都会变窄,
+        # 退回段边界(它本就跨了那几屏)更宽,宁多盖不漏
+        for s, e in spans:
+            if s - 1e-6 <= start and end <= e + 1e-6:
+                start, end = s, e
+                break
     return max(0.0, start - margin), min(duration, end + margin)
 
 
@@ -620,9 +574,16 @@ def detect(
     # 词表先校验:缺词表是配置错误,不能等到烧完一整轮 OCR 才发现
     words = load_words(work, words_file_path)
     engine = None
-    seg_file = workdir.WorkDir.at(work).segments
-    if seg_file.is_file():
-        segments = handoff.read_segments(seg_file)  # 复用已有原文,不再消耗 OCR 额度
+    wd = workdir.WorkDir.at(work)
+    screens: list[handoff.Screen] = []
+    try:
+        screens = handoff.read_screens(wd.screens)  # 旧目录在读时迁移
+    except FileNotFoundError:
+        screens = []
+    except OSError, ValueError, KeyError, TypeError:  # 损坏:退回逐帧 OCR
+        screens = []
+    if screens:
+        segments = handoff.flatten(screens)  # 复用已有原文,不再消耗 OCR 额度
     else:
         engine = ocr.make_engine()
         segments = _segments_from_frames(video, work, engine, quiet)
@@ -633,8 +594,11 @@ def detect(
     ]
     if not hits:
         raise SystemExit(f"错误:没有段命中敏感词表({len(words)} 个词),未生成掩膜。")
-    # 长句模式下段边界是「这句分摊到的秒数」,打码时间按它所属的整屏区间算
-    spans = _screen_spans(work, seg_file, segments) if seg_file.is_file() else None
+    # 段被拆过句时(长句模式、视觉整读)段边界是「这句分摊到的秒数」,打码按整屏区间算;
+    # 跨屏合并段落不进任一屏,由 _hit_window 逐段退回段边界(不因一段拖累全片)
+    spans: list[tuple[float, float]] | None = [
+        (sc.start, sc.end) for sc in screens
+    ] or None
 
     if locate == "algo":
         use_pos = False

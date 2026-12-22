@@ -54,7 +54,7 @@
    "path": "/glossary-candidates?name=nope",
    "status": 200,
    "ctype": "application/json",
-   "body": "{\"ok\": false, \"err\": \"找不到 segments.json\"}"
+   "body": "{\"ok\": false, \"err\": \"找不到 screens.json\"}"
   },
   {
    "method": "POST",

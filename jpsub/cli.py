@@ -8,7 +8,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import ai, handoff, pipeline, settings, utils, workdir
+from . import ai, handoff, pipeline, settings, split, utils, workdir
 from .cache import TranslationCache
 
 
@@ -132,7 +132,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         a.add_argument(
             "--notrans",
             action="store_true",
-            help="只到 OCR 产出 segments.json 为止,不自动翻译不渲染",
+            help="只到 OCR 产出 screens.json 为止,不自动翻译不渲染",
         )
         a.add_argument(
             "--download-only",
@@ -142,7 +142,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         a.add_argument(
             "--force",
             action="store_true",
-            help="强制重新抽帧 OCR(默认已有 segments.json 时跳过,读缓存)",
+            help="强制重新抽帧 OCR(默认已有 screens.json 时跳过,读缓存)",
         )
 
     def add_api(a):
@@ -184,7 +184,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         a.add_argument("--font", default=settings.FONT)
         a.add_argument("--font-size", type=int, default=settings.FONT_SIZE)
 
-    e = sub.add_parser("extract", help="抽帧/OCR/合并,产出 segments.json(+原始备份)")
+    e = sub.add_parser("extract", help="抽帧/OCR/合并,产出 screens.json")
     e.add_argument("video", type=Path)
     e.add_argument("-o", "--work", type=Path, help="工作目录(默认 <视频>.jpsub)")
     e.add_argument(
@@ -221,14 +221,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     add_api(u)
     add_style(u)
 
+    sp = sub.add_parser(
+        "split", help="本地拆句:把已有整条译文按句切开成单句段(不调模型、不联网)"
+    )
+    sp.add_argument("work", type=Path, help="工作目录(读其中的 .jpsub/screens.json)")
+    sp.add_argument(
+        "--dry-run", action="store_true", help="只打印拆句统计,不写回 screens.json"
+    )
     s = sub.add_parser("status", help="查看工作目录进度")
     s.add_argument("work", type=Path)
     s.add_argument(
         "--cache", type=Path, default=None, help="默认 <工作目录>/cache.json"
     )
 
-    t = sub.add_parser("translate", help="调用 AI API 翻译 segments.json(可续翻)")
-    t.add_argument("work", type=Path, help="工作目录(含 segments.json)")
+    t = sub.add_parser("translate", help="调用 AI API 翻译 screens.json(可续翻)")
+    t.add_argument("work", type=Path, help="工作目录(含 screens.json)")
     t.add_argument(
         "--comment",
         help="视频描述(如 剧场类型/背景设定),引导 AI 翻译时参考;默认读工作目录 comment.txt",
@@ -328,7 +335,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         )
 
     im = sub.add_parser(
-        "import", help="把现成字幕文件(SRT/ASS/TXT)导入工作目录 segments.json"
+        "import", help="把现成字幕文件(SRT/ASS/TXT)导入工作目录 screens.json"
     )
     im.add_argument("file", type=Path, help="要导入的字幕文件")
     im.add_argument(
@@ -336,7 +343,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--work",
         type=Path,
         required=True,
-        help="目标工作目录(写 <工作目录>/.jpsub/segments.json)",
+        help="目标工作目录(写 <工作目录>/.jpsub/screens.json)",
     )
     add_subtitle_in(im)
 
@@ -412,7 +419,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--work",
         type=Path,
         required=True,
-        help="工作目录(读 <工作目录>/.jpsub/segments.json)",
+        help="工作目录(读 <工作目录>/.jpsub/screens.json)",
     )
     pr.add_argument(
         "--instruct",
@@ -429,7 +436,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     gl = sub.add_parser("glossary", help="术语表:从工作目录原文自动识别候选角色名")
     gl.add_argument(
-        "-o", "--work", type=Path, required=True, help="工作目录(读 segments.json 原文)"
+        "-o", "--work", type=Path, required=True, help="工作目录(读 screens.json 原文)"
     )
     gl.add_argument("--top", type=int, default=30, help="候选数量上限(默认 30)")
     gl.add_argument(
@@ -504,7 +511,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     v = sub.add_parser(
         "voice",
-        help="朗读视频时间轴:按音量变化(静音检测)切出语音段,产出 segments.json(文本留空)",
+        help="朗读视频时间轴:按音量变化(静音检测)切出语音段,产出 screens.json(文本留空)",
     )
     v.add_argument("video", type=Path)
     v.add_argument("-o", "--work", type=Path, help="工作目录(默认 <视频>.jpsub)")
@@ -531,11 +538,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     v.add_argument("--start", type=parse_time, default=None, help="只处理该时刻之后")
     v.add_argument("--end", type=parse_time, default=None, help="只处理该时刻之前")
     v.add_argument(
-        "--force", action="store_true", help="已有 segments.json 时强制重新生成"
+        "--force", action="store_true", help="已有 screens.json 时强制重新生成"
     )
 
     ed = sub.add_parser(
-        "edit", help="浏览器调整译文:编辑/删除/新增字幕,支持一键还原 OCR 原始结果"
+        "edit", help="浏览器调整译文:编辑/删除/新增字幕,支持一键还原识别基线"
     )
     ed.add_argument(
         "target", type=Path, help="工作目录(如 output/sm123.jpsub)或视频文件"
@@ -742,12 +749,33 @@ def _run_request(args) -> pipeline.RunRequest:
     ):
         req.translate = _translate_request(args)
         if getattr(args, "command", "run") != "run":
-            # extract 的 --force 只重跑 OCR(docs/cli.md):已译句子沿用,不整片重翻
+            # extract 的 --force 只重跑 OCR(archive/cli.md):已译句子沿用,不整片重翻
             req.translate.force = False
         req.render = _render_request(args)
     req.burn = getattr(args, "burn", False)
     req.batch = getattr(args, "batch", False)
     return req
+
+
+def _split_cmd(args) -> None:
+    """本地拆句的 adapter:引号原子+单调对齐,写回前备份(R2),dry-run 不落盘。"""
+    work = workdir.WorkDir.at(args.work)
+    try:
+        screens = work.read_screens()
+    except FileNotFoundError:
+        raise SystemExit(f"错误:找不到 screens.json({work.screens})") from None
+    segs = handoff.flatten(screens)
+    new_segs, stats = split.split_translated(segs)
+    print(
+        f"拆句:{stats['segments']} 段,拆开 {stats['expanded']} 段"
+        f"(一一对应 {stats['expanded'] - stats['aligned']}、单调对齐 {stats['aligned']},"
+        f"按比例切 {stats['cut']},共 {stats['sentences']} 句),"
+        f"原样 {stats['segments'] - stats['expanded']} 段"
+    )
+    if args.dry_run or new_segs == segs:
+        return
+    work.backup(work.screens, name="split")  # R2:覆盖前留备份
+    handoff.write_segments(new_segs, work.screens)  # regroup 保留旧屏区间与 text
 
 
 def _extract(args) -> Path:
@@ -769,11 +797,6 @@ def _maybe_translate_render(args, work: Path) -> Path:
     """抽帧之后的流程(extract 子命令与批量脚本共用),实现见 pipeline.finish。"""
     args.work = work
     return pipeline.finish(_run_request(args), work)
-
-
-def _load_meta(work: Path) -> dict:
-    """读翻译元信息(comment):优先 segments.json。"""
-    return handoff.read_meta(workdir.WorkDir.at(work).segments)
 
 
 def _translate_text(args) -> Path:
@@ -839,17 +862,23 @@ def _translate_text(args) -> Path:
 
 
 def _voice(args) -> Path:
-    """朗读视频:静音检测切语音段,产出 segments.json(文本留空,edit 里填原文)。"""
+    """朗读视频:静音检测切语音段,产出 screens.json(文本留空,edit 里填原文)。"""
     from .voice import detect_speech_segments
 
     work = (
         args.work or workdir.WorkDir.of(args.video).root
     )  # 视频已在工作目录内则沿用,否则默认目录
     work.mkdir(parents=True, exist_ok=True)
-    seg_file = workdir.WorkDir.at(work).segments
-    if seg_file.exists() and not args.force:
-        print(f"已有 {seg_file},跳过(--force 可强制重新生成)")
-        return work
+    wd = workdir.WorkDir.at(work)
+    seg_file = wd.screens
+    if not args.force:
+        try:
+            wd.read_screens()  # 旧目录在读时迁移,有旧识别结果也算已有
+        except FileNotFoundError:
+            pass
+        else:
+            print(f"已有 {seg_file},跳过(--force 可强制重新生成)")
+            return work
     print(f"静音检测:{args.video}(noise={args.noise}, min_silence={args.min_silence}s)")
     segs = detect_speech_segments(
         args.video,
@@ -908,10 +937,11 @@ def _download(args) -> Path:
 
 def _status(args) -> None:
     work = args.work
-    seg_file = workdir.WorkDir.at(work).segments
-    if not seg_file.exists():
-        raise SystemExit(f"错误:找不到 {seg_file}")
-    segs = handoff.read_segments(seg_file)
+    wd = workdir.WorkDir.at(work)
+    try:
+        segs = handoff.read_segments(wd.screens)
+    except FileNotFoundError:
+        raise SystemExit(f"错误:找不到 {wd.screens}") from None
     cache = TranslationCache(args.cache or workdir.WorkDir.at(work).cache)
     total = len({s.text for s in segs if s.text})
     missing = len(handoff.pending_texts(segs, cache))
@@ -921,7 +951,7 @@ def _status(args) -> None:
 
 
 def _import_subtitle(args) -> Path:
-    """把字幕文件导入工作目录:解析/编码识别/按需合并去重/排版,写 segments.json。"""
+    """把字幕文件导入工作目录:解析/编码识别/按需合并去重/排版,写 screens.json。"""
     from . import subtitle
 
     if not args.file.is_file():
@@ -1038,12 +1068,14 @@ def _convert(args) -> Path:
 
 
 def _proofread(args) -> Path:
-    """对工作目录已有译文做 AI 校对,写回 segments.json(时间轴与条数不变)。"""
+    """对工作目录已有译文做 AI 校对,写回 screens.json(时间轴与条数不变)。"""
     work = args.work
-    seg_file = workdir.WorkDir.at(work).segments
-    if not seg_file.exists():
-        raise SystemExit(f"错误:找不到 {seg_file},先运行 translate")
-    segs = handoff.read_segments(seg_file)
+    wd = workdir.WorkDir.at(work)
+    seg_file = wd.screens
+    try:
+        segs = handoff.read_segments(seg_file)
+    except FileNotFoundError:
+        raise SystemExit(f"错误:找不到 {seg_file},先运行 translate") from None
     rows = [(s.text, s.tr) for s in segs if s.text and s.tr]
     if not rows:
         raise SystemExit("错误:没有可校对的译文(先运行 translate)")
@@ -1073,7 +1105,7 @@ def _proofread(args) -> Path:
             if v and v != s.tr:
                 s.tr = v
                 changed += 1
-    handoff.write_segments(segs, seg_file, comment=_load_meta(work).get("comment"))
+    handoff.write_segments(segs, seg_file)
     print(f"校对完成:共 {len(rows)} 条,改动 {changed} 条")
     return seg_file
 
@@ -1097,10 +1129,11 @@ def _glossary(args) -> None:
     """从工作目录原文自动识别候选角色名并打印/追加。"""
     from . import aiassist as _a
 
-    seg_file = workdir.WorkDir.at(args.work).segments
-    if not seg_file.exists():
-        raise SystemExit(f"错误:找不到 {seg_file}")
-    segs = handoff.read_segments(seg_file)
+    wd = workdir.WorkDir.at(args.work)
+    try:
+        segs = handoff.read_segments(wd.screens)
+    except FileNotFoundError:
+        raise SystemExit(f"错误:找不到 {wd.screens}") from None
     cands = _a.auto_name_candidates([s.text for s in segs if s.text], top=args.top)
     if not cands:
         print("未识别出候选角色名")
@@ -1235,6 +1268,8 @@ def _dispatch(args) -> Path | None:
         return _usage(args)
     if args.command == "glossary":
         return _glossary(args)
+    if args.command == "split":
+        return _split_cmd(args)
     if args.command == "status":
         _status(args)
         return None
@@ -1277,14 +1312,21 @@ def _dispatch(args) -> Path | None:
         apply_masks(args.video, masks, out)
         if args.burn:  # 链式:打码完成后接着烧字幕(无字幕则先生成)
             work = workdir.WorkDir.of(args.video).root
-            ass = workdir.WorkDir.at(work).ass
+            wd = workdir.WorkDir.at(work)
+            ass = wd.ass
             if not ass.exists():
-                if workdir.WorkDir.at(work).segments.exists():
+                try:
+                    wd.read_screens()  # 旧目录在读时迁移
+                except FileNotFoundError:
+                    has_screens = False
+                else:
+                    has_screens = True
+                if has_screens:
                     print(f"未找到字幕 {ass},先生成字幕")
                     ass = pipeline.render(pipeline.RenderRequest(work=work))
                 else:
                     print(
-                        f"提示:无 segments.json 且未找到字幕 {ass},跳过烧录,只输出打码视频"
+                        f"提示:无 screens.json 且未找到字幕 {ass},跳过烧录,只输出打码视频"
                     )
                     return None
             pipeline.burn(out, ass)

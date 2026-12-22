@@ -17,12 +17,13 @@ from __future__ import annotations
 import json
 import os
 import sys
-import tempfile
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import harness
 
 from jpsub import progress, utils
 
@@ -50,7 +51,7 @@ def _daily(logs: Path, name: str) -> Path:
 
 
 def main() -> int:
-    tmp = Path(tempfile.mkdtemp(prefix="jpsub_logs_"))
+    tmp = Path(harness.scratch(prefix="jpsub_logs_"))
     logs = tmp / "logs"
     logs.mkdir()
     old_env = os.environ.get(utils.LOG_DIR_ENV)

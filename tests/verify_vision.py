@@ -247,18 +247,27 @@ def test_system_prompt() -> None:
         "拓也的日常" in p and "ホモ = 木毛" in p and "AI拓也" in p,
     )
     check("没有残留占位符 {src}/{tgt}", "{src}" not in p and "{tgt}" not in p)
+    got = vision._vision_prompt_path("prompts/不存在.txt")
+    check(
+        "提示词路径按程序根解析",
+        got == settings.program_root() / "prompts" / "不存在.txt",
+        str(got),
+    )
+    old_prompt = settings.VISION_PROMPT_FILE
     try:
-        vision._vision_prompt_text("prompts/不存在.txt", "日语", "中文")
-        check("提示词缺失应报错", False)
-    except TypeError:
-        # 参数名以关键字为准,这里只验证错误路径
+        settings.VISION_PROMPT_FILE = "prompts/不存在的提示词.txt"
         try:
-            vision._vision_prompt_path("prompts/不存在.txt").is_file()
-            check("提示词路径按程序根解析", True)
-        except Exception:  # noqa: BLE001 - 验收脚本要报告失败细节,不让异常冒泡
-            check("提示词路径按程序根解析", False)
-    except FileNotFoundError as e:
-        check("提示词缺失直接报错", "读图提示词" in str(e), str(e))
+            vision._vision_prompt_text("日语", "中文")
+            check("提示词缺失直接报错", False, "未报错")
+        except FileNotFoundError as e:
+            msg = str(e)
+            check(
+                "提示词缺失直接报错",
+                "读图提示词" in msg and "程序根" in msg,
+                msg,
+            )
+    finally:
+        settings.VISION_PROMPT_FILE = old_prompt
 
 
 def _fake_chat(frames_per_batch: list[int], replies: list[str]):

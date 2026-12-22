@@ -1,4 +1,11 @@
 GLOSSARY.md
+agents/domain.md
+agents/domain.md#domain-docs
+agents/issue-tracker.md
+agents/issue-tracker.md#issue-tracker本地-markdown
+agents/issue-tracker.md#wayfinding-操作
+agents/triage-labels.md
+agents/triage-labels.md#triage-标签
 batch.md
 bili-maintenance.md
 bili-maintenance.md#toolssyncbiliuppy-的-baselineversion--baselinesha256
@@ -131,6 +138,9 @@ reference/工作目录.md
 reference/工作目录.md#WorkDir
 reference/工作目录.md#output
 reference/工作目录.md#product
+reference/工作目录.md#read_screens
+reference/工作目录.md#restore_baseline
+reference/工作目录.md#write_screens
 reference/打码.md
 reference/打码.md#mask
 reference/打码.md#maskapply
@@ -145,6 +155,7 @@ reference/术语与字幕整理.md#convert
 reference/术语与字幕整理.md#glossary
 reference/术语与字幕整理.md#import
 reference/术语与字幕整理.md#layout
+reference/术语与字幕整理.md#split
 reference/术语与字幕整理.md#submerge
 reference/流水线子命令.md
 reference/流水线子命令.md#--burn

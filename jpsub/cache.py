@@ -31,7 +31,9 @@ class TranslationCache:
             return None
         from .handoff import is_bad_tr
 
-        return None if is_bad_tr(v) else v  # 混入拒绝语的旧缓存视为没有
+        # 占位([[原句]])与混入拒绝语的旧缓存都视为没有:src 就是缓存键,
+        # 传进去才能认出「译文里夹着这句原文的占位」
+        return None if is_bad_tr(v, src) else v
 
     def put(self, src: str, dst: str) -> None:
         self._data[src] = dst

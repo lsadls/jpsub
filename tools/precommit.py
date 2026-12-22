@@ -9,6 +9,8 @@
 - 测试按 MODULE_TESTS 把改动文件映射到脚本，只跑命中的；一个文件命中多条规则就并集。
   未映射的 `jpsub/*.py` 回退到 `tests/verify_pipeline.py`（最广的那个），宁可慢也别漏。
 - 暂存的验收脚本自己就是测试：`tests/verify_x.py` 直接跑 `tests/verify_x.py`。
+- 全量整跑用 `tests/run_all.py`（逐脚本计时）；验收脚本之间不互相嵌套跑，
+  只静态断言自己在下面的映射里。
 - 不跑 `tests/smoke_upload_cli.py`：`.env` 里有 `BILI_COOKIE` 时它会真的上传一条视频；
   投稿 smoke 按 AGENTS.md 手动跑。
 - 脚本声明的可选依赖缺失时（`OPTIONAL_DEPS`）跳过并说明，不当失败——
@@ -43,7 +45,12 @@ MODULE_TESTS: list[tuple[str, tuple[str, ...]]] = [
     ("jpsub/deman.py", ("verify_deman_split.py",)),
     ("jpsub/workdir.py", ("verify_workdir.py",)),
     ("jpsub/handoff.py", ("verify_workdir.py",)),
-    ("jpsub/segment.py", ("verify_workdir.py",)),
+    # subtitle/ai/cache/segment 由 port-karou-tools 验收逐条对拍,整跑时也在
+    # tests/run_all.py 里,这里补上映射免得改了只剩最广的兜底。
+    ("jpsub/segment.py", ("verify_workdir.py", "verify_port_tools.py")),
+    ("jpsub/subtitle.py", ("verify_port_tools.py",)),
+    ("jpsub/ai.py", ("verify_port_tools.py",)),
+    ("jpsub/cache.py", ("verify_port_tools.py", "verify_pipeline.py")),
     ("jpsub/trigger.py", ("verify_trigger.py",)),
     ("jpsub/vision.py", ("verify_vision.py",)),
     ("jpsub/aiassist.py", ("verify_vision.py",)),
@@ -113,15 +120,27 @@ def run_ruff(files: list[str]) -> None:
     if not RUFF.exists():
         sys.exit(f"[pre-commit] 找不到 {RUFF}，先跑 `uv sync`（ruff 在 dev 依赖里）")
     print(f"[pre-commit] ruff：{len(py)} 个暂存 Python 文件")
-    fmt = subprocess.run([str(RUFF), "format", *py], cwd=ROOT)
+    # --force-exclude：显式给出的路径也走 pyproject 的 exclude（jpsub/bili.py 是 vendored
+    # 上游裁剪，AST 要与 fixture 逐字一致，连自动修复都不能碰）。
+    fmt = subprocess.run([str(RUFF), "format", "--force-exclude", *py], cwd=ROOT)
     if fmt.returncode != 0:
         sys.exit("[pre-commit] ruff format 失败，见上方输出")
     subprocess.run(
-        [str(RUFF), "check", "--fix", "--output-format", "concise", *py], cwd=ROOT
+        [
+            str(RUFF),
+            "check",
+            "--force-exclude",
+            "--fix",
+            "--output-format",
+            "concise",
+            *py,
+        ],
+        cwd=ROOT,
     )
     # 再查一遍：自动修不掉的（要人判断语义）直接拦住，并把已修好的内容放回暂存区
     final = subprocess.run(
-        [str(RUFF), "check", "--output-format", "concise", *py], cwd=ROOT
+        [str(RUFF), "check", "--force-exclude", "--output-format", "concise", *py],
+        cwd=ROOT,
     )
     if final.returncode != 0:
         sys.exit(

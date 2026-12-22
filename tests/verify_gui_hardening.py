@@ -18,9 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.error
@@ -29,6 +27,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import harness
 import webkit
 
 sys.path.insert(0, str(ROOT))
@@ -85,10 +84,12 @@ def post_status(
 
 
 def check_a1() -> None:
-    tmp = Path(tempfile.mkdtemp(prefix="hard-home-"))
+    tmp = Path(harness.scratch(prefix="hard-home-"))
     home = V.build_home(tmp)
     srv = V.srv_of(home)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(
+        target=lambda: srv.serve_forever(poll_interval=0.05), daemon=True
+    ).start()
     port = srv.server_address[1]
     addr = f"http://127.0.0.1:{port}"
     try:
@@ -152,7 +153,7 @@ def check_a2() -> None:
 
 # ---------------------------------------------------------------- A3 .env 写入
 def check_a3() -> None:
-    tmp = Path(tempfile.mkdtemp(prefix="hard-env-"))
+    tmp = Path(harness.scratch(prefix="hard-env-"))
     env = tmp / ".env"
     env.write_text('# keep\nJPSUB_API_BASE = "http://old/v1"\n', encoding="utf-8")
     saved = settings.env_path
@@ -202,7 +203,7 @@ def check_a3() -> None:
 def check_a4() -> None:
     from jpsub import edit as edit_mod
 
-    tmp = Path(tempfile.mkdtemp(prefix="hard-path-"))
+    tmp = Path(harness.scratch(prefix="hard-path-"))
     ed = V.build_edit(tmp)
     for probe in ("/etc/passwd", "../../etc/passwd"):
         try:
@@ -215,10 +216,10 @@ def check_a4() -> None:
     wd = workdir.WorkDir.at(ed.work.root)
     wd.backups.mkdir(parents=True, exist_ok=True)
     (wd.backups / "20260101").mkdir()
-    (wd.backups / "20260101" / "segments.json").write_text("{}", encoding="utf-8")
+    (wd.backups / "20260101" / "screens.json").write_text("{}", encoding="utf-8")
     for probe in ("..", "/tmp", "../20260101/../.."):
         try:
-            got = wd.backup_src(probe, "segments.json")
+            got = wd.backup_src(probe, "screens.json")
         except FileNotFoundError:
             ok(f"A4 备份名拒绝 {probe}")
         else:
@@ -311,45 +312,16 @@ def check_a5() -> None:
 def check_a6() -> None:
     from jpsub import frames
 
-    tmp = Path(tempfile.mkdtemp(prefix="hard-rot-"))
-    plain, rot = tmp / "plain.mp4", tmp / "rot.mp4"
-    gen = subprocess.run(
-        [
-            "ffmpeg",
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=320x240:rate=10:duration=1",
-            "-pix_fmt",
-            "yuv420p",
-            "-y",
-            str(plain),
-        ],
-        capture_output=True,
-        text=True,
+    media = ROOT / "tests" / "fixtures" / "media"
+    plain, rot, withaudio = (
+        media / "plain.mp4",
+        media / "rot90.mp4",
+        media / "withaudio.mp4",
     )
-    if gen.returncode != 0:
-        print("[skip] A6 无 ffmpeg,跳过画面尺寸检查")
+    ok_fixtures = all(p.is_file() for p in (plain, rot, withaudio))
+    check("A6 fixtures/media 测试视频齐备", ok_fixtures, str(media))
+    if not ok_fixtures:
         return
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-v",
-            "error",
-            "-display_rotation",
-            "90",
-            "-i",
-            str(plain),
-            "-c",
-            "copy",
-            "-y",
-            str(rot),
-        ],
-        capture_output=True,
-        text=True,
-    )
     check(
         "A6 无旋转视频用编码尺寸",
         frames.video_size(plain) == (320, 240),
@@ -361,37 +333,13 @@ def check_a6() -> None:
         str(frames.video_size(rot)),
     )
     check("A6 有音轨判定", frames.has_audio(plain) is False)
-    withaudio = tmp / "a.mp4"
-    got_audio = subprocess.run(
-        [
-            "ffmpeg",
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=64x64:rate=5:duration=1",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:duration=1",
-            "-pix_fmt",
-            "yuv420p",
-            "-shortest",
-            "-y",
-            str(withaudio),
-        ],
-        capture_output=True,
-        text=True,
-    )
-    if got_audio.returncode == 0:
-        check("A6 有音轨视频判定为 True", frames.has_audio(withaudio) is True)
+    check("A6 有音轨视频判定为 True", frames.has_audio(withaudio) is True)
 
 
 # ---------------------------------------------------------------- A7 原子写
 def check_a7() -> None:
-    tmp = Path(tempfile.mkdtemp(prefix="hard-atomic-"))
-    fp = tmp / "sub" / "segments.json"
+    tmp = Path(harness.scratch(prefix="hard-atomic-"))
+    fp = tmp / "sub" / "screens.json"
     utils.atomic_write_text(fp, '{"a": 1}')
     first = hashlib.sha256(fp.read_bytes()).hexdigest()
     utils.atomic_write_text(fp, '{"a": 2}')
@@ -432,7 +380,7 @@ def check_a8() -> None:
 # ---------------------------------------------------------------- A9 状态序号与错误页
 def check_a9() -> None:
 
-    tmp = Path(tempfile.mkdtemp(prefix="hard-state-"))
+    tmp = Path(harness.scratch(prefix="hard-state-"))
     pk = V.build_mask(tmp)
     pk.set_apply("导出片段中…")
     seq1 = pk.apply_seq
@@ -443,7 +391,9 @@ def check_a9() -> None:
     check("A9 序号初值随写入推进", pk.apply_seq >= 2, str(pk.apply_seq))
 
     srv = V.srv_of(pk)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(
+        target=lambda: srv.serve_forever(poll_interval=0.05), daemon=True
+    ).start()
     addr = f"http://127.0.0.1:{srv.server_address[1]}"
     try:
         data = webkit.sse_frame(addr, "apply")
@@ -453,12 +403,14 @@ def check_a9() -> None:
         srv.server_close()
 
     # 数据文件损坏 → 可读错误页(不再白屏断连)
-    tmp2 = Path(tempfile.mkdtemp(prefix="hard-broken-"))
+    tmp2 = Path(harness.scratch(prefix="hard-broken-"))
     pk2 = V.build_mask(tmp2)
     pk2.masks_path.parent.mkdir(parents=True, exist_ok=True)
     pk2.masks_path.write_text("{bad", encoding="utf-8")
     srv2 = V.srv_of(pk2)
-    threading.Thread(target=srv2.serve_forever, daemon=True).start()
+    threading.Thread(
+        target=lambda: srv2.serve_forever(poll_interval=0.05), daemon=True
+    ).start()
     try:
         with urllib.request.urlopen(
             f"http://127.0.0.1:{srv2.server_address[1]}/", timeout=10
@@ -472,29 +424,33 @@ def check_a9() -> None:
         srv2.shutdown()
         srv2.server_close()
 
-    tmp3 = Path(tempfile.mkdtemp(prefix="hard-broken2-"))
+    tmp3 = Path(harness.scratch(prefix="hard-broken2-"))
     ed = V.build_edit(tmp3)
-    ed.work.segments.write_text('{"segments": [', encoding="utf-8")
+    ed.work.screens.write_text('{"screens": [', encoding="utf-8")
     srv3 = V.srv_of(ed)
-    threading.Thread(target=srv3.serve_forever, daemon=True).start()
+    threading.Thread(
+        target=lambda: srv3.serve_forever(poll_interval=0.05), daemon=True
+    ).start()
     try:
         with urllib.request.urlopen(
             f"http://127.0.0.1:{srv3.server_address[1]}/", timeout=10
         ) as r:
             page = r.read().decode()
         check(
-            "A9 segments.json 损坏给恢复指引",
-            "怎么恢复" in page and "segments.json" in page,
+            "A9 screens.json 损坏给恢复指引",
+            "怎么恢复" in page and "screens.json" in page,
         )
     finally:
         srv3.shutdown()
         srv3.server_close()
 
     # 主页上传:缺少文件名要报错而不是写一个叫 video.mp4 的文件
-    tmp4 = Path(tempfile.mkdtemp(prefix="hard-upl-"))
+    tmp4 = Path(harness.scratch(prefix="hard-upl-"))
     home = V.build_home(tmp4)
     srv4 = V.srv_of(home)
-    threading.Thread(target=srv4.serve_forever, daemon=True).start()
+    threading.Thread(
+        target=lambda: srv4.serve_forever(poll_interval=0.05), daemon=True
+    ).start()
     addr4 = f"http://127.0.0.1:{srv4.server_address[1]}"
     try:
         req = urllib.request.Request(addr4 + "/upload-video", data=b"xx", method="POST")

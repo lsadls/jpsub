@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -24,9 +25,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import harness
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import verify_webapp as V
 import webkit
+
+from jpsub import sse as _sse
+
+# 验收里把 SSE 心跳压到 0.2s:断开的连接要等一个心跳周期才被清掉,默认 5s 太慢
+_sse.KEEPALIVE = 0.2
 
 PASSES = 0
 FAILS: list[str] = []
@@ -50,15 +59,37 @@ def _get(addr: str, path: str) -> tuple[int, str, bytes]:
         return e.code, e.headers.get("Content-Type", ""), e.read()
 
 
+def _wait_stopped(addr: str, cap: float = 3.0) -> bool:
+    """轮询 TCP 端口直到服务停止(替代固定 sleep 等 idle 退出)。
+
+    不能打 HTTP /ping:请求本身会刷新空闲计时,越探越不退出。
+    """
+    port = int(addr.rsplit(":", 1)[1])
+    end = time.time() + cap
+    while time.time() < end:
+        with socket.socket() as sock:
+            sock.settimeout(0.5)
+            if sock.connect_ex(("127.0.0.1", port)) != 0:
+                return True
+        time.sleep(0.05)
+    return False
+
+
 class Server:
     """起一个工具的服务,退出时收干净。"""
 
     def __init__(self, build, kind: str):
-        self.tmp = Path(tempfile.mkdtemp(prefix=f"webapi-{kind}-"))
+        self.tmp = Path(harness.scratch(prefix=f"webapi-{kind}-"))
         self.tool = build(self.tmp)
         self.srv = V.srv_of(self.tool)
+        # 验收只看空闲退出的行为,不等默认 1.5s 窗口:把阈值压到 0.4s
+        idle = getattr(self.tool, "idle", None)
+        if idle is not None:
+            idle.timeout = 0.4
         self.addr = f"http://127.0.0.1:{self.srv.server_address[1]}"
-        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.thread = threading.Thread(
+            target=lambda: self.srv.serve_forever(poll_interval=0.05), daemon=True
+        )
         self.thread.start()
 
     def close(self) -> None:
@@ -127,10 +158,50 @@ def check_boot() -> None:
         check("A2 edit boot ok", data.get("ok") is True, str(data)[:120])
         check(
             "A2 edit boot 带行与样式",
-            {"rows", "style", "hasVid", "rate", "long", "dur"} <= set(data),
+            {"rows", "style", "hasVid", "rate", "long", "dur", "screens"} <= set(data),
             str(sorted(data)),
         )
         check("A2 edit boot 行是列表", isinstance(data.get("rows"), list))
+        # 长文模式按屏折叠显示:屏区间直接取 screens.json;拆没拆句看屏结构
+        from jpsub import handoff
+        from jpsub.segment import Segment
+
+        wd = s.tool.work
+        check(
+            "A2 edit boot 普通产物每段一屏且未拆句",
+            data.get("screens")
+            == [
+                {"start": 0.0, "end": 1.5},
+                {"start": 1.5, "end": 3.0},
+                {"start": 3.0, "end": 5.0},
+            ]
+            and data.get("long") is False,
+            f"{data.get('screens')} long={data.get('long')}",
+        )
+        wd.write_screens([handoff.Screen(0.0, 3.0, [Segment(0.0, 1.5, "x")])])
+        got = json.loads(_get(s.addr, "/api/boot")[2]).get("screens")
+        check(
+            "A2 edit boot 屏区间取 screens.json",
+            got == [{"start": 0.0, "end": 3.0}],
+            str(got),
+        )
+        wd.write_screens(
+            [
+                handoff.Screen(
+                    0.0,
+                    5.0,
+                    [Segment(0.0, 1.5, "一"), Segment(1.5, 5.0, "二")],
+                    text="一二",
+                )
+            ]
+        )
+        data2 = json.loads(_get(s.addr, "/api/boot")[2])
+        check(
+            "A2 edit boot 屏拆多句时 long 为真",
+            data2.get("long") is True
+            and data2.get("screens") == [{"start": 0.0, "end": 5.0}],
+            str(data2)[:160],
+        )
 
     with Server(V.build_home, "boothome") as s:
         import json
@@ -164,12 +235,12 @@ def check_boot_broken() -> None:
         )
 
     with Server(V.build_edit, "bootbad2") as s:
-        s.tool.work.segments.write_text("{坏掉的 JSON", encoding="utf-8")
+        s.tool.work.screens.write_text('{"screens": [', encoding="utf-8")
         data = json.loads(_get(s.addr, "/api/boot")[2])
         err = data.get("err", "")
         check(
-            "A4 坏 segments boot 文案是中文引导",
-            "segments.json" in err and "读取失败" in err,
+            "A4 坏 screens boot 文案是中文引导",
+            "screens.json" in err and "读取失败" in err,
             err,
         )
 
@@ -467,16 +538,16 @@ def check_stream_lifecycle() -> None:
         _read_first_data(resp)
         check("A8 有订阅者时记录连接", hub.subscribers() >= 1, str(hub.subscribers()))
         # 连接开着没有新请求,也不该自己退出(没有 /quit 就不退)
-        time.sleep(2.0)
+        time.sleep(0.5)
         check("A8 连接开着时程序不自己退出", _get(s.addr, "/ping")[0] == 200)
         resp.close()
         # 断开后订阅者要被清掉(否则线程与通道会一直累积)
         gone = False
-        for _ in range(40):
+        for _ in range(130):
             if hub.subscribers() == 0:
                 gone = True
                 break
-            time.sleep(0.25)
+            time.sleep(0.05)
         check("A8 断开后订阅者被移除", gone, str(hub.subscribers()))
     finally:
         s.close()
@@ -486,12 +557,7 @@ def check_stream_lifecycle() -> None:
         _post(s.addr, "/quit", {"from": "button"})
         # 退出流程本来就是「等安静一个 timeout 再关」:轮询探活会把最后请求时间
         # 一直刷新(这正是防刷新误退的机制),所以这里静等而不是边等边探
-        time.sleep(2.5)
-        try:
-            status = _get(s.addr, "/ping")[0]
-            stopped = status != 200
-        except OSError:
-            stopped = True
+        stopped = _wait_stopped(s.addr)
         check("A8 /quit 后服务停止", stopped)
 
 
@@ -500,8 +566,8 @@ def check_error_text() -> None:
     from jpsub import webapp
 
     cases = {
-        "POSIX 路径": "open /home/u/subs/segments.json failed",
-        "Windows 路径": r"C:\Users\x\segments.json is not valid JSON",
+        "POSIX 路径": "open /home/u/subs/screens.json failed",
+        "Windows 路径": r"C:\Users\x\screens.json is not valid JSON",
         "标题含路径": "cannot read /mnt/w/share/dev/bbTrans/out.ass",
     }
     for label, text in cases.items():
@@ -567,7 +633,7 @@ def check_quit_semantics() -> None:
         # 模拟重载:旧页关连接的同一瞬间新页连上来(浏览器的实际顺序)
         new = _open_stream(s.addr)
         old.close()
-        time.sleep(3.0)  # 超过 idle 窗口
+        time.sleep(0.8)  # 超过 idle 窗口(测试里窗口压到 0.4s)
         alive = False
         try:
             alive = _get(s.addr, "/ping")[0] == 200
@@ -579,14 +645,9 @@ def check_quit_semantics() -> None:
         for _ in range(60):  # 等处理线程发现 EOF 退订
             if s.tool.app.hub.subscribers() == 0:
                 break
-            time.sleep(0.25)
+            time.sleep(0.05)
         _post(s.addr, "/quit", {"from": "pagehide"})
-        time.sleep(3.0)
-        stopped = False
-        try:
-            stopped = _get(s.addr, "/ping")[0] != 200
-        except OSError:
-            stopped = True
+        stopped = _wait_stopped(s.addr)
         check("A8 页面真关掉后 beacon 才退出", stopped)
 
     # 统一契约:动作在路径、数据在 JSON —— /quit 不再收 query,近邻路径也不算退出
@@ -607,7 +668,7 @@ def check_quit_semantics() -> None:
         check(
             "A8 /quit 非法 from 返回中文原因", got2.get("ok") is False, str(got2)[:120]
         )
-        time.sleep(2.5)
+        time.sleep(0.8)
         alive = False
         try:
             alive = _get(s.addr, "/ping")[0] == 200
@@ -620,7 +681,7 @@ def check_quit_semantics() -> None:
         stream = _open_stream(s.addr)
         time.sleep(0.2)
         _post(s.addr, "/quit", {"from": "pagehide"})
-        time.sleep(3.0)
+        time.sleep(0.8)
         alive = False
         try:
             alive = _get(s.addr, "/ping")[0] == 200
@@ -633,12 +694,7 @@ def check_quit_semantics() -> None:
     with Server(V.build_edit, "quit-button") as s:
         resp = _open_stream(s.addr)
         _post(s.addr, "/quit", {"from": "button"})
-        time.sleep(3.0)
-        stopped = False
-        try:
-            stopped = _get(s.addr, "/ping")[0] != 200
-        except OSError:
-            stopped = True
+        stopped = _wait_stopped(s.addr)
         check("A8 退出按钮在页面开着时也生效", stopped)
         resp.close()
 
@@ -650,7 +706,7 @@ def _build_wheel() -> tuple[Path | None, str]:
     """真实构建 wheel:package-data 写错时源码树里跑得好、装完就 404。"""
     import subprocess
 
-    out = Path(tempfile.mkdtemp(prefix="wheel-"))
+    out = Path(harness.scratch(prefix="wheel-"))
     build_dir = ROOT / "build"
     had_build = build_dir.exists()  # 仓库里原本就有的话不能替用户删
     try:
@@ -696,10 +752,10 @@ def check_packaging() -> None:
         }
         check("A7 wheel 含全部前端资源", names == want, f"缺:{sorted(want - names)}")
         # 从解包目录(非源码树、非 cwd)导入并读资源
-        extract = Path(tempfile.mkdtemp(prefix="wheelx-"))
+        extract = Path(harness.scratch(prefix="wheelx-"))
         with zipfile.ZipFile(wheel) as z:
             z.extractall(extract)
-        elsewhere = Path(tempfile.mkdtemp(prefix="wheelcwd-"))
+        elsewhere = Path(harness.scratch(prefix="wheelcwd-"))
         env = {**__import__("os").environ, "PYTHONPATH": str(extract)}
         r = subprocess.run(
             [

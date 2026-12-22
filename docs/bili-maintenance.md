@@ -47,7 +47,9 @@
 
 - `BiliBili.__init__`:去掉 `account`,日志命名空间 `biliup` → `jpsub`
 - `BiliBili.login`:上游失败时回退密码登录;jpsub 只保留 cookies 单一路径,失败直接抛出;`user_cookie` 额外接受 cookie 文档(dict),此时不读文件、不回写 —— jpsub 用它在内存里直接吃 `.env` 的 `BILI_COOKIE`,不再生成 `cookies.json`(传字符串路径时仍是上游行为)
+- `_safe_response_status`(模块级函数):上游只回 `code`/`OK`,本仓库额外带上 `message`(压平空白、截断 200 字)。B 站 把拒稿原因只写在 `message` 里,丢掉它日志就只剩 `{'code': 21173}` 这样的编号
 - `BiliBili.submit`:去掉 `submit_client`(客户端 API)与 `myinfo` 权重分支,只保留网页端提交
+- `BiliBili.submit_web`:提交改打 `/x/vu/web/add/v3`(上游 1.2.9 用 `/x/vu/web/add`)。旧接口把定时下限卡在「距提交 ≥2 小时」,创作中心投稿页写的却是「最早 ≥5 分钟」;v3 需显式带毫秒 `t`,payload 不变,上游新版 Rust 的 `submit_by_web` 已用 v3。`tests/verify_bili_parity.py` 因此把提交请求的 URL 排除在逐字段比较外(表单仍全比)
 
 ## 更新流程(上游发布新版本后)
 

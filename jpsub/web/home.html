@@ -121,11 +121,11 @@ https://www.nicovideo.jp/watch/sm12345678 --comment 剧场
 <b>下载+烧录</b> — --burn,字幕直接烧进视频(新工作目录按默认字幕样式,可在「编辑」里改样式后重烧)<br>
 <b>翻译</b> — 本地视频完整流水线(等价 <code>jpsub run</code>)<br>
 <b>翻译+烧录</b> — run --burn,已有ASS直接烧<br>
-<b>OCR</b> — --notrans,抽帧+识别产出 segments.json,不翻译(识别链路见 ① 的「识别」下拉)<br>
+<b>OCR</b> — --notrans,抽帧+识别产出 screens.json,不翻译(识别链路见 ① 的「识别」下拉)<br>
 <b>重新OCR翻译</b> — run --force,无视已有结果重跑全流程<br>
 <b>重新OCR</b> — extract --force,只重跑抽帧OCR<br>
 <b style=color:#aaa>① 编辑与翻译(对选中项)</b><br>
-<b>编辑</b> — 浏览器译文调整器(可一键还原OCR原始结果,并设置烧录字幕的颜色/描边/位置)<br>
+<b>编辑</b> — 浏览器译文调整器(可一键还原识别基线,并设置烧录字幕的颜色/描边/位置)<br>
 <b>打码</b> — 打码选取器(生成masks.json)<br>
 <b>选择字幕区</b> — 页内框选字幕区域,生成 --crop 参数存到工作目录,抽帧时自动优先使用<br>
 <b>续翻</b> — translate,只翻没翻过的句子<br>
@@ -149,7 +149,7 @@ https://www.nicovideo.jp/watch/sm12345678 --comment 剧场
 <b>④ 终止选中</b> — 结束选中的任务;自定义参数框的内容会追加到所有命令后<br>
 <b>Debug 日志</b> — 勾选后所有按钮发起的任务自动加 --debug,抽帧/筛选/OCR/合并全流程写到 logs/debug-<日期>.log(排查时间轴异常用;批量脚本不受影响)<br>
 <b>退出程序</b> — 右上角按钮,终止程序(含正在运行的任务)<br>
-force 操作会先把 segments.json 备份到工作目录 backup/时间戳/;
+force 操作会先把 screens.json 备份到工作目录 backup/时间戳/;
 视频成品(.burned.mp4 / .masked.mp4)与字幕文件被覆盖后不可恢复
 </div>
 </details>
@@ -267,7 +267,7 @@ crop参数 <input id=cropval type=text readonly style="width:260px;background:#1
 <option value=27>综合(动画)</option>
 <option value=21>日常(生活)</option>
 </select></label>
-<label>定时(秒) <input id=updelay type=number style=width:80px title="从现在起延迟多少秒发布,0=立即;B站 定时可选范围 5 分钟~15 天(如 3600=1小时后),投稿后自动回读校验"></label>
+<label>定时(秒) <input id=updelay type=number style=width:80px title="从现在起延迟多少秒发布,0=立即;定时范围 5 分钟~15 天(如 10800=3小时后),提交前会打印定时距提交还剩多少秒,投稿后自动回读校验"></label>
 </div>
 <div style="margin-top:10px">
 <button onclick=doUpload()>确认投稿</button>

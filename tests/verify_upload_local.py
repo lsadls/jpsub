@@ -11,6 +11,10 @@ from __future__ import annotations
 
 import sys
 import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import harness
 
 _SAVED = {
     k: sys.modules.get(k)
@@ -72,18 +76,49 @@ class DelayTest(unittest.TestCase):
         self.assertEqual(upload.apply_delay(d, 0), 0)
         self.assertIsNone(d.dtime, "0 应表示立即发布")
 
+    def test_report_delay_only_reports(self):
+        """提交前只报「定时距提交还剩多少秒」,不得改动用户选的定时。
+
+        B 站 提交接口对定时的真实下限没有公开文档,代码不替人设门槛:上传耗时吃掉多少
+        余量如实打出来,由人判断(2026-12-13 sm39570116 那次只剩 7194 秒后被拒)。
+        """
+        import contextlib
+        import io
+        from unittest import mock
+
+        d = bili.Data()
+        with mock.patch.object(upload.time, "time", return_value=1_000_000.0):
+            dtime = upload.apply_delay(d, 7200)
+        buf = io.StringIO()
+        with (
+            mock.patch.object(upload.time, "time", return_value=1_000_006.0),
+            contextlib.redirect_stdout(buf),
+        ):
+            upload.report_delay(dtime)
+        self.assertEqual(d.dtime, dtime, "报数不该改稿件的定时")
+        self.assertIn("剩 7194 秒", buf.getvalue())
+
+    def test_report_delay_ignores_immediate(self):
+        """0 = 立即发布,提交前不该报定时余量。"""
+        import contextlib
+        import io
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            upload.report_delay(0)
+        self.assertEqual(out.getvalue(), "", "立即发布不该有定时提示")
+
 
 class UploadPrefixTest(unittest.TestCase):
     """标题前缀必须落到 .env(页面标着「保存后长期有效」),只改运行时变量会重启即丢。"""
 
     def test_save_prefix_persists(self):
-        import tempfile
         from pathlib import Path
         from unittest import mock
 
         from jpsub import settings
 
-        tmp = Path(tempfile.mkdtemp(prefix="uprefix-"))
+        tmp = Path(harness.scratch(prefix="uprefix-"))
         env = tmp / ".env"
         env.write_text(
             'UPLOAD_PREFIX = ""  # 投稿标题前缀\nOTHER = "keep"\n', encoding="utf-8"
@@ -109,10 +144,9 @@ class BuildMetaTest(unittest.TestCase):
     标签字段(投稿 tag)仍单独取自 info 标签行。"""
 
     def _work(self, tags_line: str) -> object:
-        import tempfile
         from pathlib import Path
 
-        work = Path(tempfile.mkdtemp(prefix="upmeta-"))
+        work = Path(harness.scratch(prefix="upmeta-"))
         text = (
             "https://www.nicovideo.jp/watch/sm9\n"
             "原标题:测试标题\n"
@@ -154,10 +188,9 @@ class PickVideoTest(unittest.TestCase):
     只在显式指定时才投。"""
 
     def _work(self, names: list[str]):
-        import tempfile
         from pathlib import Path
 
-        work = Path(tempfile.mkdtemp(prefix="uppick-"))
+        work = Path(harness.scratch(prefix="uppick-"))
         for n in names:
             (work / n).write_bytes(b"x")
         return work
@@ -202,10 +235,9 @@ class PickVideoTest(unittest.TestCase):
     def test_default_keeps_same_name_preference(self):
         """原视频回退沿用 WorkDir.video():优先与目录同名,再按扩展名顺序。"""
         import shutil
-        import tempfile
         from pathlib import Path
 
-        root = Path(tempfile.mkdtemp(prefix="uppick-"))
+        root = Path(harness.scratch(prefix="uppick-"))
         work = root / "b"
         work.mkdir()
         (work / "b.mp4").write_bytes(b"x")

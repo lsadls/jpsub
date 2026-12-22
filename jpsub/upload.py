@@ -115,7 +115,10 @@ def save_prefix(text: str) -> Path:
     return p
 
 
-# B 站 定时发布可选范围(创作中心稿件编辑页原文:最早 ≥5 分钟 / 最晚 ≤15 天)
+# 定时发布可选范围照创作中心投稿页原文:最早 ≥5 分钟 / 最晚 ≤15 天。
+# 旧提交接口 `/x/vu/web/add` 卡的是「发布时间离当前时间必须≥2小时且≤15天」(接口 message
+# 原文,2026-12-13 实测);页面写着 5 分钟,因为页面走 v3 —— 本仓库提交也已改 v3
+# (`jpsub/bili.py` 的 submit_web)。这里只按范围给提示、不拦,真正的判定权交给接口。
 DELAY_MIN = 5 * 60
 DELAY_MAX = 15 * 86400
 
@@ -125,8 +128,8 @@ def apply_delay(data: Data, delay: int) -> int:
 
     直接赋值,不走 `bili.Data.delay_time`:后者只在 `dtime - now > 7200` 时生效、否则
     **静默丢弃**,于是 `--delay 3600` 会立即发布且毫无提示(2026-12-12 那次投稿即此)。
-    B 站 创作中心页面写明可选时间范围是「最早 ≥5 分钟、最晚 ≤15 天」,所以这里不设
-    门槛(只对过短/过长打提示),传上去之后由 `remote_dtime` 回读确认是否真的排上。
+    这里不设门槛(只对越界打提示),提交前由 `report_delay` 打出距提交的实测秒数,
+    传上去之后由 `remote_dtime` 回读确认是否真的排上。
     """
     delay = int(delay or 0)
     if delay <= 0:
@@ -134,12 +137,27 @@ def apply_delay(data: Data, delay: int) -> int:
     data.dtime = int(time.time()) + delay
     if not DELAY_MIN <= delay <= DELAY_MAX:
         print(
-            f"提示:B 站 定时可选范围是 5 分钟 ~ 15 天,{delay} 秒超出范围:"
+            f"提示:定时可选范围是 5 分钟 ~ 15 天,{delay} 秒超出范围:"
             "可能被按立即发布处理,也可能被接口拒绝(那时投稿按失败处理,"
             "要立即发布请填 0)"
         )
     print(f"定时发布:{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(data.dtime))}")
     return int(data.dtime)
+
+
+def report_delay(dtime: int) -> None:
+    """提交前把「定时距提交还剩多少秒」打出来,给拒稿后的排查留一条实测线索。
+
+    `apply_delay` 的基准是开传时刻,而投出去的是提交那一刻:上传、线路探测、封面上传
+    一起能吃掉几秒到几十秒。B 站 提交接口对定时的真实下限没有公开文档,这里只报数,
+    不改用户选的时间(余量多寡由人看输出判断,不在此臆断门槛)。
+    """
+    if not dtime:
+        return
+    left = dtime - int(time.time())
+    print(
+        f"定时距提交剩 {left} 秒(定于 {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(dtime))})"
+    )
 
 
 def remote_dtime(aid: int | str) -> int | None:
@@ -190,7 +208,7 @@ def check_delay(aid: int | str, delay: int) -> None:
     if got:
         return
     why = (
-        f"本次 {delay} 秒在 B 站 可选范围(5 分钟 ~ 15 天)之外"
+        f"本次 {delay} 秒在定时可选范围(5 分钟 ~ 15 天)之外"
         if not DELAY_MIN <= int(delay) <= DELAY_MAX
         else "本次秒数在 B 站 可选范围内,但接口没接受"
     )
@@ -272,7 +290,7 @@ def _pick_rank(path: Path) -> int:
     """默认投稿优先序:0 = 纯打码版(旧行为里唯一会被自动选中的产物),1 = 原视频,2 = 其它产物。
 
     烧录/切片/打码+烧录版一律排最后:它们是否带字幕、带打码由用户自己判断,只在
-    `--video`/下拉显式选中时才投(见 docs/upload.md)。
+    `--video`/下拉显式选中时才投(见 docs/learn/18-投稿.md)。
     """
     parts = _product_parts(path)
     if parts == [".masked"]:
@@ -431,6 +449,7 @@ def upload(
                 data.cover = bili.cover_up(str(cover)).replace("http:", "")
             except Exception as e:  # noqa: BLE001  封面失败不影响投稿
                 print(f"封面上传失败(忽略):{e}")
+        report_delay(dtime)  # 上传耗时吃掉多少余量,提交前报实测秒数
         ret = bili.submit("web")
     if ret.get("code") != 0:
         raise SystemExit(f"投稿提交失败:{ret}")

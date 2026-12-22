@@ -1,11 +1,12 @@
-"""译文调整系统:浏览器编辑 segments.json(改译文/删字幕/新增字幕),保存后可直接生成 ASS。
+"""译文调整系统:浏览器编辑 .jpsub/screens.json(改译文/删字幕/新增字幕),保存后可直接生成 ASS。
 
 用法:`jpsub edit <工作目录或视频>`,模仿打码选取器的交互:
 - 左侧为可播放视频(/video 走 Range 流式),下方联动精细时间轴(色块=每条字幕起止,可横向拖动扫动/点块跳转),空格播放/暂停;
-- 每行 = 一条字幕(时间轴 + 日文原文 + 中文译文),改动即写回 segments.json;
-- 译文置空/删除行 = 删除该条字幕;`[[未译]]` 行橙色提示;
+- 每行 = 一条字幕(时间轴 + 日文原文 + 中文译文),改动即写回 screens.json 的子项;
+- 译文置空/删除行 = 删除该条字幕;`[[原句]]` 占位行橙色提示;
 - 可新增字幕(时间轴+文本);时间轴输入兼容 mm:ss / 秒数,保存时统一为军方时间键;
-- 「还原改动」从 OCR 原始备份 segments.orig.json 一键恢复;
+- 长文折叠按屏显示,拆没拆句看屏结构(屏拆出多个子项即拆过句);
+- 「还原改动」选中历史备份即还原到该备份,不选则还原到识别基线(还原前先备份当前);
 - 「生成字幕」按钮等价于 `jpsub render <工作目录>`;
 - 「字幕样式」组设置文字颜色/描边颜色/描边宽度/位置,改动即存工作目录
   `.jpsub/style.json`,生成字幕、烧录、主页烧录与命令行 render 共用。
@@ -22,10 +23,10 @@ from .frames import video_duration
 
 
 def _read_rows(work: Path) -> list[dict]:
-    """读 segments.json 为行列表,按时间排序;未译段显示占位标记。
+    """读 .jpsub/screens.json 的子项为行列表,按时间排序;未译段显示占位标记。
     另附 sents(长文切句+缓存单句译文),供页面勾「长文」时展开显示。"""
     wd = workdir.WorkDir.at(work)
-    segs = handoff.read_segments(wd.segments)
+    segs = handoff.read_segments(wd.screens)
     cache = None
     cp = wd.cache
     if cp.exists():
@@ -35,20 +36,20 @@ def _read_rows(work: Path) -> list[dict]:
     rows = []
     for s in segs:
         src = s.text or ""
-        parts = handoff.split_sents(src)
+        parts = handoff.merge_short_sents(handoff.split_sents(src))
         sents = (
             [{"s": p, "t": cache.get(p) or ""} for p in parts]
             if cache is not None and len(parts) > 1
             else []
         )
+        unt = not s.tr or handoff.is_bad_tr(s.tr, src)
         rows.append(
             {
                 "start": s.start,
                 "end": s.end,
                 "src": src,
-                "text": s.tr or ""
-                if s.tr and not handoff.is_untranslated(s.tr)
-                else handoff.UNTRANSLATED_MARK,
+                "unt": unt,  # 未译/占位:页面据此标橙,不再靠比对固定标记文本
+                "text": handoff.orig_mark(src) if unt else (s.tr or ""),
                 "bad": bool(
                     s.tr and handoff.is_junk_tr(s.tr)
                 ),  # 混入拒绝语:显示原文但标橙,续翻会重翻
@@ -62,8 +63,8 @@ def _read_rows(work: Path) -> list[dict]:
 def _save_rows(
     work: Path, rows: list[dict], name: str = "", *, backup: bool = True
 ) -> int:
-    """行列表写回 segments.json:译文置空/删除行 = 删除该字幕;
-    译文为占位标记 = 保持未译。新增行(src 为空)文本即译文。
+    """行列表写回 screens.json(按屏重叠归回旧屏):译文置空/删除行 = 删除该字幕;
+    译文为空或占位标记([[原句]]) = 保持未译。新增行(src 为空)文本即译文。
     backup=False 用于自动保存:只落盘,不建备份。"""
     from .segment import Segment
 
@@ -85,7 +86,7 @@ def _save_rows(
             end = start + 0.05
         src = str(r.get("src", "")).strip()
         t = str(r.get("text", "")).strip()  # 保留换行,渲染 ASS 时转 \N
-        if t == handoff.UNTRANSLATED_MARK:
+        if handoff.is_untranslated(t):
             segs.append(Segment(start, end, src, tr=None))  # 保持未译
             continue
         if not t:
@@ -94,33 +95,23 @@ def _save_rows(
         # 原文=译文,原文被污染后翻译/校对都当它有日文原文。
         segs.append(Segment(start, end, src, tr=t))
         # 长文拆分句:译文进缓存,长文续翻直接复用。页面展开态会自动保存,
-        # 没句译文的行 text 就是 [[未译]] 占位——占位不是译文,绝不能进缓存。
-        if (
-            r.get("long")
-            and src
-            and not handoff.is_untranslated(t)
-            and not handoff.is_bad_tr(t)
-        ):
+        # 没句译文的行 text 就是 [[原句]] 占位——占位不是译文,绝不能进缓存。
+        if r.get("long") and src and not handoff.is_bad_tr(t, src):
             from .cache import TranslationCache
 
             cache = cache or TranslationCache(wd.cache)
             cache.put(src, t)
     if bad and not segs:
         # 一行都没解析出来:多半是请求体被截断/老版本页面。此时落盘等于清空
-        # segments.json,直接报错让前端提示,不要拿空列表覆盖用户数据。
+        # screens.json,直接报错让前端提示,不要拿空列表覆盖用户数据。
         raise ValueError(f"{bad} 行时间无法解析,未保存")
     segs.sort(key=lambda s: s.start)
     if cache is not None:
         cache.save()
-    sp = wd.segments
+    sp = wd.screens
     if backup:
         wd.backup(sp, name=name)  # 覆盖前备份(自动保存不建)
-    handoff.write_segments(
-        segs,
-        sp,
-        comment=handoff.read_meta(sp).get("comment"),
-        long=handoff.read_meta(sp).get("long"),
-    )
+    handoff.write_segments(segs, sp)
     return len(segs)
 
 
@@ -271,12 +262,13 @@ def _h_boot(req: webapp.Request) -> None:
             {k: r[k] for k in ("start", "end", "src", "text", "sents")}
             for r in p.rows()
         ]
-    except Exception as e:  # noqa: BLE001  segments.json 半截/手改坏
+        screens = handoff.read_screens(p.work.screens)
+    except Exception as e:  # noqa: BLE001  screens.json 半截/手改坏
         req.send_json(
             {
                 "ok": False,
                 "err": webapp.data_error(
-                    "segments.json", e, hint="可从工作目录的 .jpsub/backup/ 恢复"
+                    "screens.json", e, hint="可从工作目录的 .jpsub/backup/ 恢复"
                 ),
             }
         )
@@ -291,25 +283,26 @@ def _h_boot(req: webapp.Request) -> None:
                 0.1, float(getattr(settings, "EDIT_PLAYBACK_RATE", 1.0) or 1.0)
             ),
             "rows": rows,
+            "screens": [{"start": sc.start, "end": sc.end} for sc in screens],
             "style": ass.read_style(p.work.root),
             "styleDefault": ass.default_style(),
-            "long": bool(handoff.read_meta(p.work.segments).get("long")),
+            "long": handoff.is_split(screens),  # 拆没拆句看屏结构
             "title": p.work.name,
         }
     )
 
 
 def _h_backups(req: webapp.Request) -> None:
-    names = req.app.work.backup_names("segments.json")
+    names = req.app.work.backup_names("screens.json")
     req.send_json({"ok": True, "names": names})
 
 
 def _h_index(req: webapp.Request) -> None:
     try:
-        req.app.rows()  # 坏的 segments.json 要在渲染时就暴露,而不是让页面拿到空列表
+        req.app.rows()  # 坏的 screens.json 要在渲染时就暴露,而不是让页面拿到空列表
         req.page(_render_page(req.app))
-    except Exception as e:  # noqa: BLE001  segments.json 半截/手改坏
-        req.page(webapp.broken_page(req.app.work.segments, e, kind="segments"))
+    except Exception as e:  # noqa: BLE001  screens.json 半截/手改坏
+        req.page(webapp.broken_page(req.app.work.screens, e, kind="segments"))
 
 
 def _h_video(req: webapp.Request) -> None:
@@ -339,7 +332,7 @@ def _h_save(req: webapp.Request) -> None:
     try:
         data = req.json()
         rows = data["rows"]
-        # 翻译线程在写同一份 segments.json:此时的保存一定互相覆盖,直接拒绝并说明
+        # 翻译线程在写同一份 screens.json:此时的保存一定互相覆盖,直接拒绝并说明
         if req.app.tr_busy:
             req.send_json(
                 {
@@ -388,7 +381,7 @@ def _h_translate(req: webapp.Request) -> None:
         force=bool(b.get("force")),
     )
     # tr_busy 由 _tr_worker 置位,线程真正跑起来前的窗口期能挤进第二个请求,
-    # 双击「续翻」就会有两个 translate 并发写 cache.json/segments.json
+    # 双击「续翻」就会有两个 translate 并发写 cache.json/screens.json
     with req.app.tr_lock:
         if req.app.tr_busy:
             req.send_json({"ok": False, "err": "已有翻译任务在进行"})
@@ -437,23 +430,16 @@ def _h_restore(req: webapp.Request) -> None:
             name = str(req.json().get("name", "") or "").strip()
         except ValueError:  # 非法 JSON 视为未指定备份(与改动前一致)
             name = ""
+        wd = req.app.work
         if name:
-            from .segment import Segment as _Seg
-
-            src = req.app.work.backup_src(name, "segments.json")
-
-            segs = handoff.read_segments(src)
-            cur = req.app.work.segments
-            req.app.work.backup(cur)  # 还原前备份当前状态
-            handoff.write_segments(
-                [_Seg(s.start, s.end, s.text, s.tr) for s in segs],
-                cur,
-                comment=handoff.read_meta(cur).get("comment"),
-                long=handoff.read_meta(cur).get("long"),
-            )
-            n = len(segs)
+            src = wd.backup_src(name, "screens.json")
+            screens = handoff.read_screens(src)
+            wd.backup(wd.screens)  # 还原前备份当前状态
+            handoff.write_screens(screens, wd.screens)
+            n = len(handoff.flatten(screens))
         else:
-            n = req.app.work.restore_from_orig()
+            wd.backup(wd.screens)  # 还原前备份当前状态
+            n = wd.restore_baseline()
         req.send_json({"ok": True, "n": n})
     except FileNotFoundError as e:
         req.send_json({"ok": False, "err": webapp.short_err(e)})
@@ -499,7 +485,7 @@ class _Editor:
         self.video = _find_video(work)
         self.duration = video_duration(self.video) if self.video else 0.0
         # 保存/翻译互斥:ThreadingHTTPServer 下 /save 每次一条线程,自动保存与手点
-        # 保存、翻译线程写 segments.json 都会撞车(整份覆盖,后写者赢)
+        # 保存、翻译线程写 screens.json 都会撞车(整份覆盖,后写者赢)
         self.save_lock = threading.Lock()
         self.tr_lock = threading.Lock()
         self.tr_busy = False  # 翻译任务进行中标记
@@ -577,7 +563,10 @@ def editor(target: Path) -> None:
         target = workdir.WorkDir.of(target).root
     if not target.is_dir():
         raise SystemExit(f"错误:工作目录不存在:{target}")
-    if not workdir.WorkDir.at(target).segments.exists():
-        raise SystemExit(f"错误:{target} 里没有 segments.json,先运行 extract")
+    # 旧工作目录只有 segments.json:read_screens 会一次性迁移成 screens.json
+    try:
+        workdir.WorkDir.at(target).read_screens()
+    except FileNotFoundError:
+        raise SystemExit(f"错误:{target} 里没有 screens.json,先运行 extract")
     e = _Editor(target)
     webapp.serve(e.app, "译文调整器:{url}(浏览器未自动打开时手动访问;关闭页面即退出)")

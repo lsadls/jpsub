@@ -3,7 +3,7 @@
 来源:github.com/biliup/biliup  biliup/plugins/bili_webup.py
 版本:1.2.9  作者 ForgQi  许可证:MIT
 上游文件 sha256:437aa49650c9205dd54dae9a161642bfe5e84f931a77c2550f8a0874feefd15d
-裁剪清单与上游同步流程:见 docs/bili.md;拉取上游并生成差异报告:tools/sync_biliup.py
+裁剪清单与上游同步流程:见 docs/bili-maintenance.md;拉取上游并生成差异报告:tools/sync_biliup.py
 
 保留(本仓库投稿路径实际用到):
   - Data:稿件元信息容器
@@ -39,10 +39,19 @@ logger = logging.getLogger('jpsub')
 
 
 def _safe_response_status(response):
-    """Return only fixed, non-credential status fields for logging."""
+    """Return only fixed, non-credential status fields for logging.
+
+    jpsub 改写(上游只留 code/OK):B 站 把拒稿原因只写在 `message` 里,丢掉它就只能看到
+    "code 21173" 这样的编号,无从判断是定时、标签还是分区(2026-12-13 sm39570116 即此)。
+    message 是接口文案,不含 cookie 或 token;压平空白并截断后原样带上,报错与日志直接说清原因。
+    """
     if not isinstance(response, dict):
         return {"type": type(response).__name__}
-    return {key: response[key] for key in ("code", "OK") if key in response}
+    out = {key: response[key] for key in ("code", "OK") if key in response}
+    message = response.get("message")
+    if isinstance(message, str) and message.strip():
+        out["message"] = " ".join(message.split())[:200]
+    return out
 
 
 class BiliBili:
@@ -326,12 +335,21 @@ class BiliBili:
         return ret
 
     def submit_web(self):
-        logger.info('使用网页端api提交')
+        """提交稿件:jpsub 改写,改打新版 `/x/vu/web/add/v3`(上游 1.2.9 用 `/x/vu/web/add`)。
+
+        旧接口把定时下限卡在「距提交 ≥2 小时」(实测 message:「发布时间离当前时间必须≥2小时
+        且≤15天」),而创作中心投稿页对同一开关写的是「最早 ≥5 分钟」——页面走的就是 v3。
+        v3 要显式带毫秒时间戳 `t`,payload 与旧接口同为稿件字段(upos 的 filename 在
+        `videos[]` 里,`upload_file` 已填),接口见上游新版 Rust 的 `submit_by_web`。
+        """
+        logger.info('使用网页端api提交(v3)')
         post_data = asdict(self.video)
         if post_data.get('tid_v2') is None:
             post_data.pop('tid_v2', None)
-        return self.__session.post(f'https://member.bilibili.com/x/vu/web/add?csrf={self.__bili_jct}', timeout=5,
-                                   json=post_data).json()
+        return self.__session.post(
+            'https://member.bilibili.com/x/vu/web/add/v3',
+            params={'t': int(time.time() * 1000), 'csrf': self.__bili_jct},
+            timeout=15, json=post_data).json()
 
     def cover_up(self, img: str):
         """

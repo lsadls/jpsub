@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import shutil
 import sys
-import tempfile
 import threading
 import time
 import urllib.request
@@ -19,6 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import harness
 import webkit
 
 sys.path.insert(0, str(ROOT))
@@ -94,7 +94,9 @@ class Picker:
             mask_mod.video_size = self._real_size
             mask_mod.video_duration = self._real_dur
         self.addr = f"http://127.0.0.1:{self.p.srv.server_address[1]}"
-        self._t = threading.Thread(target=self.p.srv.serve_forever, daemon=True)
+        self._t = threading.Thread(
+            target=lambda: self.p.srv.serve_forever(poll_interval=0.05), daemon=True
+        )
         self._t.start()
 
     def close(self) -> None:
@@ -121,7 +123,7 @@ def mask_entry(start: float, x: int = 10) -> object:
 
 
 def check_page() -> None:
-    tmp = Path(tempfile.mkdtemp(prefix="picker-"))
+    tmp = Path(harness.scratch(prefix="picker-"))
     pk = Picker(tmp)
     try:
         status, html = fetch(pk.addr, "/")
@@ -156,7 +158,7 @@ def check_page() -> None:
 
 
 def check_endpoint() -> None:
-    tmp = Path(tempfile.mkdtemp(prefix="picker-"))
+    tmp = Path(harness.scratch(prefix="picker-"))
     pk = Picker(tmp)
     real = pk.mod.deman.detect_masks
     gate = threading.Event()
@@ -239,7 +241,7 @@ def check_sensitive_mode() -> None:
     """sensitive 分支要读回 detect() 写出的文件,不能只看端点。"""
     from jpsub import sensitive as sens
 
-    tmp = Path(tempfile.mkdtemp(prefix="picker-"))
+    tmp = Path(harness.scratch(prefix="picker-"))
     pk = Picker(tmp)
     real = sens.detect
     out = tmp / "maskwork" / ".jpsub" / "masks.sensitive.json"
@@ -274,7 +276,7 @@ def check_sensitive_mode() -> None:
 
 
 def check_incremental() -> None:
-    tmp = Path(tempfile.mkdtemp(prefix="picker-"))
+    tmp = Path(harness.scratch(prefix="picker-"))
     pk = Picker(tmp)
     real = pk.mod.deman.detect_masks
     existing = mask_entry(0.0, x=99)
@@ -323,7 +325,7 @@ def check_incremental() -> None:
 
 
 def check_failure() -> None:
-    tmp = Path(tempfile.mkdtemp(prefix="picker-"))
+    tmp = Path(harness.scratch(prefix="picker-"))
     pk = Picker(tmp)
     real_auto = pk.mod.deman.detect_masks
     try:
@@ -368,7 +370,7 @@ def check_failure() -> None:
 
 
 def check_busy() -> None:
-    tmp = Path(tempfile.mkdtemp(prefix="picker-"))
+    tmp = Path(harness.scratch(prefix="picker-"))
     pk = Picker(tmp)
     real = pk.mod.deman.detect_masks
     gate = threading.Event()
@@ -418,14 +420,14 @@ def check_regression() -> None:
         text=True,
     )
     check("A6 py_compile 全模块", r.returncode == 0, r.stderr[-300:])
+    # 不再嵌套跑别的验收脚本(整跑由 tests/run_all.py 负责,嵌套会重复跑);
+    # 改为证明这些脚本都在 precommit 映射里,改对应模块时一定会跑。
     for script in ("verify_webapp.py", "verify_port_tools.py", "verify_deman_split.py"):
-        r = subprocess.run(
-            [sys.executable, str(ROOT / "tests" / script)],
-            capture_output=True,
-            text=True,
-            cwd=str(ROOT),
+        check(
+            f"A6 {script} 由 precommit 映射驱动",
+            (ROOT / "tests" / script).is_file() and bool(harness.triggers(script)),
+            "脚本不存在或映射缺失",
         )
-        check(f"A6 {script} 通过", r.returncode == 0, (r.stdout + r.stderr)[-300:])
     # 命令行 --auto / --sensitive 分支未改:仍走原函数
     mtext = (ROOT / "jpsub" / "cli.py").read_text(encoding="utf-8")
     check("A6 cli --auto 仍调 deman.detect_masks", "detect_masks" in mtext)
@@ -436,15 +438,15 @@ def check_regression() -> None:
 
 
 def check_docs() -> None:
-    md = (ROOT / "docs" / "mask.md").read_text(encoding="utf-8")
+    md = (ROOT / "archive" / "mask.md").read_text(encoding="utf-8")
     for token in ("自动检测", "自动去人", "敏感词打码"):
-        check(f"A7 docs/mask.md 含 {token}", token in md)
+        check(f"A7 archive/mask.md 含 {token}", token in md)
     check(
-        "A7 docs/mask.md 措辞:不写 masks.json 而非不写盘",
+        "A7 archive/mask.md 措辞:不写 masks.json 而非不写盘",
         "不写 `masks.json`" in md and "检测**不写盘**" not in md,
     )
     check(
-        "A7 docs/mask.md 说明敏感词分支会留 masks.sensitive.json",
+        "A7 archive/mask.md 说明敏感词分支会留 masks.sensitive.json",
         "masks.sensitive.json" in md,
     )
     cl = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")

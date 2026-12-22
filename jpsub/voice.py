@@ -2,7 +2,7 @@
 
 逐帧取 RMS 音量,聚合成小窗口;自适应阈值(默认 Otsu)区分语音与底噪/BGM,
 静音持续 >= min_silence 才算段落间隔,段两侧留 pad 缓冲。产出与 OCR 流水线
-一致的 segments.json(text 留空,由用户在 edit 里填原文)。程序零网络。
+一致的 screens.json(text 留空,由用户在 edit 里填原文)。程序零网络。
 """
 
 from __future__ import annotations

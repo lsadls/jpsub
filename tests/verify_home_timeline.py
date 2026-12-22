@@ -10,10 +10,11 @@ Ctrl+C 时结束;故这里改为验证当前设计(关闭页面不退出),不再
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
+import shutil
 import sys
-import tempfile
 import threading
 import time
 import urllib.error
@@ -22,9 +23,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import harness
 
-# 验收启动的主页会写日志:指到临时目录,别把测试噪音混进项目根 logs/
-os.environ.setdefault("JPSUB_LOG_DIR", tempfile.mkdtemp(prefix="jpsub_logs_"))
+# 验收启动的主页会写日志:强制指到临时目录(外部设的也不行),跑完删掉
+_LOG_DIR = harness.scratch(prefix="jpsub_logs_")
+os.environ["JPSUB_LOG_DIR"] = _LOG_DIR
+atexit.register(shutil.rmtree, _LOG_DIR, ignore_errors=True)
 
 import itertools
 
@@ -132,10 +137,12 @@ def check_page_close_ignored() -> str:
     关页信号现在是 ``POST /quit {"from":"pagehide"}``(主页一律忽略);旧的
     ``/page-close`` 已删除,这里顺带断言它真的不在了。
     """
-    tmp = tempfile.mkdtemp(prefix="jpsub-home-check-")
+    tmp = harness.scratch(prefix="jpsub-home-check-")
     h = home_mod._Home(Path(tmp))
     addr = f"http://127.0.0.1:{h.srv.server_address[1]}"
-    threading.Thread(target=h.srv.serve_forever, daemon=True).start()
+    threading.Thread(
+        target=lambda: h.srv.serve_forever(poll_interval=0.05), daemon=True
+    ).start()
 
     def get(path: str):
         with urllib.request.urlopen(addr + path, timeout=5) as r:
@@ -169,14 +176,14 @@ def check_page_close_ignored() -> str:
 
         # 关闭一个页面:主页忽略 from=pagehide,程序继续服务
         assert post("/quit", {"from": "pagehide"}) == 200, "关页信号被拒"
-        time.sleep(2.6)
+        time.sleep(0.5)
         assert alive(), "关闭页面后主页退出了"
         assert get("/ping?page=p2&t=2")[0] == 200, "关闭页面后心跳异常"
 
         # 连续多次关页信号(多开/刷新场景)同样不退出
         for _ in range(3):
             assert post("/quit", {"from": "pagehide"}) == 200, "关页信号被拒"
-        time.sleep(2.6)
+        time.sleep(0.5)
         assert alive(), "多次页面关闭信号后主页退出了"
 
         # 旧的 /page-close 已删除(统一为 /quit + JSON 来源)
@@ -189,7 +196,9 @@ def check_page_close_ignored() -> str:
             [sys.executable, "-c", "import sys; sys.exit(3)"],
             kind="launch",
         )
-        time.sleep(1.2)
+        end = time.time() + 5
+        while time.time() < end and h.jobs[idx]["st"] != "done":
+            time.sleep(0.05)
         assert alive(), "launch 子进程退出后主页退出了"
         assert h.jobs[idx]["st"] == "done", h.jobs[idx]
         return json.dumps({"jobs": len(h.jobs)})

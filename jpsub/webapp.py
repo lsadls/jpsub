@@ -124,7 +124,7 @@ def broken_page(path, err: Exception, *, kind: str) -> str:
     retry = '<p><a href="/" style="color:#8cf">已修好,重试</a></p>'
     if kind == "segments":
         help_html = """<ol>
-<li>把 <code>.jpsub/backup/</code> 里日期最新的一份 <code>segments.json</code>
+<li>把 <code>.jpsub/backup/</code> 里日期最新的一份 <code>screens.json</code>
 复制成上边这个文件名覆盖它</li>
 <li>没有备份就删掉这个文件,回主页点「OCR」重新识别</li>
 </ol>"""

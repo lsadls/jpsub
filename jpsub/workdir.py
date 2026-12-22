@@ -1,10 +1,10 @@
 """工作目录:`output/<条目>/` 的判定、布局、命名与备份。
 
 工作目录是 jpsub 的产物单位:视频、ASS、`info.txt`、`cover.jpg` 在目录内,
-段落、缓存、打码、样式、备份在 `.jpsub/` 下。关于「什么是工作目录」「哪个
+屏/子项段落、缓存、打码、样式、备份在 `.jpsub/` 下。关于「什么是工作目录」「哪个
 文件放哪里」的知识只在本模块出现,其它模块通过 `WorkDir` 取值,不再各自拼路径。
 
-依赖方向:`workdir` 只依赖标准库与 `handoff`(段落读写)、`utils`(视频扩展名)、
+依赖方向:`workdir` 只依赖标准库与 `handoff`(屏/段落读写)、`utils`(视频扩展名)、
 `settings`(crop 预设);不得 import `cli` / `pipeline` / `home` / `mask` / `edit` /
 `webapp`。
 """
@@ -20,9 +20,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import handoff, settings, utils
+from .segment import Segment
 
 HIDDEN_DIR = ".jpsub"  # 工作目录里收内部文件的隐藏子目录
-ORIG_NAME = "segments.orig.json"  # OCR 原始备份文件名
+SCREENS_NAME = "screens.json"  # 唯一字幕数据文件(屏 + 子项)
 
 # 派生视频的命名后缀(打码/烧录/片段导出):识别原视频时要排除,见 WorkDir.video
 PRODUCT_SUFFIXES = (".masked", ".burned", ".cut")
@@ -76,7 +77,7 @@ class WorkDir:
             or (
                 p / "info.txt"
             ).is_file()  # download 新布局 <标题>_<id>/ 内必有 info.txt
-            or (p / "segments.json").is_file()
+            or (p / SCREENS_NAME).is_file()
         ):
             return cls(p)
         return cls.default(video)
@@ -96,12 +97,12 @@ class WorkDir:
     def is_work(path: Path) -> bool:
         """该目录是否算一个条目(主页列表用)。
 
-        比 `of()` 的判定更宽:除了 `.jpsub/`/`segments.json`/`info.txt`,还认
+        比 `of()` 的判定更宽:除了 `.jpsub/`/`screens.json`/`info.txt`,还认
         `cover.jpg` 与「目录内直接放着视频」的旧布局。
         """
         if not path.is_dir():
             return False
-        if (path / HIDDEN_DIR).is_dir() or (path / "segments.json").is_file():
+        if (path / HIDDEN_DIR).is_dir() or (path / SCREENS_NAME).is_file():
             return True
         if any((path / f).is_file() for f in ("info.txt", "cover.jpg")):
             return True
@@ -136,14 +137,6 @@ class WorkDir:
         return self.root / HIDDEN_DIR
 
     @property
-    def segments(self) -> Path:
-        return self.hidden / "segments.json"
-
-    @property
-    def segments_orig(self) -> Path:
-        return self.hidden / ORIG_NAME
-
-    @property
     def cache(self) -> Path:
         return self.hidden / "cache.json"
 
@@ -163,6 +156,11 @@ class WorkDir:
     def vision_cache(self) -> Path:
         """视觉整读缓存:帧名 -> [原文, 译文](--vision 工作流用)。"""
         return self.hidden / "vision-cache.json"
+
+    @property
+    def screens(self) -> Path:
+        """唯一字幕数据文件:屏自带起止秒与整屏原文,子项是当前字幕条目。"""
+        return self.hidden / SCREENS_NAME
 
     @property
     def crop_file(self) -> Path:
@@ -214,47 +212,43 @@ class WorkDir:
                     return v
         return None
 
-    # ---- 段落 ----
+    # ---- 屏与段落 ----
 
-    def read_segments(self) -> list:
-        return handoff.read_segments(self.segments)
+    def read_screens(self) -> list[handoff.Screen]:
+        """读 screens.json(旧工作目录自动迁移)。"""
+        return handoff.read_screens(self.screens)
 
-    def write_segments(
-        self, segments: list, *, comment: str | None = None, long: bool | None = None
-    ) -> None:
-        handoff.write_segments(segments, self.segments, comment=comment, long=long)
+    def write_screens(self, screens: list[handoff.Screen]) -> None:
+        """写 screens.json(子项按开始时间稳定排序)。"""
+        handoff.write_screens(screens, self.screens)
 
-    def save_orig(self, segments: list) -> Path:
-        """OCR 完成后把原始段落(仅原文,无译文)备份到 segments.orig.json。"""
-        from .segment import Segment
+    def restore_baseline(self) -> int:
+        """回到识别基线,返回还原后的段数。
 
-        self.segments_orig.parent.mkdir(parents=True, exist_ok=True)
-        handoff.write_segments(
-            [Segment(s.start, s.end, s.text) for s in segments],
-            self.segments_orig,
-            comment=None,
-        )
-        return self.segments_orig
-
-    def restore_from_orig(self) -> int:
-        """从原始备份还原 segments.json(文本/译文/增删全回到 OCR 原始状态)。
-
-        返回还原的段数;没有备份文件时抛 FileNotFoundError。
+        有屏 `text` 的屏(OCR 链路)换回整条原文一条并清译文;无 `text` 的屏
+        (视觉整读)保留子项原文、只清译文。调用方负责先备份当前文件。
         """
-        if not self.segments_orig.exists():
-            raise FileNotFoundError(self.segments_orig)
-        segs = handoff.read_segments(self.segments_orig)
-        # comment/long 属于「视频级元信息」,不在 segments.orig.json 里(它是纯 OCR
-        # 结果),还原时必须从当前 segments.json 继承,否则还原后长文开关与视频描述
-        # 一起丢掉,edit 页面与续翻策略会静默改变
-        meta = handoff.read_meta(self.segments) if self.segments.exists() else {}
-        handoff.write_segments(
-            segs,
-            self.segments,
-            comment=meta.get("comment"),
-            long=meta.get("long"),
-        )
-        return len(segs)
+        out: list[handoff.Screen] = []
+        for sc in self.read_screens():
+            if sc.text:
+                out.append(
+                    handoff.Screen(
+                        sc.start,
+                        sc.end,
+                        [Segment(sc.start, sc.end, sc.text)],
+                        text=sc.text,
+                    )
+                )
+            else:
+                out.append(
+                    handoff.Screen(
+                        sc.start,
+                        sc.end,
+                        [Segment(s.start, s.end, s.text) for s in sc.segments],
+                    )
+                )
+        self.write_screens(out)
+        return sum(len(sc.segments) for sc in out)
 
     # ---- 标签与字幕区 ----
 
@@ -345,7 +339,7 @@ class WorkDir:
         """
         name = Path(str(name).strip()).name
         # Path("..").name 仍是 "..":必须额外校验解析后的父目录,否则 backups/..
-        # 就是工作目录本身,能读到当前 segments.json 等
+        # 就是工作目录本身,能读到当前 screens.json 等
         if not name or name in (".", ".."):
             raise FileNotFoundError(f"非法备份名:{name!r}")
         p = self.backups / name

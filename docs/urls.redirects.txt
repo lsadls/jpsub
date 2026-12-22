@@ -1,5 +1,21 @@
 # 离开 URL 清单的页面 → 新 home（永久保留）
 # 格式：旧页面 -> 新页面
+batch.md -> ../archive/batch.md
+bili.md -> ../archive/bili.md
+cli.md -> ../archive/cli.md
+deman.md -> ../archive/deman.md
+edit.md -> ../archive/edit.md
+faq.md -> ../archive/faq.md
+home.md -> ../archive/home.md
+install.md -> ../archive/install.md
+mask.md -> ../archive/mask.md
+perf.md -> ../archive/perf.md
+settings.md -> ../archive/settings.md
+update.md -> ../archive/update.md
+upload.md -> ../archive/upload.md
+vision.md -> ../archive/vision.md
+webapp.md -> ../archive/webapp.md
+workdir.md -> ../archive/workdir.md
 learn.md -> ../AGENTS.md#docs-index
 guides.md -> ../AGENTS.md#docs-index
 reference.md -> ../AGENTS.md#docs-index

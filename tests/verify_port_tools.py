@@ -10,10 +10,12 @@ import os
 import re
 import shutil
 import sys
-import tempfile
 from pathlib import Path
 
-os.environ.setdefault("HOME", tempfile.mkdtemp(prefix="jpsub-verify-"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import harness
+
+os.environ.setdefault("HOME", harness.scratch(prefix="jpsub-verify-"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from jpsub import ai, aiassist, cli, handoff, settings, subtitle
@@ -31,7 +33,7 @@ def check(aid: str, cond: bool, detail: str = "") -> None:
 
 
 def tmpdir() -> Path:
-    return Path(tempfile.mkdtemp(prefix="karou-"))
+    return Path(harness.scratch(prefix="karou-"))
 
 
 # ---------------------------------------------------------------- A1/A22
@@ -468,7 +470,7 @@ def test_env_profile_config() -> None:
     ]
     saved = {k: getattr(settings, k) for k in keys}
     saved_root = settings.program_root
-    tmp = Path(tempfile.mkdtemp(prefix="port-profiles-"))
+    tmp = Path(harness.scratch(prefix="port-profiles-"))
     try:
         for slot, tag in ((1, "a"), (2, "b"), (3, "c")):
             base, key, model = settings.profile_keys(slot)

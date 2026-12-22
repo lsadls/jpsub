@@ -17,20 +17,24 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import os
 import re
 import shutil
 import sys
-import tempfile
 import threading
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import harness
 
-# 验收启动的主页会写日志:指到临时目录,别把测试噪音混进项目根 logs/
-os.environ.setdefault("JPSUB_LOG_DIR", tempfile.mkdtemp(prefix="jpsub_logs_"))
+# 验收启动的主页会写日志:强制指到临时目录(外部设的也不行),跑完删掉
+_LOG_DIR = harness.scratch(prefix="jpsub_logs_")
+os.environ["JPSUB_LOG_DIR"] = _LOG_DIR
+atexit.register(shutil.rmtree, _LOG_DIR, ignore_errors=True)
 
 GOLDEN = ROOT / "tests" / "fixtures" / "webapp_golden"
 WEB = ROOT / "jpsub" / "web"
@@ -203,7 +207,7 @@ def build_edit(tmp: Path):
     work = tmp / "golden_case_sm99999"
     (work / ".jpsub").mkdir(parents=True, exist_ok=True)
     fixture = ROOT / "tests" / "fixtures" / "pipeline_golden"
-    for f in ("segments.json", "cache.json", "style.json"):
+    for f in ("screens.json", "cache.json", "style.json"):
         (work / ".jpsub" / f).write_bytes((fixture / f).read_bytes())
     (work / "info.txt").write_text(
         (fixture / "info.txt").read_text(encoding="utf-8"), encoding="utf-8"
@@ -222,7 +226,9 @@ def srv_of(tool):
 def fetch(tool, path: str) -> tuple[int, str, str]:
     srv = srv_of(tool)
     addr = f"http://127.0.0.1:{srv.server_address[1]}"
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(
+        target=lambda: srv.serve_forever(poll_interval=0.05), daemon=True
+    ).start()
     try:
         with urllib.request.urlopen(addr + path, timeout=20) as r:
             return r.status, r.headers.get("Content-Type", ""), r.read().decode("utf-8")
@@ -281,7 +287,7 @@ def check_rendered() -> None:
     import subprocess
 
     for name, build in BUILDERS.items():
-        tmp = Path(tempfile.mkdtemp(prefix=f"pagejs-{name}-"))
+        tmp = Path(harness.scratch(prefix=f"pagejs-{name}-"))
         try:
             status, ctype, html = fetch(build(tmp), "/")
         finally:
@@ -303,7 +309,7 @@ def check_rendered() -> None:
             check(f"rendered {name} 资源 {ref} 类型正确", want in r_ctype, r_ctype)
             check(f"rendered {name} 资源 {ref} 非空", bool(body.strip()))
             if ref.endswith(".js"):
-                fp = Path(tempfile.mkdtemp(prefix="pagejs-src-")) / f"{name}.js"
+                fp = Path(harness.scratch(prefix="pagejs-src-")) / f"{name}.js"
                 fp.write_text(body, encoding="utf-8")
                 r = subprocess.run(
                     [node, "--check", str(fp)],
