@@ -4,7 +4,8 @@
 这是唯一的整跑入口:各 verify_*.py 不再互相嵌套调用(同一脚本会被跑好几遍)。
 临时目录也由这里统一管辖:子进程的 TMPDIR 指到本次跑批的目录,退出时整棵删掉,
 脚本自己漏删临时目录也不会攒垃圾。
-不跑 tests/smoke_upload_cli.py:投稿 smoke 按 AGENTS 手动跑。
+不跑 tests/smoke_upload_cli.py:端到端 smoke(起子进程走 CLI 入口),按 AGENTS
+在改投稿代码时手动跑(进程内已三重隔离,不会真实投稿)。
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ PY = sys.executable
 sys.path.insert(0, str(TESTS))
 import harness
 
-SKIP = "tests/smoke_upload_cli.py"  # 会真的向 B 站投稿,按 AGENTS 手动跑
+SKIP = "tests/smoke_upload_cli.py"  # 端到端 smoke(子进程),按 AGENTS 手动跑
 
 
 def main() -> int:
@@ -56,7 +57,7 @@ def main() -> int:
         f"\n{len(rows)} 个脚本,通过 {len(rows) - len(failed)},"
         f"失败 {len(failed)},共 {total:.1f}s"
     )
-    print(f"未跑:{SKIP}(会真的投稿,按 AGENTS 手动跑)")
+    print(f"未跑:{SKIP}(端到端 smoke,按 AGENTS 手动跑)")
     if failed:
         print("  失败:" + "、".join(failed))
     return 1 if failed else 0
