@@ -40,9 +40,11 @@ _ALIGN_ROUNDS = 4  # 语速比例 c 的自估迭代轮数
 _ALIGN_CAP = 1.5  # 单条匹配代价封顶,避免离群时长主导 DP
 _ALIGN_SPAN_MAX = 4  # 一个分句最多跨几个相邻语段(1:k 匹配)
 _ALIGN_SPAN_PEN = 0.15  # 1:k 每多跨一个语段的代价:跨掉的是停顿,别跨太远
+_ALIGN_GAP_PEN = 0.12  # 1:k 跨进语段间停顿的代价(每秒):别把长静音吞进一句里
 _ALIGN_SPEECH_FLOOR = 0.25  # 匹配到的真实语音时长下限 = 此比例 x 文本预期时长(c x mora)
 _ALIGN_DROP = 2.0  # 丢弃一个分句的代价:必须 > _ALIGN_CAP,否则长句宁丢不配
 _ALIGN_DUR_RATIO = 0.5  # 子项时长下限 = 此比例 x 文本预期时长(c x mora)
+_ALIGN_BLIP = 0.1  # 短于此秒数的语段是底噪碎音(不到一个 mora),收尾时丢了不算损失
 _ALIGN_PAD = 0.2  # 对齐后子项前后各留的余量(秒):字幕别卡着语音边起落
 
 
@@ -347,7 +349,12 @@ def solve(
                 for k in range(1, min(_ALIGN_SPAN_MAX, m - j) + 1):
                     dk = ut[j + k - 1][1] - ut[j][0]
                     sp = sum(ut[j + r][1] - ut[j + r][0] for r in range(k))
-                    cc = v + cost(dk, cw[i], sp, i) + _ALIGN_SPAN_PEN * (k - 1)
+                    cc = (
+                        v
+                        + cost(dk, cw[i], sp, i)
+                        + _ALIGN_SPAN_PEN * (k - 1)
+                        + _ALIGN_GAP_PEN * (dk - sp)
+                    )
                     if cc < dp[i + 1][j + k]:
                         dp[i + 1][j + k] = cc
                         bk[i + 1][j + k] = ("1:k", i, j, k)
@@ -365,7 +372,19 @@ def solve(
                         if cc < dp[i + 2][j + 1]:
                             dp[i + 2][j + 1] = cc
                             bk[i + 2][j + 1] = ("2:1", i, j)
-    bj = min(range(m + 1), key=lambda j: dp[n][j])
+    # 收尾不免费丢语段:DP 里丢语段已按 drop_u 的 1.0 计价,原先只取 min over j
+    # 等于把剩余语段白丢——最后一句只配前半段、后面整段真实语音没人认领,
+    # 前面的分句被挤得整体错位一位(实测 21 屏)。尾部的底噪碎音(< _ALIGN_BLIP
+    # 秒)例外:不到一个 mora,丢了不算损失,否则最后一句会把 23 毫秒碎音也吞进去。
+    bj = min(
+        range(m + 1),
+        key=lambda j: (
+            dp[n][j]
+            + sum(
+                0.0 if ut[r][1] - ut[r][0] < _ALIGN_BLIP else 1.0 for r in range(j, m)
+            )
+        ),
+    )
     i, j = n, bj
     ops = []
     while i or j:
