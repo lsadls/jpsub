@@ -37,6 +37,7 @@ niconico 日语视频 → 中文字幕工具（在线 OCR + AI 翻译 + ASS/必�
 - 用 `.venv/bin/python`；`numpy` 可选，缺它时 `tests/verify_deman_split.py` 报错、`tests/verify_deman.py` 自己 skip，都不算回归（`precommit` 与 `run_all` 按 `OPTIONAL_DEPS` 跳过）。
 - 全量整跑 `.venv/bin/python tests/run_all.py`（逐脚本耗时；脚本之间不再互相嵌套跑）；按主题 `tests/verify_*.py`；投稿改动加跑 `verify_bili_vendor`、`verify_bili_parity`、`verify_upload_local`、`smoke_upload_cli`。
 - 改完就 `git commit`；钩子 `tools/precommit.py` 自动跑 ruff 与映射验收，不绕过，到 `[pre-commit] ok`。
+- 已跑 `tests/run_all.py` 再提交：`JPSUB_SKIP_TESTS=1 git commit`（跳过重复验收，ruff 照跑）；`--no-verify` 全跳，仅应急。
 
 ## Docs Index
 
