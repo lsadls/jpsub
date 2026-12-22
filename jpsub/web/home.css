@@ -22,6 +22,13 @@
 .step>.body>.st{display:block;margin-bottom:2px}
 #grid .sec{margin-top:6px}
 #grid .row{margin-top:6px}
+/* ① 首行:折行与否看 flex-basis 之和(flex 收缩在折行判定之后才发生),
+   所以 #url 用 basis 0、两个下拉 basis 92 可缩到 52、#locline basis 0 可缩到 0——
+   窗口宽一点就自动一行,真挤不下才折行,不会留着一大片空白折行 */
+#wf,#long{flex:0 1 72px;min-width:52px}
+#url{flex:1 1 0;min-width:48px}
+#locline{flex:1 1 0;min-width:0}
+.sec.tight{gap:4px 4px}
 .sec.danger{border:1px solid #5a2f2f;border-radius:6px;padding:5px 8px;background:rgba(120,40,40,.12)}
 .sec.danger .st{color:var(--danger)}
 details#help{margin-top:12px;color:var(--ink-dim);font-size:13px;line-height:1.9}

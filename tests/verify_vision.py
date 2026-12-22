@@ -305,7 +305,7 @@ def test_read_translate_sequential(tmp: Path) -> None:
         str(got),
     )
     check(
-        "默认 4 张一批:3 帧一次请求带 3 张图",
+        "非长文默认 20 张一批:3 帧一次请求带 3 张图",
         [c["images"] for c in calls] == [3],
         str([c["images"] for c in calls]),
     )
@@ -330,7 +330,7 @@ def test_batches_share_one_conversation(tmp: Path) -> None:
     chat, calls = _fake_chat([1], ["\n\n".join([one] * 4), "\n\n".join([one] * 2)])
     batches: list[dict] = []
     got = vision.read_translate(
-        paths, {}, quiet=True, chat=chat, on_batch=batches.append
+        paths, {}, quiet=True, chat=chat, on_batch=batches.append, long=True
     )
     check("跨批仍是一个对话(6 帧 4+2 两次请求)", len(calls) == 2, str(len(calls)))
     check(
@@ -353,6 +353,45 @@ def test_batches_share_one_conversation(tmp: Path) -> None:
     )
 
 
+def test_batch_size_by_long(tmp: Path) -> None:
+    """每批图数按长文三态选:非长文 20 张(一屏一句、输出短),长文 4 张(一屏多句)。"""
+    one = "原: あ\n译: 啊"
+    paths = make_frames(tmp, 20)
+    chat, calls = _fake_chat([1], ["\n\n".join([one] * 20)])
+    got = vision.read_translate(paths, {}, quiet=True, chat=chat)
+    check(
+        "非长文 20 帧一次请求带 20 张图",
+        [c["images"] for c in calls] == [20],
+        str([c["images"] for c in calls]),
+    )
+    check("非长文 20 帧全回填", sorted(got) == list(range(20)), str(sorted(got)))
+    check(
+        "20 张一批的输出上限封顶 VISION_OUTPUT_TOKENS_MAX",
+        calls[0]["max_tokens"] == settings.VISION_OUTPUT_TOKENS_MAX,
+        str(calls[0]["max_tokens"]),
+    )
+    chat, calls = _fake_chat([1], ["\n\n".join([one] * 4)] * 5)
+    got = vision.read_translate(paths, {}, quiet=True, chat=chat, long=True)
+    check(
+        "长文 20 帧按 4 张一批(5 次请求)",
+        [c["images"] for c in calls] == [4] * 5,
+        str([c["images"] for c in calls]),
+    )
+    check("长文 20 帧全回填", sorted(got) == list(range(20)), str(sorted(got)))
+    old_s = settings.VISION_BATCH_IMAGES_SHORT
+    settings.VISION_BATCH_IMAGES_SHORT = 3
+    try:
+        chat, calls = _fake_chat([1], ["\n\n".join([one] * 3)] * 2)
+        vision.read_translate(paths[:6], {}, quiet=True, chat=chat)
+    finally:
+        settings.VISION_BATCH_IMAGES_SHORT = old_s
+    check(
+        "VISION_BATCH_IMAGES_SHORT 可调",
+        [c["images"] for c in calls] == [3, 3],
+        str([c["images"] for c in calls]),
+    )
+
+
 def test_split_retry(tmp: Path) -> None:
     paths = make_frames(tmp, 2)
     bad = "乱答一气"
@@ -361,7 +400,7 @@ def test_split_retry(tmp: Path) -> None:
     old_b = settings.VISION_BATCH_IMAGES
     settings.VISION_BATCH_IMAGES = 1  # 逐帧路径:单帧重试
     try:
-        got = vision.read_translate(paths, {}, quiet=True, chat=chat)
+        got = vision.read_translate(paths, {}, quiet=True, chat=chat, long=True)
     finally:
         settings.VISION_BATCH_IMAGES = old_b
     check(
@@ -441,7 +480,7 @@ def test_history_images_dropped(tmp: Path) -> None:
     settings.VISION_BATCH_IMAGES = 1  # 逐帧发才有跨轮历史可换占位
     settings.VISION_HISTORY_IMAGES = 1
     try:
-        vision.read_translate(paths, {}, quiet=True, chat=chat)
+        vision.read_translate(paths, {}, quiet=True, chat=chat, long=True)
     finally:
         settings.VISION_HISTORY_IMAGES = old_h
         settings.VISION_BATCH_IMAGES = old_b
@@ -462,7 +501,7 @@ def test_history_images_dropped(tmp: Path) -> None:
     settings.VISION_BATCH_IMAGES = 1
     settings.VISION_HISTORY_IMAGES = 0
     try:
-        vision.read_translate(paths, {}, quiet=True, chat=chat)
+        vision.read_translate(paths, {}, quiet=True, chat=chat, long=True)
     finally:
         settings.VISION_HISTORY_IMAGES = old_h
         settings.VISION_BATCH_IMAGES = old_b
@@ -483,7 +522,7 @@ def test_batch_retry_success(tmp: Path) -> None:
     old_b = settings.VISION_BATCH_IMAGES
     settings.VISION_BATCH_IMAGES = 4
     try:
-        got = vision.read_translate(paths, {}, quiet=True, chat=chat)
+        got = vision.read_translate(paths, {}, quiet=True, chat=chat, long=True)
     finally:
         settings.VISION_BATCH_IMAGES = old_b
     check(
@@ -513,7 +552,7 @@ def test_batch_fallback(tmp: Path) -> None:
     old_b = settings.VISION_BATCH_IMAGES
     settings.VISION_BATCH_IMAGES = 4
     try:
-        got = vision.read_translate(paths, {}, quiet=True, chat=chat)
+        got = vision.read_translate(paths, {}, quiet=True, chat=chat, long=True)
     finally:
         settings.VISION_BATCH_IMAGES = old_b
     check(
@@ -960,6 +999,7 @@ def main() -> int:
         for name, fn in (
             ("read", test_read_translate_sequential),
             ("conv", test_batches_share_one_conversation),
+            ("batchlong", test_batch_size_by_long),
             ("split", test_split_retry),
             ("fail", test_single_frame_failure),
             ("conc", test_concurrency),

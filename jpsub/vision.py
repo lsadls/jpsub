@@ -13,7 +13,8 @@
 - 视觉按图像 token 计费,不按张数/次数:0.077MP 小图 ≈ 87 token/张,2.6MP ≈ 2668 token;
 - 5 帧拼一张 640x800 花 597 token,同样 5 帧分 5 张只要 500 token —— 拼图的编号带与
   分隔带纯属白花 token,且拼得越多每帧有效像素越低,小字越糊;
-- 一次请求发一批(默认 4 张,VISION_BATCH_IMAGES):多图共用一轮历史,system 与已读
+- 一次请求发一批(长文 4 张 VISION_BATCH_IMAGES,非长文 20 张 VISION_BATCH_IMAGES_SHORT):
+  一屏多句时输出长、批要小,一屏一句时图多、批可以大。多图共用一轮历史,system 与已读
   历史只发一次;整批校验格式,不合格先不带图重排一次,仍不合格就把这轮往返删掉、
   这一批退回逐帧单发(每帧自己再校验重试),过完这批下一个批照旧整批发。
 故:每帧原图直送,同一对话里按顺序读,需要速度时可开 VISION_CONCURRENCY 个对话,
@@ -439,13 +440,18 @@ class _Reader:
         self.messages.append({"role": "user", "content": content})
         # temperature=0:这一路是「照抄画面」,要的是稳定复现,不是文采
         # 输出上限按本批图数放大:多图一批要输出 N 个块
+        # 封顶 VISION_OUTPUT_TOKENS_MAX:20 张一批时 20×MAX_OUTPUT_TOKENS 会超端点上限
         reply = self.chat(
             self.messages,
             self.cfg,
             quiet=self.quiet,
             timeout=settings.VISION_TIMEOUT,
             temperature=0.0,
-            max_tokens=settings.MAX_OUTPUT_TOKENS * n_images,
+            max_tokens=min(
+                settings.MAX_OUTPUT_TOKENS * n_images, settings.VISION_OUTPUT_TOKENS_MAX
+            )
+            if settings.MAX_OUTPUT_TOKENS
+            else 0,
         )
         self.messages.append({"role": "assistant", "content": reply})
         return reply
@@ -488,7 +494,7 @@ class _Reader:
     def _read_batch(
         self, frames: list[tuple[Path, int]], total: int
     ) -> list[list[tuple[str, str]] | None]:
-        """一批图(≤VISION_BATCH_IMAGES 张)一次请求;整批不合格退回逐帧单发。
+        """一批图(≤ 当前批大小张)一次请求;整批不合格退回逐帧单发。
 
         返回与 frames 等长的列表:每项该帧的句对列表,None=该帧重试仍不合格(跳过)。
         逐帧单发只适用于这一批,过完这批下一个批仍整批发。
@@ -543,6 +549,7 @@ def read_translate(
     src_lang: str | None = None,
     to_lang: str | None = None,
     tags: str | None = None,
+    long: bool = False,
     quiet: bool = False,
     on_batch=None,
     chat=None,
@@ -553,6 +560,9 @@ def read_translate(
     N 段,各自一个对话并行,只提速、不改顺序。on_batch(mapping) 每读完一批回调一次
     (键是 paths 的下标),供上层增量落盘缓存。一帧一屏多句时列表有多项;
     空列表表示这一帧没有字幕(已读过,重跑不用再读)。
+
+    long 决定每批图数:长文模式(一屏多句、输出长)用 VISION_BATCH_IMAGES,
+    非长文模式(一屏一句、输出短)用 VISION_BATCH_IMAGES_SHORT。
     """
     if not paths:
         return {}
@@ -574,7 +584,12 @@ def read_translate(
     def run(idx: int, part: list[Path]) -> None:
         first = idx * size
         reader = _Reader(cfg, system, quiet=quiet, chat=chat)
-        step = max(1, settings.VISION_BATCH_IMAGES)
+        step = max(
+            1,
+            settings.VISION_BATCH_IMAGES
+            if long
+            else settings.VISION_BATCH_IMAGES_SHORT,
+        )
         # 每读完一批就回调,而不是整段读完:中断时已读的不丢
         for s in range(0, len(part), step):
             chunk = part[s : s + step]

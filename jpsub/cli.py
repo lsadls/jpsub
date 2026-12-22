@@ -206,6 +206,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     add_pipeline(e)
     add_api(e)
     add_style(e)
+    add_long(e)
 
     r = sub.add_parser("render", help="用译文生成 ASS")
     r.add_argument("work", type=Path)
@@ -737,6 +738,7 @@ def _extract_request(args) -> pipeline.ExtractRequest:
         model=getattr(args, "model", None),
         prompt_file=str(args.prompt) if getattr(args, "prompt", None) else None,
         glossary=getattr(args, "glossary", None),
+        long=getattr(args, "long", None),
     )
 
 

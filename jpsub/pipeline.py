@@ -65,6 +65,8 @@ class ExtractRequest:
     model: str | None = None
     prompt_file: str | None = None
     glossary: Path | None = None
+    # 长文三态(同 TranslateRequest.long):视觉整读按它选每批图数,None=按 TAG_LONG 判定
+    long: bool | None = None
     quiet: bool = False
     progress: object | None = None  # 可选 OCR 进度回调(done,total),主页任务板用
 
@@ -515,13 +517,15 @@ def vision_segments(
         glossary = load_glossary(work, req.glossary) if work else {}
         if glossary and not quiet:
             print(f"名词对照表:{len(glossary)} 条(整表交给视觉模型)")
+        tags = wd.tags() if wd is not None else ""
         got = _vision.read_translate(
             todo,
             cfg,
             comment=comment,
             glossary=glossary or None,
             prompt_file=req.prompt_file,
-            tags=wd.tags() if wd is not None else None,
+            tags=tags or None,
+            long=long_mode(req, tags, quiet),
             quiet=quiet,
             on_batch=_flush,
         )
@@ -1154,6 +1158,22 @@ def _work_of(work: Path | None, video: Path | None) -> Path:
     raise SystemExit("错误:缺少工作目录,先运行 extract")
 
 
+def long_mode(
+    req: ExtractRequest | TranslateRequest, tags: str, quiet: bool = False
+) -> bool:
+    """长文三态判定:显式 req.long(UI 勾选/--long/--no-long)优先,未指定才按 TAG_LONG 标签自动启用。
+
+    翻译与视觉整读共用:视觉整读按它选每批图数(非长文一屏一句,批可以大)。
+    """
+    flag = req.long
+    if flag is None:
+        hit = next((k for k in settings.TAG_LONG or () if k in tags), None)
+        flag = hit is not None
+        if hit and not quiet:
+            print(f"标签命中 {hit},自动启用长文模式")
+    return bool(flag)
+
+
 def translate(req: TranslateRequest) -> Path:
     """翻译工作目录里的 screens.json:待翻句子发给 AI,译文写回段的 tr 并落盘。"""
     quiet = req.quiet
@@ -1227,14 +1247,8 @@ def translate(req: TranslateRequest) -> Path:
             _expand_and_write()
         return seg_file
     tags = wd.tags()  # 原视频标签:随 system 一次性发给 AI 供参考题材风格
-    # 长文模式:显式 True/False(UI 勾选「长文」、--long/--no-long)优先;只有未指定
-    # (None)时才按 TAG_LONG 标签自动启用——否则勾掉「长文」也会被标签重新打开
-    long_flag = req.long
-    if long_flag is None:
-        hit = next((k for k in settings.TAG_LONG or () if k in tags), None)
-        long_flag = hit is not None
-        if hit and not quiet:
-            print(f"标签命中 {hit},自动启用长文模式")
+    # 长文三态:显式 True/False 优先,未指定才按 TAG_LONG 标签自动启用(见 long_mode)
+    long_flag = long_mode(req, tags, quiet)
     items = [(t, t) for t in texts]  # 键即原文,译文按原文回填各段
     wd.backup(seg_file)  # 翻译结果会写回 screens.json,先备份
     cfg = req.cfg or ai.resolve_config(

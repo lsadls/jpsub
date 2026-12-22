@@ -87,7 +87,13 @@ VISION_QUALITY = 90  # 需要重编码时的 JPEG 质量
 VISION_CONCURRENCY = 1
 VISION_HISTORY_IMAGES = 1  # 对话里保留原图的历史批数(1 批=一条含图消息,即 VISION_BATCH_IMAGES 帧),更早的批换成占位文本省 token
 VISION_BATCH_IMAGES = (
-    4  # 每次请求带几张图(帧)为一批:省历史重发;批不合格自动退回逐帧单发
+    4  # 长文模式每次请求带几张图(帧)为一批:一屏多句输出长;批不合格自动退回逐帧单发
+)
+VISION_BATCH_IMAGES_SHORT = (
+    20  # 非长文模式每批图数:一屏只有一句、输出短,图多就多带几张省历史重发
+)
+VISION_OUTPUT_TOKENS_MAX = (
+    8192  # 按批图数放大的输出上限封顶:20 张×1000 会超过多数端点的 max_tokens 上限
 )
 VISION_TIMEOUT = 180  # 单次请求超时秒数(读图+长输出,比纯文本翻译慢得多)
 VISION_PROMPT_FILE = "prompts/vision.txt"  # 追加在翻译提示词后面的读图提示词
