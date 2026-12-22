@@ -220,6 +220,9 @@ def check_examples() -> None:
 # ---------- 5. Redirects ----------
 def check_redirects() -> None:
     actual = url_entries()
+    if not URL_LIST.exists():
+        errors.append(f"[redirects] 缺 URL 清单 {URL_LIST.name}")
+        return
     if URL_LIST.exists():
         committed = [
             l.strip()
@@ -227,6 +230,9 @@ def check_redirects() -> None:
             if l.strip()
         ]
         gone = set(committed) - set(actual)
+        # 反向差集:新增页面漏写进 URL 清单同样是漏登记
+        for added in sorted(set(actual) - set(committed)):
+            errors.append(f"[redirects] 页面 {added} 未登记进 {URL_LIST.name}")
         redir = DOCS / "urls.redirects.txt"
         mapping = {}
         if redir.exists():

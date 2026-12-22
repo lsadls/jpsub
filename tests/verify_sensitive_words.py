@@ -217,12 +217,15 @@ def check_tracked() -> None:
         text=True,
     )
     tracked = r.returncode == 0
-    if not tracked:
-        # 变更提交前允许未入库,但文件必须存在且能被读到
-        check("A5 sensitive.txt 存在", (ROOT / "sensitive.txt").is_file())
-        ok("A5 sensitive.txt 尚未入库(提交前正常)")
+    listed = r.stdout.strip() == "sensitive.txt"
+    if tracked:
+        check("A5 sensitive.txt 已入库", listed, r.stdout.strip())
     else:
-        check("A5 sensitive.txt 已入库", True)
+        # 变更提交前允许未入库,但文件必须存在(可失败,不再无条件 ok)
+        check(
+            "A5 sensitive.txt 存在(尚未入库,提交前正常)",
+            (ROOT / "sensitive.txt").is_file(),
+        )
 
 
 # ---- A7:定位(切框/锚定/投票) ----
@@ -503,11 +506,16 @@ def check_long_screen_window() -> None:
             handoff.is_split(wd.read_screens())
             and len(handoff.flatten(wd.read_screens())) == 3,
         )
-        check(
-            "A9 没有 OCR 缓存时余量退回 settings.FPS",
-            abs(sensitive._ocr_frame_dur(tmp) - 1.0 / sensitive.settings.FPS) < 1e-9,
-            str(sensitive._ocr_frame_dur(tmp)),
-        )
+        saved_fps = sensitive.settings.FPS
+        sensitive.settings.FPS = 2.0  # 显式固定,不依赖用户 .env 的 FPS
+        try:
+            check(
+                "A9 没有 OCR 缓存时余量退回 settings.FPS",
+                abs(sensitive._ocr_frame_dur(tmp) - 0.5) < 1e-9,
+                str(sensitive._ocr_frame_dur(tmp)),
+            )
+        finally:
+            sensitive.settings.FPS = saved_fps
         wd.ocr_cache.write_text(
             json.dumps({"__meta__": {"geom": {"fps": 1.0}}}, ensure_ascii=False),
             encoding="utf-8",
@@ -527,9 +535,11 @@ def check_long_screen_window() -> None:
             )
         finally:
             sensitive.settings.SENSITIVE_PAD = saved_pad
+        # 默认值断言查源码声明(用户 .env 可覆盖运行时值,不能直接断言运行时)
         check(
-            "A9 .env 的 SENSITIVE_PAD 默认 1.0",
-            sensitive.settings.SENSITIVE_PAD == 1.0,
+            "A9 SENSITIVE_PAD 默认 1.0(settings 声明)",
+            "SENSITIVE_PAD = 1.0" in src("jpsub/settings.py")
+            and sensitive.settings.SENSITIVE_PAD > 0,
             str(sensitive.settings.SENSITIVE_PAD),
         )
         check("A9 命令行 pad 优先于 .env", sensitive._margin(tmp, 2.5) == 2.5)

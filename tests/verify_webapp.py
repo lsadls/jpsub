@@ -1038,7 +1038,7 @@ def check_bili_login() -> None:
                 str(got),
             )
 
-            got = post_json(addr, "/login-cookie", {"cookie": "bili_jct=1"})
+            got = post_json(addr, "/login-cookie", {"cookie": "bili_jct=fake_jct"})
             check(
                 "A5 登录:缺 SESSDATA 被拒",
                 not got.get("ok") and "SESSDATA" in got.get("err", ""),
@@ -1058,7 +1058,7 @@ def check_bili_login() -> None:
                 got = post_json(
                     addr,
                     "/login-cookie",
-                    {"cookie": "SESSDATA=abc; bili_jct=def; DedeUserID=42"},
+                    {"cookie": "SESSDATA=fake_sess; bili_jct=fake_jct; DedeUserID=42"},
                 )
             finally:
                 bili_login.verify = real_verify
@@ -1068,7 +1068,8 @@ def check_bili_login() -> None:
                 got.get("ok")
                 and got.get("uname") == "测试用户"
                 and seen["names"] == ["SESSDATA", "bili_jct", "DedeUserID"]
-                and 'BILI_COOKIE = "SESSDATA=abc; bili_jct=def; DedeUserID=42"' in env
+                and 'BILI_COOKIE = "SESSDATA=fake_sess; bili_jct=fake_jct; DedeUserID=42"'
+                in env
                 and "UPLOAD_TID = 22" in env  # 其余行逐字保留
                 and not (tmp / "data").exists(),
                 f"{got} / env={env[:120]!r}",
@@ -1078,7 +1079,7 @@ def check_bili_login() -> None:
             check(
                 "A5 登录:弹窗能读到 .env 里已存的 cookie",
                 got["ok"]
-                and got["cookie"].startswith("SESSDATA=abc")
+                and got["cookie"].startswith("SESSDATA=fake_sess")
                 and got["path"] == str(tmp / ".env"),
                 str(got)[:120],
             )

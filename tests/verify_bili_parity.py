@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -136,17 +137,24 @@ class FakeAiohttpSession:
 def load_upstream():
     for p in UPSTREAM_CANDIDATES:
         if p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest() == BASELINE_SHA:
-            sys.modules.setdefault(
-                "rsa", types.ModuleType("rsa")
-            )  # 仅密码登录用,桩掉顶层 import
-            spec = importlib.util.spec_from_file_location("_up_bili_webup", p)
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
+            # 仅密码登录用,桩掉顶层 import;加载完就还原,不污染同进程其他测试
+            injected = "rsa" not in sys.modules
+            if injected:
+                sys.modules["rsa"] = types.ModuleType("rsa")
+            try:
+                spec = importlib.util.spec_from_file_location("_up_bili_webup", p)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+            finally:
+                if injected:
+                    sys.modules.pop("rsa", None)
             return mod
     return None
 
 
 UPSTREAM = load_upstream()
+# 仓库内基线 fixture 存在但 sha 不符:基线漂移,必须报错而不是静默跳过
+FIXTURE_PRESENT = (REPO / "tests/fixtures/bili_webup_1.2.9.py").is_file()
 
 PREUPLOAD = {
     "chunk_size": 4,
@@ -189,15 +197,22 @@ def run_flow(mod, video_bytes: bytes):
             with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
                 f.write(video_bytes)
                 path = f.name
-            part = bili.upload_file(path, "bda2", 1)
-            part["title"] = "标题"
-            data.append(part)
             with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as c:
                 cover_path = c.name
-            Image.new("RGB", (32, 20), (10, 20, 30)).save(cover_path, format="JPEG")
-            data.cover = bili.cover_up(cover_path).replace("http:", "")
-            ret = bili.submit("web")
-            assert ret["code"] == 0
+            try:
+                part = bili.upload_file(path, "bda2", 1)
+                part["title"] = "标题"
+                data.append(part)
+                Image.new("RGB", (32, 20), (10, 20, 30)).save(cover_path, format="JPEG")
+                data.cover = bili.cover_up(cover_path).replace("http:", "")
+                ret = bili.submit("web")
+                assert ret["code"] == 0
+            finally:  # 临时视频/封面用完即删,不留垃圾
+                for tmpf in (path, cover_path):
+                    try:
+                        os.unlink(tmpf)
+                    except OSError:
+                        pass
     finally:
         bili_mod.requests.Session = real_session
         bili_mod.aiohttp.ClientSession = real_aio
@@ -223,8 +238,16 @@ def normalize(entry: dict) -> dict:
     return walk(copy.deepcopy(entry))
 
 
-@unittest.skipIf(UPSTREAM is None, "未找到与基线 sha 一致的上游 bili_webup.py")
 class ParityTest(unittest.TestCase):
+    def setUp(self):
+        if UPSTREAM is None and FIXTURE_PRESENT:
+            self.fail(
+                "基线 fixture 存在但 sha256 与 BASELINE_SHA 不符:"
+                "基线已漂移,需同步(见 docs/bili-maintenance.md)"
+            )
+        if UPSTREAM is None:
+            self.skipTest("未找到上游 bili_webup.py 基线")
+
     @staticmethod
     def _local():
         from jpsub import bili

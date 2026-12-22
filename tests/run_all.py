@@ -30,7 +30,10 @@ SKIP = "tests/smoke_upload_cli.py"  # 端到端 smoke(子进程),按 AGENTS 手�
 
 def main() -> int:
     scratch = Path(tempfile.mkdtemp(prefix="jpsub_tests_"))
-    env = dict(os.environ, TMPDIR=str(scratch))
+    # 同时隔离 HOME:子脚本写 $HOME 不得动用户真实家目录
+    home = scratch / "home"
+    home.mkdir()
+    env = dict(os.environ, TMPDIR=str(scratch), HOME=str(home))
     rows: list[tuple[str, float, int]] = []
     try:
         for p in sorted(TESTS.glob("verify_*.py")):

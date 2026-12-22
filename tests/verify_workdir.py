@@ -1048,6 +1048,9 @@ def main() -> int:
         "docs": [check_docs],
         "regression": [check_regression],
     }
+    if only and only not in groups:  # 未知分组不能静默跑 0 项报通过
+        print(f"错误:--only 未知分组 {only!r}(可选:{'、'.join(groups)})")
+        return 2
     for name, fns in groups.items():
         if only and name != only:
             continue

@@ -85,9 +85,10 @@ def main() -> int:
         dbg = _daily(logs, "debug")
         check("dbg 接受字符串", dbg.exists())
         rows = [json.loads(ln) for ln in dbg.read_text(encoding="utf-8").splitlines()]
+        check("debug 有日志行", bool(rows), "debug 日志为空")
         check(
             "debug 每行可解析",
-            all("ts" in r and "run" in r for r in rows),
+            bool(rows) and all("ts" in r and "run" in r for r in rows),
             str(rows[:1]),
         )
         check("run_id 已写入", bool(utils.RUN_ID) and rows[-1]["run"] == utils.RUN_ID)

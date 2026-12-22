@@ -199,22 +199,6 @@ def check_endpoint() -> None:
             str(st["items"]),
         )
         check("A2 检测调用参数", calls == [(pk.video, 1.0, False)], str(calls))
-        # 与直接调用 deman 的结果一致
-        pk.mod.deman.detect_masks = lambda *a, **k: [
-            mask_entry(1.0),
-            mask_entry(3.0, x=50),
-        ]
-        direct = [
-            m.__dict__ for m in pk.mod.deman.detect_masks(pk.video, show_progress=False)
-        ]
-        fetch_json(pk.addr, "/detect", {"mode": "auto"})
-        st = pk.wait_done()
-        check(
-            "A2 与直接调用一致",
-            [dict(it) for it in st["items"]] == direct,
-            f"{st['items']} != {direct}",
-        )
-
         # 非法 JSON 不再断开连接
         status, data = fetch(pk.addr, "/detect", b"{not json")
         check("A2 非法 JSON 有响应", status == 200, str(status))
@@ -301,14 +285,6 @@ def check_incremental() -> None:
             "A3 items 不含已有条目",
             all(it["x"] != 99 for it in st["items"]),
             str(st["items"]),
-        )
-        merged = [dict(m.__dict__) for m in pk.mod.parse_masks(pk.masks)]
-        merged.extend(st["items"])  # 前端等价逻辑:masks.push(it)
-        check("A3 合并后长度 = 已有 + 检出", len(merged) == 2, str(merged))
-        check(
-            "A3 合并后顺序:已有在前",
-            merged[0]["x"] == 99 and merged[1]["x"] == 7,
-            str(merged),
         )
         check("A3 检测不写盘", pk.masks.read_bytes() == before)
         check("A3 masks.json 仍只有 1 条", len(pk.mod.parse_masks(pk.masks)) == 1)

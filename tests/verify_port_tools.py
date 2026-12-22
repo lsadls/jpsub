@@ -210,6 +210,7 @@ def test_echo_detection() -> None:
 def test_echo_blocks_write() -> None:
     import jpsub.settings as st
 
+    saved_batch = st.BATCH_SIZE, st.BATCH_CHAR_TARGET
     st.BATCH_SIZE, st.BATCH_CHAR_TARGET = 2, 99999
 
     def echo(msgs, cfg, **_kw):
@@ -258,12 +259,14 @@ def test_echo_blocks_write() -> None:
         all(v == "译_" + k.split("\n")[0] for k, v in res2.items()),
         "回显批缩小批处理后取到逐句真译文",
     )
+    st.BATCH_SIZE, st.BATCH_CHAR_TARGET = saved_batch
 
 
 # ---------------------------------------------------------------- A11/B4 续翻
 def test_resume_skips_done() -> None:
     import jpsub.settings as st
 
+    saved_batch = st.BATCH_SIZE, st.BATCH_CHAR_TARGET
     st.BATCH_SIZE, st.BATCH_CHAR_TARGET = 5, 99999
     srcs = [f"句{i}" for i in range(10)]
     calls: list[tuple[str, ...]] = []
@@ -315,6 +318,7 @@ def test_resume_skips_done() -> None:
         ai._chat = saved
     sent = [t for c in calls for t in c]
     check("A17", not any(t in ("句0", "句1", "句2") for t in sent), f"重发={sent}")
+    st.BATCH_SIZE, st.BATCH_CHAR_TARGET = saved_batch
 
 
 # ---------------------------------------------------------------- A12/A18 校对
@@ -359,6 +363,8 @@ def test_proofread_keeps_timeline() -> None:
         return "\n".join(f"{i + 1}|改{i + 1}" for i in range(n))
 
     saved = ai._chat
+    env_keys = ("JPSUB_API_BASE", "JPSUB_API_KEY", "JPSUB_MODEL")
+    saved_env = {k: os.environ.get(k) for k in env_keys}
     os.environ["JPSUB_API_BASE"] = "http://mock"
     os.environ["JPSUB_API_KEY"] = "mock-key"
     os.environ["JPSUB_MODEL"] = "mock-model"
@@ -367,14 +373,29 @@ def test_proofread_keeps_timeline() -> None:
         cli._proofread(cli.parse_args(["proofread", "--work", str(work)]))
     finally:
         ai._chat = saved
-        for k in ("JPSUB_API_BASE", "JPSUB_API_KEY", "JPSUB_MODEL"):
-            os.environ.pop(k, None)
+        for k, v in saved_env.items():  # 还原宿主原值,不无条件删
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
     segs2 = handoff.read_segments(seg_file)
     check("A18", before == [(s.start, s.end) for s in segs2], "时间轴不变")
 
 
 # ---------------------------------------------------------------- A13/A19 用量持久化
 def test_usage_persisted() -> None:
+    # 用量落在程序根 data/usage.json:必须隔离到临时程序根,
+    # 否则 clear_usage() 会清空并写脏用户真实用量统计
+    tmp_root = Path(harness.scratch(prefix="port-usage-"))
+    real_root = settings.program_root
+    settings.program_root = lambda: tmp_root
+    try:
+        _usage_persisted_isolated()
+    finally:
+        settings.program_root = real_root
+
+
+def _usage_persisted_isolated() -> None:
     aiassist.clear_usage()
     # cached_tokens 位于 usage.prompt_tokens_details.cached_tokens(OpenAI 结构)
     aiassist.record_usage(

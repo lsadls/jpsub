@@ -78,12 +78,12 @@ def check_rms_fixture() -> None:
         all(-90.0 <= db <= 0.0 for _, db in frames),
         str((min(db for _, db in frames), max(db for _, db in frames))),
     )
-    raised = False
+    raised = ""
     try:
         voice.rms_frames(SILENT_FIXTURE)
-    except SystemExit:
-        raised = True
-    check("rms_frames 无音轨报错", raised)
+    except SystemExit as e:
+        raised = str(e)
+    check("rms_frames 无音轨报错", "音轨" in raised, raised)
 
 
 def check_utterances_bgm() -> None:
@@ -618,12 +618,24 @@ def check_finish_video() -> None:
             ),
             work,
         )
+        # 用户已显式指定 video 时不得被抽取视频覆盖
+        pipeline.finish(
+            pipeline.RunRequest(
+                extract=pipeline.ExtractRequest(video=AUDIO_FIXTURE, work=work),
+                translate=pipeline.TranslateRequest(
+                    video=SILENT_FIXTURE, work=work, force=True, quiet=True
+                ),
+                batch=True,
+                open_editor=False,
+            ),
+            work,
+        )
     finally:
         pipeline.translate = orig
         shutil.rmtree(tmp, ignore_errors=True)
     check(
-        "finish 把视频路径传给翻译请求(供对齐)",
-        seen == [AUDIO_FIXTURE],
+        "finish 把抽取视频补进未指定 video 的翻译请求(对齐需要音频)",
+        seen == [AUDIO_FIXTURE, SILENT_FIXTURE],
         str(seen),
     )
 

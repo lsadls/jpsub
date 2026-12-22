@@ -280,10 +280,10 @@ def check_reload_not_quit() -> None:
 
 
 def check_rendered() -> None:
+    # node 只用于最后的语法检查:缺 node 只跳语法那步,渲染断言照跑
     node = shutil.which("node")
     if not node:
-        print("[skip] 无 node,跳过渲染后的 JS 语法检查")
-        return
+        print("[skip] 无 node,只跳过 JS 语法检查(渲染断言照跑)")
     import subprocess
 
     for name, build in BUILDERS.items():
@@ -308,7 +308,7 @@ def check_rendered() -> None:
             want = {"js": "javascript", "css": "text/css"}[ref.rsplit(".", 1)[-1]]
             check(f"rendered {name} 资源 {ref} 类型正确", want in r_ctype, r_ctype)
             check(f"rendered {name} 资源 {ref} 非空", bool(body.strip()))
-            if ref.endswith(".js"):
+            if ref.endswith(".js") and node:
                 fp = Path(harness.scratch(prefix="pagejs-src-")) / f"{name}.js"
                 fp.write_text(body, encoding="utf-8")
                 r = subprocess.run(

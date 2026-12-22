@@ -132,6 +132,10 @@ def main() -> int:
     except ImportError:
         print("[skip] 没装可选依赖 numpy,跳过自动去人验收(AGENTS:不算回归)")
         return 0
+    missing = [t for t in ("ffmpeg", "ffprobe") if not shutil.which(t)]
+    if missing:  # 宿主缺多媒体工具:跳过而不是崩溃
+        print(f"[skip] 缺 {', '.join(missing)},跳过自动去人验收")
+        return 0
 
     from jpsub.deman import auto_masks_path
     from jpsub.frames import video_duration

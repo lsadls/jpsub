@@ -235,7 +235,10 @@ def test_system_prompt() -> None:
     p = vision.system_prompt(
         comment="拓也的日常", glossary={"ホモ": "木毛"}, tags="AI拓也"
     )
-    check("含翻译硬规则(不调序)", "不调序" in p or "原文" in p)
+    check(
+        "含翻译硬规则(不调序)",
+        "原句先出现的成分" in p and "译文里也先出现" in p,
+    )
     check("含读图契约(每张图一个块)", "块" in p and "0" in p, p[-200:])
     check(
         "读图契约要求块内逐句拆(S:/T:/0 标记)",
@@ -606,7 +609,10 @@ def test_vision_segments_from_cache(tmp: Path) -> None:
     )
     frames_mod.extract_frames = lambda *a, **k: [p for p in paths]
 
+    boom_calls: list[int] = []
+
     def boom(*a, **k):
+        boom_calls.append(1)
         raise AssertionError("缓存命中时不该发请求")
 
     import jpsub.ai as ai_mod
@@ -625,7 +631,7 @@ def test_vision_segments_from_cache(tmp: Path) -> None:
     finally:
         pipeline.select_keyframes, frames_mod.extract_frames = old_sel, old_frame
         ai_mod.chat = old_chat
-    check("缓存命中不出网", True)
+    check("缓存命中不出网", boom_calls == [], str(boom_calls))
     check(
         "段数与关键帧跨度一致",
         len(segs) == 3,
@@ -678,8 +684,15 @@ def test_multi_sentence_frame(tmp: Path) -> None:
         },
         meta,
     )
+    import jpsub.ai as ai_mod
     import jpsub.frames as frames_mod
 
+    old_chat = ai_mod.chat
+
+    def _no_ai(*a, **k):
+        raise AssertionError("视觉缓存应全覆盖:会真发 AI 请求")
+
+    ai_mod.chat = _no_ai
     old_sel, old_frame = pipeline.select_keyframes, frames_mod.extract_frames
     pipeline.select_keyframes = lambda req, d, quiet: (
         [p for p in paths],
@@ -701,6 +714,7 @@ def test_multi_sentence_frame(tmp: Path) -> None:
         segs, screens = pipeline.vision_segments(req, extract_dir, work)
     finally:
         pipeline.select_keyframes, frames_mod.extract_frames = old_sel, old_frame
+        ai_mod.chat = old_chat
     check(
         "同帧两句拆成两段",
         [s.text for s in segs] == ["あ", "い"],
@@ -757,8 +771,15 @@ def test_repeated_page_merged(tmp: Path) -> None:
         },
         meta,
     )
+    import jpsub.ai as ai_mod
     import jpsub.frames as frames_mod
 
+    old_chat = ai_mod.chat
+
+    def _no_ai(*a, **k):
+        raise AssertionError("视觉缓存应全覆盖:会真发 AI 请求")
+
+    ai_mod.chat = _no_ai
     old_sel, old_frame = pipeline.select_keyframes, frames_mod.extract_frames
     pipeline.select_keyframes = lambda req, d, quiet: (
         [p for p in paths],
@@ -780,6 +801,7 @@ def test_repeated_page_merged(tmp: Path) -> None:
         segs, screens = pipeline.vision_segments(req, extract_dir, work)
     finally:
         pipeline.select_keyframes, frames_mod.extract_frames = old_sel, old_frame
+        ai_mod.chat = old_chat
     check(
         "重复页并入一屏且区间延到后段末尾",
         [(round(sc.start, 2), round(sc.end, 2)) for sc in screens] == [(0.0, 1.5)],

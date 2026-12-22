@@ -740,6 +740,9 @@ def check_packaging() -> None:
         text[-200:],
     )
 
+    if not shutil.which("uv"):  # 缺 uv 或缺网不该算回归
+        print("[skip] 无 uv,跳过 wheel 构建检查")
+        return
     wheel, why = _build_wheel()
     check("A7 能构建 wheel", wheel is not None, why)
     if wheel is not None:

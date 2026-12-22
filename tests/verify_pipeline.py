@@ -240,7 +240,17 @@ def check_a8_translate_without_work() -> None:
         video.write_bytes(b"")
         seg = work / ".jpsub" / "screens.json"
         # 缓存里都有译文时 translate 不发 AI 请求,只把缺译文的段回填落盘
-        out = pipeline.translate(pipeline.TranslateRequest(video=video, quiet=True))
+        # 打桩守卫:缓存没全覆盖时立刻失败,而不是读用户 .env 真发 AI 请求
+        orig_ai = pipeline.ai.translate_texts_parallel
+
+        def _no_ai(*a, **k):
+            raise AssertionError("缓存未全覆盖:会真发 AI 请求")
+
+        pipeline.ai.translate_texts_parallel = _no_ai
+        try:
+            out = pipeline.translate(pipeline.TranslateRequest(video=video, quiet=True))
+        finally:
+            pipeline.ai.translate_texts_parallel = orig_ai
         check("A8 缺 work 时按视频推工作目录", out == seg, str(out))
         flat = handoff.flatten(handoff.read_screens(seg))
         check(
@@ -380,7 +390,7 @@ def check_a12_robustness() -> None:
             p = home._work_of_name(root, bad)
             check(
                 f"A12 列表名拒绝穿越 {bad!r}",
-                p.resolve().parent == root.resolve() or not p.exists(),
+                p.resolve().parent == root.resolve() and not p.exists(),
                 str(p),
             )
         check("A12 合法名仍可用", home._work_of_name(root, "good") == root / "good")
@@ -1503,10 +1513,20 @@ def check_a16_inline_run_open_editor() -> None:
                 work=work
             ),  # golden 全部已译,不发起翻译
         }
-        pipeline.finish(pipeline.RunRequest(open_editor=False, **base), work)
-        check("A16 网页任务不打开调整器", calls == [], str(calls))
-        pipeline.finish(pipeline.RunRequest(open_editor=True, **base), work)
-        check("A16 CLI 任务仍打开调整器", calls == [work], str(calls))
+        # golden 已全译:打桩守卫,翻译一旦真出网立刻失败
+        orig_ai = pipeline.ai.translate_texts_parallel
+
+        def _no_ai(*a, **k):
+            raise AssertionError("golden 应全已译:会真发 AI 请求")
+
+        pipeline.ai.translate_texts_parallel = _no_ai
+        try:
+            pipeline.finish(pipeline.RunRequest(open_editor=False, **base), work)
+            check("A16 网页任务不打开调整器", calls == [], str(calls))
+            pipeline.finish(pipeline.RunRequest(open_editor=True, **base), work)
+            check("A16 CLI 任务仍打开调整器", calls == [work], str(calls))
+        finally:
+            pipeline.ai.translate_texts_parallel = orig_ai
     finally:
         edit_mod.editor = orig
         shutil.rmtree(work.parent, ignore_errors=True)
