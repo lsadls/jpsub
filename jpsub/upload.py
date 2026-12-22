@@ -4,7 +4,8 @@
 真源是 `.env` 的 `BILI_COOKIE`(一个量),`jpsub upload --login` 与主页「登录B站」都写它;
 投稿前 `cookie_doc()` 把它在内存里组装成 bili.py 要的文档,不落任何文件。
 
-产物:BV 号写回工作目录 upload.json({bvid, aid, time}),重复投稿先查此文件拦截。
+产物:BV 号写回工作目录 upload.json({bvid, aid, time});重复投稿默认拦截,
+`force=True`(页面弹窗确认后/CLI `--force`)先备份旧记录再重投。
 """
 
 from __future__ import annotations
@@ -393,15 +394,25 @@ def upload(
     tid: int | None = None,
     delay: int | None = None,
     video: str | None = None,
+    force: bool = False,
 ) -> dict:
-    """投稿:上传视频 → 提交稿件 → BV 写回 upload.json。返回 {bvid, aid}。"""
+    """投稿:上传视频 → 提交稿件 → BV 写回 upload.json。返回 {bvid, aid}。
+
+    已有 upload.json(该条目投稿过)时默认拦截;``force=True`` 先备份旧记录再重投。
+    """
     rec = upload_json(work)
     if rec.is_file():
         try:
             old = json.loads(rec.read_text(encoding="utf-8"))
         except json.JSONDecodeError, OSError:
             old = {}
-        raise SystemExit(f"该条目已投稿过:{old.get('bvid', '?')}(如需重投请删除 {rec})")
+        if not force:
+            raise SystemExit(
+                f"该条目已投稿过:{old.get('bvid', '?')}"
+                f"(如需重投请加 --force,或删除 {rec})"
+            )
+        workdir.WorkDir.at(work).backup(rec, name="upload")
+        print(f"重新投稿:旧记录 {old.get('bvid', '?')} 已备份到 .jpsub/backup/")
 
     doc = cookie_doc()
     if doc is None:

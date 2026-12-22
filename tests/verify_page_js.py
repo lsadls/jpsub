@@ -216,6 +216,23 @@ def check_home_upload_prefill() -> None:
         "uppreview" in html and "upPreview()" in js,
         "缺少预览",
     )
+    # 已投稿重投必须弹窗确认(不能静默拦截,也不能静默重投):确认后才带 force
+    do = js_function(js, "doUpload")
+    check(
+        "home 投稿重投前弹确认",
+        bool(do) and re.search(r"upUploaded\s*&&\s*!confirm\(", do) is not None,
+        "已投稿重投未弹确认",
+    )
+    check(
+        "home 投稿确认后才带 force",
+        re.search(r"force\s*:\s*!!\s*upUploaded", do) is not None,
+        "提交未按已投稿状态带 force",
+    )
+    check(
+        "home 投稿弹窗读已投稿记录",
+        re.search(r"upUploaded\s*=\s*j\.uploaded", up) is not None,
+        "未从 /upload-meta 取 uploaded",
+    )
 
 
 # ---------------------------------------------------------------- 渲染级检查

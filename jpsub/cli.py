@@ -579,6 +579,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     up.add_argument(
+        "--force",
+        action="store_true",
+        help="该条目已投稿过仍重新投稿(旧 upload.json 先备份到 .jpsub/backup/)",
+    )
+    up.add_argument(
         "--login",
         action="store_true",
         help="登录 B 站:复用浏览器里的 cookie,校验后写 .env 的 BILI_COOKIE",
@@ -1368,6 +1373,7 @@ def _dispatch(args) -> Path | None:
             tid=args.tid,
             delay=args.delay,
             video=args.video,
+            force=args.force,
         )
     # run = extract + (默认)translate + render
     work = (

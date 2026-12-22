@@ -498,6 +498,25 @@ def check_home_upload_route() -> None:
             ],
             f"{got} argv={tail}",
         )
+        # 已投稿重投:页面弹窗确认后才带 force,服务端转成 --force
+        got = post_json(
+            addr, "/upload", {"name": "条目A", "title": "标题T", "force": True}
+        )
+        cmd = calls[-1] if calls else []
+        tail = cmd[cmd.index("upload") :] if "upload" in cmd else []
+        check(
+            "A7 主页投稿:force 确认后转成 --force",
+            got.get("ok") is True and "--force" in tail,
+            f"{got} argv={tail}",
+        )
+        got = post_json(addr, "/upload", {"name": "条目A", "title": "标题T"})
+        cmd = calls[-1] if calls else []
+        tail = cmd[cmd.index("upload") :] if "upload" in cmd else []
+        check(
+            "A7 主页投稿:未确认时不带 --force",
+            got.get("ok") is True and "--force" not in tail,
+            f"{got} argv={tail}",
+        )
     finally:
         srv.shutdown()
         srv.server_close()

@@ -297,6 +297,7 @@ async function cpTag(b){
 }
 let upLoading=false;   // /upload-meta 还没回来:期间禁用表单,免得先输入再被预填覆盖
 let upOrigTitle='';    // info.txt 原标题,标题留空时服务端用它,预览要显示出来
+let upUploaded=null;   // 该条目已投稿记录(upload.json):提交前弹确认,确认后才带 force 重投
 function upFinalTitle(){  // 最终视频标题:与 upload.upload() 的拼接一致(前缀+标题,截 80 字)
   const p=$('upprefix').value||'';
   const t=($('uptitle').value||'').trim()||upOrigTitle;  // 标题留空时服务端用 info.txt 原标题
@@ -333,6 +334,7 @@ async function openUpload(){  // 投稿确认弹窗:预填原标题/简介/标�
   vs.innerHTML=ph+(j.videos||[]).map(v=>
     `<option value="${esc(v.name)}"${v.name===j.video?' selected':''}>${esc(v.label)}｜${esc(v.name)}｜${mb(v.size)}</option>`).join('');
   upOrigTitle=j.orig_title||'';
+  upUploaded=j.uploaded||null;
   const t=$('uptitle');t.placeholder=j.orig_title||'';
   fill(t,j.title);
   fill($('updesc'),j.desc);
@@ -342,8 +344,9 @@ async function openUpload(){  // 投稿确认弹窗:预填原标题/简介/标�
   fill($('updelay'),j.delay);
   upLoading=false;ctl.forEach(el=>el.disabled=false);
   upPreview();
-  $('upmsg').textContent=!(j.videos||[]).length?'工作目录里没有视频文件,无法投稿'
-    :(j.video?'':'没有打码版/原视频,请在上方选择要投稿的视频');
+  $('upmsg').textContent=(!(j.videos||[]).length?'工作目录里没有视频文件,无法投稿'
+    :(j.video?'':'没有打码版/原视频,请在上方选择要投稿的视频'))
+    +(upUploaded?' 该条目已投稿过('+(upUploaded.bvid||'?')+'),再次投稿会弹窗确认':'');
 }
 async function savePrefix(){
   const j=await post('/upload-prefix',{prefix:$('upprefix').value});
@@ -354,10 +357,12 @@ async function doUpload(){
   if(!$('upvideo').value)return toast('请先选择要投稿的视频');
   if(!$('uptitle').value.trim()&&$('upprefix').value.trim())
     return toast('标题为空时不能只用前缀,请填写标题');
+  // 已投稿过:弹窗确认后才带 force 重投(服务端默认仍拦截,CLI 走 --force)
+  if(upUploaded&&!confirm('该条目已投稿过('+(upUploaded.bvid||'?')+'),再次投稿会重复发布,确定继续?'))return;
   $('upmsg').textContent='提交中…最终标题:'+upFinalTitle();
   const j=await post('/upload',{name:selName,video:$('upvideo').value,title:$('uptitle').value,
     desc:$('updesc').value,tags:$('uptags').value,
-    tid:+$('uptid').value||0,delay:+$('updelay').value||0});
+    tid:+$('uptid').value||0,delay:+$('updelay').value||0,force:!!upUploaded});
   if(!j.ok)toast('失败:'+j.err);
   else{toast('已提交投稿,进度见 ④ 任务列表','ok');$('upbox').style.display='none';refreshJobs()}
 }

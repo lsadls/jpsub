@@ -88,6 +88,51 @@ class DelayTest(unittest.TestCase):
         self.assertEqual(out.getvalue(), "", "立即发布不该有定时提示")
 
 
+class ReuploadTest(unittest.TestCase):
+    """已投稿(upload.json 存在)默认拦截;force(页面弹窗确认后)放行并先备份旧记录。"""
+
+    def _work(self):
+        import json
+
+        work = Path(harness.scratch(prefix="upagain-")) / "条目U"
+        work.mkdir()
+        (work / "upload.json").write_text(
+            json.dumps({"bvid": "BV1old", "aid": 1, "time": "2026-01-01"}),
+            encoding="utf-8",
+        )
+        return work
+
+    def test_guard_without_force(self):
+        import shutil
+
+        work = self._work()
+        try:
+            with self.assertRaises(SystemExit) as cm:
+                upload.upload(work)
+            self.assertIn("--force", str(cm.exception), "拦截提示未给出重投办法")
+            self.assertTrue((work / "upload.json").is_file(), "拦截不该动旧记录")
+        finally:
+            shutil.rmtree(work.parent, ignore_errors=True)
+
+    def test_force_backs_up_and_continues(self):
+        """force=True 不拦截:先备份旧 upload.json,再继续走后续步骤(这里卡在未登录)。"""
+        import shutil
+        from unittest import mock
+
+        work = self._work()
+        try:
+            with (
+                mock.patch.object(upload, "cookie_doc", return_value=None),
+                self.assertRaises(SystemExit) as cm,
+            ):
+                upload.upload(work, force=True)
+            self.assertIn("未登录", str(cm.exception), "force 仍被旧记录拦住")
+            backups = list((work / ".jpsub" / "backup").glob("*.tar.gz"))
+            self.assertTrue(backups, "重投前未备份旧 upload.json")
+        finally:
+            shutil.rmtree(work.parent, ignore_errors=True)
+
+
 class UploadPrefixTest(unittest.TestCase):
     """标题前缀必须落到 .env(页面标着「保存后长期有效」),只改运行时变量会重启即丢。"""
 

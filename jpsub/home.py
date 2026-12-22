@@ -527,9 +527,14 @@ def _h_upload_meta(req: webapp.Request) -> None:
     if not name or not work.is_dir():
         req.send_json({"ok": False, "err": "工作目录不存在,先跑完流水线"})
         return
-    if (work / "upload.json").is_file():
-        req.send_json({"ok": False, "err": "该条目已投稿过(upload.json 存在)"})
-        return
+    rec = work / "upload.json"
+    uploaded = None
+    if rec.is_file():
+        # 已投稿不拦弹窗:页面提示该条目投过,提交时再弹确认,确认后才带 force 重投
+        try:
+            uploaded = json.loads(rec.read_text(encoding="utf-8"))
+        except json.JSONDecodeError, OSError:
+            uploaded = {"bvid": "?"}
     from .upload import build_meta, default_video, list_videos, load_prefix
 
     try:
@@ -549,6 +554,7 @@ def _h_upload_meta(req: webapp.Request) -> None:
             "prefix": load_prefix(),
             "videos": videos,
             "video": video,
+            "uploaded": uploaded,
             **meta,
         }
     )
@@ -813,6 +819,8 @@ def _h_upload(req: webapp.Request) -> None:
         args += ["--tid", str(int(body["tid"]))]
     if body.get("delay"):
         args += ["--delay", str(int(body["delay"]))]
+    if body.get("force"):
+        args += ["--force"]
     req.app.spawn(f"{name} 投稿", [*exe, *args], label=f"{name} 投稿")
     req.send_json({"ok": True})
 
