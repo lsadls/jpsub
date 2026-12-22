@@ -42,6 +42,7 @@ _ALIGN_SPAN_MAX = 4  # 一个分句最多跨几个相邻语段(1:k 匹配)
 _ALIGN_SPAN_PEN = 0.3  # 1:k 每多跨一个语段的代价:跨掉的是停顿,别跨太远
 _ALIGN_DROP = 2.0  # 丢弃一个分句的代价:必须 > _ALIGN_CAP,否则长句宁丢不配
 _ALIGN_DUR_RATIO = 0.5  # 子项时长下限 = 此比例 x 文本预期时长(c x mora)
+_ALIGN_PAD = 0.2  # 对齐后子项前后各留的余量(秒):字幕别卡着语音边起落
 
 
 def rms_frames(video: Path) -> list[tuple[float, float]]:
@@ -546,6 +547,50 @@ def _fill_gaps(
     return out, dropped, filled
 
 
+def _pad_spans(
+    screens: list[handoff.Screen],
+    result: dict[tuple[int, int], tuple[float, float]],
+    pad: float = _ALIGN_PAD,
+) -> dict[tuple[int, int], tuple[float, float]]:
+    """对齐结果前后各留 pad 秒:夹在屏窗内,同屏按序不重叠。
+
+    只扩对齐过的子项(没有语音时间的保持原时间)。同屏相邻两项都扩了就在重叠处
+    取中点(各让一半);只有一方可动时让可动的那方退让,退让后短于 0.05 秒就不退;
+    整屏没有对齐结果的不动。
+    """
+    out: dict[tuple[int, int], tuple[float, float]] = {}
+    for si, sc in enumerate(screens):
+        n = len(sc.segments)
+        if not any((si, k) in result for k in range(n)):
+            continue
+        spans: list[list[float]] = []
+        movable: list[bool] = []
+        for k, s in enumerate(sc.segments):
+            if (si, k) in result:
+                a, b = result[(si, k)]
+                spans.append([max(sc.start, a - pad), min(sc.end, b + pad)])
+                movable.append(True)
+            else:
+                spans.append([s.start, s.end])
+                movable.append(False)
+        for k in range(1, n):
+            prev, cur = spans[k - 1], spans[k]
+            if cur[0] >= prev[1] - 1e-9:
+                continue
+            if movable[k - 1] and movable[k]:
+                mid = (prev[1] + cur[0]) / 2
+                prev[1], cur[0] = mid, mid
+            elif movable[k - 1] and cur[0] - prev[0] >= 0.05:
+                prev[1] = cur[0]
+            elif movable[k] and prev[1] <= cur[1] - 0.05:
+                cur[0] = prev[1]
+        for k, s in enumerate(sc.segments):
+            a, b = spans[k]
+            if movable[k] or abs(a - s.start) > 1e-9 or abs(b - s.end) > 1e-9:
+                out[(si, k)] = (a, b)
+    return out
+
+
 def align_screens(
     screens: list[handoff.Screen], frames: list[tuple[float, float]]
 ) -> tuple[dict[tuple[int, int], tuple[float, float]], dict]:
@@ -616,6 +661,7 @@ def align_screens(
                 c = statistics.median(ratios)
     anchors_n = len(result)
     result, dropped, filled = _fill_gaps(screens, result, frozenset(kept_bgm), c)
+    result = _pad_spans(screens, result)
     flat = [(si, k) for si, sc in enumerate(screens) for k in range(len(sc.segments))]
     kept = set(kept_bgm)
     same = [key for key in flat if key not in result and key not in kept]
