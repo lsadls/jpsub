@@ -208,6 +208,9 @@ function renderJobs(j){
   const box=$('jobs');
   if(!j.jobs.length){box.innerHTML='<div class=hint>还没有任务:在 ① 下载或上传视频后会出现在这里</div>';
     jobsLen='';selJob=-1;return}
+  // 自动跟随最新一条:新任务出现(或本来就在底部)就滚到底;用户自己往上翻了就守着他的位置
+  const prevLen=jobsLen;
+  const atBottom=box.scrollHeight-box.scrollTop-box.clientHeight<8;
   jobsLen=j.n;
   // 全量重建会把用户正在看的位置弹回顶部:重建前后自己保存/恢复滚动
   const keepTop=box.scrollTop;
@@ -222,7 +225,8 @@ function renderJobs(j){
   const so=$('sout');
   so.textContent=sj?sj.lines.join('\n'):'(输出显示在这里)';
   so.scrollTop=so.scrollHeight;
-  box.scrollTop=keepTop;
+  const grew=prevLen===''||prevLen<0||j.n>prevLen;
+  box.scrollTop=(grew||atBottom)?box.scrollHeight:keepTop;
 }
 function pickJob(i){selJob=i;if(lastJobs)renderJobs(lastJobs)}
 async function killJob(){

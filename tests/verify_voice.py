@@ -787,6 +787,134 @@ def check_threshold_fallback() -> None:
     )
 
 
+def check_digital_silence_ratio() -> None:
+    """零星数字静音帧不算数字静音素材:占比判据,避免整片锁死 -85dB 使对齐不生效。"""
+    # 带底噪素材(-25~-30dB 起伏)里夹 1 帧 -90dB(0.05s < _MIN_PAUSE 不成段):占比 0 → 走 Otsu
+    frames = [
+        (round(i * 0.05, 6), -90.0 if i == 5 else -25.0 - (i % 6)) for i in range(40)
+    ]
+    check(
+        "零星数字静音帧占比为 0(不成段不计)",
+        voice._digital_silence_ratio(frames) == 0.0,
+        str(voice._digital_silence_ratio(frames)),
+    )
+    q, use_bgm = voice._quiet_threshold(frames)
+    check(
+        "零星数字静音帧不判数字静音素材(走自适应阈值、不启用 BGM)",
+        use_bgm is False and q != voice._QUIET_DB,
+        str((q, use_bgm)),
+    )
+    # 成段数字静音占比 >= 3% 才算数字静音素材
+    frames2 = grid(4.0, 0.05, ((0.0, 1.0), (1.4, 2.4)))  # 静音 1.6s / 4.0s = 40%
+    check(
+        "成段数字静音占比 >= 3% 判数字静音素材",
+        voice._quiet_threshold(frames2) == (voice._QUIET_DB, True),
+        str(voice._quiet_threshold(frames2)),
+    )
+
+
+def check_noisy_min_pause() -> None:
+    """带底噪素材用更长的停顿判据:语音内 0.2s 弱音不把一句切碎。"""
+    # 语音 0~1.0s 中间 0.4~0.6s 掉到 -60dB(低于 Otsu 阈值,但只 0.2s)
+    frames = [
+        (round(i * 0.05, 6), -60.0 if 0.4 <= i * 0.05 < 0.6 else -25.0)
+        for i in range(40)
+    ]
+    q, use_bgm = voice._quiet_threshold(frames)
+    check("带底噪素材走自适应阈值", use_bgm is False, str((q, use_bgm)))
+    uts = voice.utterances(frames, quiet_db=q, min_pause=voice._MIN_PAUSE_NOISY)
+    check(
+        "0.2s 弱音不切碎语段(带底噪用 0.30s 停顿)",
+        len(uts) == 1,
+        str(uts),
+    )
+    uts_short = voice.utterances(frames, quiet_db=q, min_pause=voice._MIN_PAUSE)
+    check(
+        "同一素材用 0.10s 停顿会被切碎(对照)",
+        len(uts_short) > 1,
+        str(uts_short),
+    )
+
+
+def check_fill_gaps() -> None:
+    """未匹配子项填进锚点间隙:同屏单调不重叠,不硬造时间。"""
+    # 锚点只有第 2 项(1.0~2.0);第 0、1 项未匹配(原时间按字数分摊)
+    sc = handoff.Screen(
+        0.0,
+        3.0,
+        [
+            segment.Segment(0.0, 1.0, "あ"),
+            segment.Segment(1.0, 2.0, "ああ"),
+            segment.Segment(2.0, 3.0, "あああ"),
+        ],
+    )
+    out, dropped, filled = voice._fill_gaps([sc], {(0, 2): (1.0, 2.0)})
+    check(
+        "填缝后同屏单调且不违规",
+        dropped == 0
+        and filled == 2
+        and voice.violations([sc], out) == []
+        and [round(out[(0, k)][0], 6) for k in range(3)] == [0.0, 0.5, 1.0],
+        str((out, dropped, filled)),
+    )
+    check(
+        "填缝按原时长比例(1:2)分配间隙",
+        pairs_close([out[(0, 0)], out[(0, 1)]], [(0.0, 0.5), (0.5, 1.0)], 1e-6),
+        str(out),
+    )
+    # 间隙不够(0.06s 分给 2 项,每项 < 0.05s):该屏不填充,匹配项原样返回
+    sc2 = handoff.Screen(
+        0.0,
+        2.0,
+        [
+            segment.Segment(0.0, 1.0, "あ"),
+            segment.Segment(1.0, 2.0, "ああ"),
+            segment.Segment(2.0, 2.0, "あああ"),
+        ],
+    )
+    out2, dropped2, filled2 = voice._fill_gaps([sc2], {(0, 2): (0.06, 2.0)})
+    check(
+        "间隙不够则该屏不填充(匹配项原样返回)",
+        dropped2 == 1 and filled2 == 0 and out2 == {(0, 2): (0.06, 2.0)},
+        str((out2, dropped2, filled2)),
+    )
+    # BGM 内保持原时间的子项(reserved)当锚点,不进新表
+    sc3 = handoff.Screen(
+        0.0,
+        2.0,
+        [segment.Segment(0.0, 1.0, "あ"), segment.Segment(1.0, 2.0, "ああ")],
+    )
+    out3, dropped3, filled3 = voice._fill_gaps(
+        [sc3], {(0, 1): (1.0, 2.0)}, frozenset({(0, 0)})
+    )
+    check(
+        "reserved 子项当锚点且不进新表",
+        dropped3 == 0 and filled3 == 0 and out3 == {(0, 1): (1.0, 2.0)},
+        str((out3, dropped3, filled3)),
+    )
+
+
+def check_align_fill_in_workflow() -> None:
+    """回归:屏内首个子项没被念(未匹配)时,后面的子项仍单调,不因违规整次不写回。"""
+    # 0~2.0 静音,2.0~3.0 语音;屏 3 个子项,文本权重 1:1:1
+    frames = grid(4.0, 0.05, ((2.0, 3.0),))
+    sc = handoff.Screen(
+        0.0,
+        3.0,
+        [
+            segment.Segment(0.0, 1.0, "あ"),
+            segment.Segment(1.0, 2.0, "い"),
+            segment.Segment(2.0, 3.0, "うううううううううう"),
+        ],
+    )
+    result, stats = voice.align_screens([sc], frames)
+    check(
+        "首项未匹配时对齐结果仍单调(违规 0)",
+        voice.violations([sc], result) == [] and stats["aligned"] >= 1,
+        str((result, stats)),
+    )
+
+
 def check_rms_cache() -> None:
     """RMS 帧缓存:第二次对齐不重解码;缓存键变了重新取帧。"""
     tmp = Path(harness.scratch(prefix="verify_voice_cache_"))
@@ -861,6 +989,10 @@ def main() -> int:
         check_violations,
         check_align_video,
         check_threshold_fallback,
+        check_digital_silence_ratio,
+        check_noisy_min_pause,
+        check_fill_gaps,
+        check_align_fill_in_workflow,
         check_rms_cache,
         check_save_work_aligns,
         check_save_work_old_key_fallback,

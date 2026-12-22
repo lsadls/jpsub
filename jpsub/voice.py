@@ -28,7 +28,11 @@ _RMS_RE = re.compile(r"lavfi\.astats\.Overall\.RMS_level=(-?\d+(?:\.\d+)?|-inf)"
 _CLAUSE_RE = re.compile(r"[、，,:：…‥・]+")
 _UNCERTAIN_RE = re.compile(r"[…‥]|・{2,}|。{2,}")
 _QUIET_DB = -85.0  # 数字静音阈值:低于它的帧不算语音
-_MIN_PAUSE = 0.10  # 静音持续这么久才算停顿(秒)
+_MIN_PAUSE = 0.10  # 静音持续这么久才算停顿(秒):数字静音素材,静音是真空档
+_MIN_PAUSE_NOISY = (
+    0.30  # 带底噪素材(自适应阈值)的停顿:语音内弱音也低于阈值,0.10 会把一句切碎
+)
+_DIGITAL_SILENCE_RATIO = 0.03  # 连续数字静音总时长占全片 >= 此比例才当数字静音素材
 _BGM_DB = -60.0  # 连续高于它的区间当 BGM 底噪
 _BGM_MIN_LEN = 8.0  # 连续这么久才认 BGM(秒)
 _ALIGN_ROUNDS = 4  # 语速比例 c 的自估迭代轮数
@@ -392,17 +396,123 @@ def violations(
 def _quiet_threshold(frames: list[tuple[float, float]]) -> tuple[float, bool]:
     """对齐用的静音分界与是否启用 BGM 判据。
 
-    素材里有数字静音帧(<= _QUIET_DB,如 TTS/数字静音的动画)时用 -85dB 并启用
-    BGM 判据(与原判据一致);否则(真人录音、全程带底噪)用 Otsu 自适应阈值且不
-    启用 BGM 判据——否则整片连续高能量会被当成 BGM,对齐永远不写回。
+    素材里有成段的数字静音(连续 <= _QUIET_DB 且 >= _MIN_PAUSE,如 TTS/数字静音的
+    动画)时用 -85dB 并启用 BGM 判据(与原判据一致);否则(真人录音、全程带底噪)用
+    Otsu 自适应阈值且不启用 BGM 判据——否则整片连续高能量会被当成 BGM,对齐永远
+    不写回。
+
+    判据看数字静音的**占比**而不是"有没有":零星几帧 <= -85dB(编码/淡入淡出的偶发,
+    实测某条 40822 帧里 81 帧 = 0.2%)会把整片锁死在 -85dB,utterances 于是并成
+    整片一两个语段、全落在 BGM 段内,speech 为空,对齐永远不写回。
     音量分布过窄(全程等响/全静音,Otsu 抛错)时回退 -85dB(整片一个语段)。
     """
-    if any(db <= _QUIET_DB for _, db in frames):
+    if _digital_silence_ratio(frames) >= _DIGITAL_SILENCE_RATIO:
         return _QUIET_DB, True
     try:
         return _auto_threshold([db for _, db in frames]), False
     except SystemExit:
         return _QUIET_DB, False
+
+
+def _digital_silence_ratio(frames: list[tuple[float, float]]) -> float:
+    """成段数字静音(连续 <= _QUIET_DB 且 >= _MIN_PAUSE)的总时长占全片比例。"""
+    if len(frames) < 2:
+        return 0.0
+    dt = _frame_dt(frames)
+    total = frames[-1][0] - frames[0][0] + dt
+    sil = 0.0
+    cur: list[float] | None = None
+    for i, (t, db) in enumerate(frames):
+        end = frames[i + 1][0] if i + 1 < len(frames) else t + dt
+        if db <= _QUIET_DB:
+            cur = [t, end] if cur is None else [cur[0], end]
+            continue
+        if cur is not None and cur[1] - cur[0] >= _MIN_PAUSE:
+            sil += cur[1] - cur[0]
+        cur = None
+    if cur is not None and cur[1] - cur[0] >= _MIN_PAUSE:
+        sil += cur[1] - cur[0]
+    return sil / total if total > 0 else 0.0
+
+
+def _fill_gaps(
+    screens: list[handoff.Screen],
+    result: dict[tuple[int, int], tuple[float, float]],
+    reserved: frozenset[tuple[int, int]] = frozenset(),
+) -> tuple[dict[tuple[int, int], tuple[float, float]], int, int]:
+    """把未匹配的子项填进已匹配锚点之间的间隙(按原时长比例)。
+
+    返回 (新表, 放弃填充的屏数, 填充项数)。
+
+    DP 丢下的分句(无语音/成本过高)没有新时间,若保留按字数分摊的原时间,会和已
+    匹配的邻居重叠(实测:屏内首个子项是没被念的店名,后面的子项对齐到它原来的
+    时间之前) → violations 一票否决整次写回,对齐等于没生效。这里按屏把间隙分给
+    未匹配子项,保证同屏单调不重叠;间隙不够(每项 < 0.05s)或分配后某项 < 0.05s
+    时该屏不填充(匹配项原样返回,由上层 violations 判断是否写回),不硬造时间。
+
+    `reserved`(BGM 内保持原时间的子项)当锚点参与顺序检查、时间不变,不进新表。
+    """
+    out: dict[tuple[int, int], tuple[float, float]] = {}
+    dropped = 0
+    filled = 0
+    for si, sc in enumerate(screens):
+        n = len(sc.segments)
+        matched = {k: result[(si, k)] for k in range(n) if (si, k) in result}
+        if not matched:
+            continue
+        anchors = {
+            k: (sc.segments[k].start, sc.segments[k].end)
+            for k in range(n)
+            if (si, k) in reserved
+        }
+        anchors.update(matched)
+        cur = sc.start
+        times: list[tuple[float, float]] = []
+        ok = True
+        idx = 0
+        while idx < n and ok:
+            if idx in anchors:
+                a, b = anchors[idx]
+                if a < cur - 1e-9 or b - a < 0.05:
+                    ok = False
+                    break
+                times.append((a, b))
+                cur = b
+                idx += 1
+                continue
+            j = idx
+            while j < n and j not in anchors:
+                j += 1
+            gap_end = anchors[j][0] if j < n else sc.end
+            gap, cnt = gap_end - cur, j - idx
+            if gap < 0.05 * cnt:
+                ok = False
+                break
+            w = [
+                max(0.0, sc.segments[g].end - sc.segments[g].start)
+                for g in range(idx, j)
+            ]
+            tot = sum(w)
+            for gi, g in enumerate(range(idx, j)):
+                dur = gap * (w[gi] / tot) if tot > 0 else gap / cnt
+                if dur < 0.05:
+                    ok = False
+                    break
+                end = gap_end if g == j - 1 else cur + dur
+                times.append((cur, end))
+                cur = end
+            idx = j
+        if not ok or len(times) != n:
+            dropped += 1
+            out.update({(si, k): t for k, t in matched.items()})
+            continue
+        for k, t in enumerate(times):
+            if (si, k) in reserved:
+                continue
+            out[(si, k)] = t
+            if k not in matched:
+                filled += 1
+    return out, dropped, filled
 
 
 def align_screens(
@@ -415,7 +525,10 @@ def align_screens(
     对的中位比迭代自估(_ALIGN_ROUNDS 轮),不改文本、不改屏窗。
     """
     q, use_bgm = _quiet_threshold(frames)
-    uts = utterances(frames, quiet_db=q)
+    # 带底噪素材的语音内部弱音也会低于自适应阈值,停顿判据放宽,否则一句被切碎、
+    # 语段总时长缩水、c 自估偏小(实测某条 c=0.056 vs 放宽后 0.12)
+    min_pause = _MIN_PAUSE if use_bgm else _MIN_PAUSE_NOISY
+    uts = utterances(frames, quiet_db=q, min_pause=min_pause)
     bgm = bgm_spans(frames) if use_bgm else []
 
     def in_bgm(a: float, b: float) -> bool:
@@ -470,6 +583,8 @@ def align_screens(
                     result[(si, k)] = (t[0], t[1])
             if ratios:
                 c = statistics.median(ratios)
+    anchors_n = len(result)
+    result, dropped, filled = _fill_gaps(screens, result, frozenset(kept_bgm))
     flat = [(si, k) for si, sc in enumerate(screens) for k in range(len(sc.segments))]
     kept = set(kept_bgm)
     same = [key for key in flat if key not in result and key not in kept]
@@ -479,9 +594,11 @@ def align_screens(
         "utterances": len(uts),
         "bgm_utterances": len(uts) - len(speech),
         "c": c,
-        "aligned": len(result),
+        "aligned": anchors_n,
+        "filled": filled,
         "kept_bgm": len(kept_bgm),
         "same": len(same),
+        "dropped_screens": dropped,
     }
 
 
