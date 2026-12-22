@@ -233,6 +233,12 @@ def check_home_upload_prefill() -> None:
         re.search(r"upUploaded\s*=\s*j\.uploaded", up) is not None,
         "未从 /upload-meta 取 uploaded",
     )
+    # 弹窗里改的前缀要随本次投稿提交(不能只靠已保存的 .env 值)
+    check(
+        "home 投稿提交带上弹窗当前前缀",
+        re.search(r"prefix\s*:\s*\$\('upprefix'\)\.value", do) is not None,
+        "提交未带弹窗里的前缀",
+    )
 
 
 # ---------------------------------------------------------------- 渲染级检查

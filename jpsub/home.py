@@ -817,6 +817,8 @@ def _h_upload(req: webapp.Request) -> None:
         args += ["--desc", str(body.get("desc") or "")]
     if "tags" in body:
         args += ["--tags", str(body.get("tags") or "")]
+    if "prefix" in body:
+        args += ["--prefix", str(body.get("prefix") or "")]
     if body.get("tid"):
         args += ["--tid", str(int(body["tid"]))]
     if body.get("delay"):

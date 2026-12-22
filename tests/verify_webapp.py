@@ -518,6 +518,27 @@ def check_home_upload_route() -> None:
             got.get("ok") is True and "--force" not in tail,
             f"{got} argv={tail}",
         )
+        # 弹窗里改的前缀随本次投稿生效(不落盘):空串也要传下去,不能落回 .env 的旧值
+        got = post_json(
+            addr, "/upload", {"name": "条目A", "title": "T", "prefix": "[搬运] "}
+        )
+        tail = calls[-1] if calls else []
+        check(
+            "A7 主页投稿:弹窗前缀转成 --prefix",
+            got.get("ok") is True
+            and "--prefix" in tail
+            and tail[tail.index("--prefix") + 1] == "[搬运] ",
+            f"{got} argv={tail}",
+        )
+        got = post_json(addr, "/upload", {"name": "条目A", "title": "T", "prefix": ""})
+        tail = calls[-1] if calls else []
+        check(
+            "A7 主页投稿:空前缀也传下去(不改用已保存前缀)",
+            got.get("ok") is True
+            and "--prefix" in tail
+            and tail[tail.index("--prefix") + 1] == "",
+            f"{got} argv={tail}",
+        )
         # 已投稿条目打开投稿弹窗:不再报错,元信息照给,并带回旧投稿记录
         from unittest import mock
 

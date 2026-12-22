@@ -362,7 +362,8 @@ async function doUpload(){
   $('upmsg').textContent='提交中…最终标题:'+upFinalTitle();
   const j=await post('/upload',{name:selName,video:$('upvideo').value,title:$('uptitle').value,
     desc:$('updesc').value,tags:$('uptags').value,
-    tid:+$('uptid').value||0,delay:+$('updelay').value||0,force:!!upUploaded});
+    tid:+$('uptid').value||0,delay:+$('updelay').value||0,prefix:$('upprefix').value,
+    force:!!upUploaded});
   if(!j.ok)toast('失败:'+j.err);
   else{toast('已提交投稿,进度见 ④ 任务列表','ok');$('upbox').style.display='none';refreshJobs()}
 }

@@ -148,6 +148,7 @@ reference/打码.md#maskapply
 reference/投稿与用量.md
 reference/投稿与用量.md#--delay
 reference/投稿与用量.md#--force
+reference/投稿与用量.md#--prefix
 reference/投稿与用量.md#--video
 reference/投稿与用量.md#upload
 reference/投稿与用量.md#usage

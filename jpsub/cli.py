@@ -587,6 +587,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     up.add_argument(
+        "--prefix",
+        help=("本次投稿的标题前缀(默认 .env 的 UPLOAD_PREFIX);只用于本次,不写回 .env"),
+    )
+    up.add_argument(
         "--login",
         action="store_true",
         help="登录 B 站:复用浏览器里的 cookie,校验后写 .env 的 BILI_COOKIE",
@@ -1376,6 +1380,7 @@ def _dispatch(args) -> Path | None:
             tid=args.tid,
             delay=args.delay,
             video=args.video,
+            prefix=args.prefix,
             force=args.force,
         )
     # run = extract + (默认)translate + render

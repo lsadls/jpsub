@@ -133,6 +133,26 @@ class ReuploadTest(unittest.TestCase):
             shutil.rmtree(work.parent, ignore_errors=True)
 
 
+class ComposeTitleTest(unittest.TestCase):
+    """最终标题:前缀直接拼(不 trim),标题缺省用 info 原标题,截 80 字。"""
+
+    def test_prefix_appended(self):
+        self.assertEqual(
+            upload.compose_title("标题", "原标题", "[搬运] "), "[搬运] 标题"
+        )
+
+    def test_prefix_not_trimmed(self):
+        self.assertEqual(upload.compose_title("标题", "原标题", " "), " 标题")
+
+    def test_empty_title_falls_back_to_orig(self):
+        self.assertEqual(upload.compose_title("", "原标题", ""), "原标题")
+        self.assertEqual(upload.compose_title(None, "原标题", "[搬运]"), "[搬运]原标题")
+
+    def test_truncated_to_80(self):
+        self.assertEqual(len(upload.compose_title("x" * 100, "", "")), 80)
+        self.assertEqual(len(upload.compose_title("x" * 100, "", "[搬运] ")), 80)
+
+
 class UploadPrefixTest(unittest.TestCase):
     """标题前缀必须落到 .env(页面标着「保存后长期有效」),只改运行时变量会重启即丢。"""
 

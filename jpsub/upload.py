@@ -116,6 +116,12 @@ def save_prefix(text: str) -> Path:
     return p
 
 
+def compose_title(title: str | None, orig_title: str, prefix: str) -> str:
+    """最终稿件标题:标题缺省用 info 原标题,前缀直接拼(不 trim),截 80 字。"""
+    t = (title or orig_title).strip() or orig_title
+    return (prefix + t)[:80]
+
+
 # 定时发布可选范围照创作中心投稿页原文:最早 ≥5 分钟 / 最晚 ≤15 天。
 # 旧提交接口 `/x/vu/web/add` 卡的是「发布时间离当前时间必须≥2小时且≤15天」(接口 message
 # 原文,2026-12-13 实测);页面写着 5 分钟,因为页面走 v3 —— 本仓库提交也已改 v3
@@ -394,6 +400,7 @@ def upload(
     tid: int | None = None,
     delay: int | None = None,
     video: str | None = None,
+    prefix: str | None = None,
     force: bool = False,
 ) -> dict:
     """投稿:上传视频 → 提交稿件 → BV 写回 upload.json。返回 {bvid, aid}。
@@ -428,11 +435,9 @@ def upload(
         )
 
     meta = build_meta(work)
-    prefix = load_prefix()
-    title = (title or meta["title"]).strip() or meta["title"]
-    if prefix:  # 网页保存的标题前缀
-        title = prefix + title
-    title = title[:80]
+    # prefix=None 用 .env 保存的前缀(CLI 默认);给定值(含空串)只用于本次,不落盘
+    prefix = load_prefix() if prefix is None else prefix
+    title = compose_title(title, meta["title"], prefix)
     desc = meta["desc"] if desc is None else desc
     tag_list = [t.strip() for t in (tags or meta["tags"]).split(",") if t.strip()]
     tid = int(tid or meta["tid"])
