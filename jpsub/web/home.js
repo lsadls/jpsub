@@ -310,24 +310,39 @@ function upFinalTitle(){  // 最终视频标题:与 upload.upload() 的拼接一
   const t=($('uptitle').value||'').trim()||upOrigTitle;  // 标题留空时服务端用 info.txt 原标题
   return (p+t).slice(0,80);  // 前缀不 trim:服务端就是 prefix+title 直接拼
 }
-function dtLocal(ts){  // 时间戳 → datetime-local 控件值(本地时间 YYYY-MM-DDTHH:MM)
+function dtParts(ts){  // 时间戳 → 本地日期与 24 小时制时分(两位字符串)
   const d=new Date(ts),p=n=>String(n).padStart(2,'0');
-  return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'T'+p(d.getHours())+':'+p(d.getMinutes());
+  return {date:d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate()),hour:p(d.getHours()),min:p(d.getMinutes())};
 }
-function upDelaySecs(){  // 定时控件 → 从现在起的秒数(空=0 立即);非法/已过返回 NaN
-  const v=$('updelay').value;
-  if(!v)return 0;
-  const m=/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(v);
+function dtLocal(ts){  // 时间戳 → 'YYYY-MM-DDTHH:MM'(本地时间,测试与预览用)
+  const p=dtParts(ts);return p.date+'T'+p.hour+':'+p.min;
+}
+function setDelayUI(secs){  // 秒数 → 定时三个控件(空=清空);分钟向上取整,免得被截短到范围下限以下
+  if(!secs){$('updelaydate').value='';$('updelayhour').value='00';$('updelaymin').value='00';return}
+  const t=dtParts(Math.ceil((Date.now()+secs*1000)/60000)*60000);
+  $('updelaydate').value=t.date;$('updelayhour').value=t.hour;$('updelaymin').value=t.min;
+}
+function upDelaySecs(){  // 定时控件(date + 24 小时制时/分) → 从现在起的秒数(空=0 立即);非法/已过返回 NaN
+  const dv=$('updelaydate').value;
+  if(!dv)return 0;
+  const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(dv);
   if(!m)return NaN;
-  // 按本地时区构造(不用 new Date(字符串):无 T 或带空格的写法各浏览器解释不一)
-  const d=new Date(+m[1],+m[2]-1,+m[3],+m[4],+m[5],+(m[6]||0));
+  const hh=$('updelayhour').value,mm=$('updelaymin').value;
+  if(!/^\d{2}$/.test(hh)||!/^\d{2}$/.test(mm))return NaN;
+  // 按本地时区构造(不用 new Date(字符串):各浏览器对日期串的解释不一)
+  const d=new Date(+m[1],+m[2]-1,+m[3],+hh,+mm);
   // 回读比对:不存在的时刻(02-30、夏令时缺口)不静默顺延
   if(d.getFullYear()!=+m[1]||d.getMonth()!=+m[2]-1||d.getDate()!=+m[3]
-    ||d.getHours()!=+m[4]||d.getMinutes()!=+m[5]||d.getSeconds()!=+(m[6]||0))
+    ||d.getHours()!=+hh||d.getMinutes()!=+mm)
     return NaN;
   const secs=Math.round((d.getTime()-Date.now())/1000);
   return secs>0?secs:NaN;  // 已过的时刻不静默变成立即发布
 }
+(function(){  // 定时控件的时/分下拉:24 小时制(原生 time 控件按 locale 显示 12 小时,控不住)
+  const p=n=>String(n).padStart(2,'0');
+  $('updelayhour').innerHTML=Array.from({length:24},(_,i)=>`<option>${p(i)}</option>`).join('');
+  $('updelaymin').innerHTML=Array.from({length:60},(_,i)=>`<option>${p(i)}</option>`).join('');
+})();
 function upPreview(){  // 预览放在标题下面:填了标题却最终变成别的,这里能当场看见
   $('uppreview').textContent='最终视频标题:'+(upFinalTitle()||'(空)');
 }
@@ -370,8 +385,7 @@ async function openUpload(){  // 投稿确认弹窗:预填原标题/简介/标�
   $('uptaggroup').value=upTagGroups.some(g=>g.name===j.tag_group)?j.tag_group:'';
   fill($('uptid'),String(j.tid));
   if(!$('uptid').value)$('uptid').value='22';
-  // 秒数 → 控件(分钟精度)向上取整,免得默认定时被截短到范围下限以下
-  fill($('updelay'),j.delay?dtLocal(Math.ceil((Date.now()+j.delay*1000)/60000)*60000):'');
+  setDelayUI(j.delay||0);
   upLoading=false;ctl.forEach(el=>el.disabled=false);
   upPreview();
   $('upmsg').textContent=(!(j.videos||[]).length?'工作目录里没有视频文件,无法投稿'
