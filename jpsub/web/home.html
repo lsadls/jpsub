@@ -262,9 +262,15 @@ crop参数 <input id=cropval type=text readonly style="width:260px;background:#1
 <div class=hint id=uppreview></div>
 <label style="display:block;margin-top:8px">简介</label>
 <textarea id=updesc rows=6></textarea>
+<div class=field>
+<label>标签(逗号/空格分隔,手写优先)</label>
+<input id=uptags type=text placeholder="逗号/空格分隔,手写优先">
+</div>
+<div class=field style="display:flex;gap:8px;align-items:center">
+<label style="flex:none;white-space:nowrap">标签组</label>
+<select id=uptaggroup onchange=useTagGroup()><option value="">— 标签组 —</option></select>
+</div>
 <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">
-<label>标签 <input id=uptags type=text style=width:300px placeholder="逗号/空格分隔,手写优先"></label>
-<label>标签组 <select id=uptaggroup onchange=useTagGroup()><option value="">— 标签组 —</option></select></label>
 <label>分区 <select id=uptid>
 <option value=22>鬼畜调教</option>
 <option value=26>音MAD</option>

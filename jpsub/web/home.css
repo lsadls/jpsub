@@ -75,6 +75,7 @@ details#help b{color:var(--ink-dim)}
 #upbox .field{margin-top:8px}
 #upbox label{display:block;color:var(--ink-dim);font-size:12px}
 #upbox input[type=text],#upbox select{width:100%}
+#upbox #uptaggroup{width:auto;max-width:220px}
 #glbox textarea{font-family:var(--mono);font-size:13px}
 #taglist{display:flex;flex-wrap:wrap;gap:6px;max-width:70vw}
 .tagb{padding:4px 10px}
