@@ -1,8 +1,9 @@
 // $/esc/post/toast/subscribe 在 common.js 里(三个页面共用)
+// ② 两表的列宽(与 #listhead/#archlisthead 的 colgroup 同源):重建行时必须一起补回
+const COLS='<colgroup><col style=width:44%><col style=width:26%><col></colgroup>';
 let selName=null;
 function setSel(n){selName=n;
   const el=$('selname');if(el)el.textContent=n||'未选择';
-  syncBar();
   document.querySelectorAll('#list tr[data-name],#archlist tr[data-name]').forEach(tr=>
     tr.classList.toggle('sel',tr.dataset.name===n));}
 async function delWork(){
@@ -206,7 +207,7 @@ let lastJobs=null;  // 最近一次任务快照(由 SSE 推送)
 function renderJobs(j){
   const box=$('jobs');
   if(!j.jobs.length){box.innerHTML='<div class=hint>还没有任务:在 ① 下载或上传视频后会出现在这里</div>';
-    jobsLen='';selJob=-1;syncBar();return}
+    jobsLen='';selJob=-1;return}
   jobsLen=j.n;
   // 全量重建会把用户正在看的位置弹回顶部:重建前后自己保存/恢复滚动
   const keepTop=box.scrollTop;
@@ -222,19 +223,6 @@ function renderJobs(j){
   so.textContent=sj?sj.lines.join('\n'):'(输出显示在这里)';
   so.scrollTop=so.scrollHeight;
   box.scrollTop=keepTop;
-  syncBar();
-}
-// 顶部状态条:按按钮时也看得见「选中了谁、在跑什么」。
-// 原先这两条信息分居 ②/④,滚到 ① 按按钮时都不可见。
-function syncBar(){
-  const nm=$('barname');
-  if(nm)nm.textContent=selName||'未选择条目';
-  const jb=$('barjob');
-  if(!jb)return;
-  const jobs=(lastJobs&&lastJobs.jobs)||[];
-  const run=jobs.filter(x=>x.st==='run');
-  jb.textContent=run.length?('运行中:'+(run[0].label||'任务')+(run.length>1?' 等 '+run.length+' 个':'')):'空闲';
-  jb.className=run.length?'run':'';
 }
 function pickJob(i){selJob=i;if(lastJobs)renderJobs(lastJobs)}
 async function killJob(){
@@ -265,7 +253,9 @@ async function refresh(){
   if(s===lastList)return;  // 无变化不重建表格,避免重建瞬间吞掉点击
   lastList=s;
   const tb=$('list');
-  tb.innerHTML='<tr><th style=width:44%>名称</th><th style=width:26%>选择字幕区</th><th>状态</th></tr>';
+  // 表头在 #listhead(静态一行,不随列表滚动);清空重建时要连 colgroup 一起补回,
+  // 否则列宽退回等分,与表头对不齐
+  tb.innerHTML=COLS;
   const active=j.items.filter(it=>!it.archived);
   const arch=j.items.filter(it=>it.archived);
   if(!active.length&&!arch.length){
@@ -275,7 +265,7 @@ async function refresh(){
   active.forEach(it=>tb.appendChild(listRow(it)));
   // 归档是另一个列表:自己的表头,默认收起(元素不重建,展开状态自然保留)
   const at=$('archlist');
-  at.innerHTML='<tr><th style=width:44%>名称</th><th style=width:26%>选择字幕区</th><th>状态</th></tr>';
+  at.innerHTML=COLS;
   arch.forEach(it=>at.appendChild(listRow(it)));
   $('archn').textContent=arch.length;
   $('archwrap').style.display=arch.length?'':'none';
@@ -572,9 +562,12 @@ function toggleArch(){
   const open=$('archbtn').getAttribute('aria-expanded')!=='true';
   $('archbtn').setAttribute('aria-expanded',open);
   $('archarrow').textContent=open?'▾':'▸';
+  $('archlisthead').style.display=open?'':'none';
   $('archlistbox').style.display=open?'':'none';
+  $('listhead').style.display=open?'none':'';
   $('listbox').style.display=open?'none':'';
 }
+$('archlisthead').style.display='none';
 $('archlistbox').style.display='none';
 refresh();
 // 任务状态由服务端推送(SSE):首帧就是当前快照,不用先拉一次

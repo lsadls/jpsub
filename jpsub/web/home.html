@@ -4,9 +4,6 @@
 <h2 style=margin:0>jpsub 主页</h2>
 <button onclick=quitApp()>退出程序</button>
 </div>
-<div id=bar role=status aria-live=polite>
-<span>选中 <b id=barname>未选择条目</b></span><span class=sep>·</span><span id=barjob>空闲</span>
-</div>
 <div id=grid>
 <div class=col>
 <div class=pane>
@@ -99,10 +96,14 @@
 <div class=inner>
 <div class="pane list">
 <h3>② output/ 视频与工作目录（点击行选中） <span id=selname></span> <button onclick=openDir()>打开文件夹</button></h3>
-<div id=listbox><table id=list><tr><th style=width:50%>名称</th><th>状态</th></tr></table></div>
+<div id=listhead><table><colgroup><col style=width:44%><col style=width:26%><col></colgroup>
+<tr><th>名称</th><th>选择字幕区</th><th>状态</th></tr></table></div>
+<div id=listbox><table id=list><colgroup><col style=width:44%><col style=width:26%><col></colgroup></table></div>
 <div id=archwrap style="display:none">
 <button id=archbtn aria-expanded=false onclick=toggleArch()><span id=archarrow>▸</span> 已归档 <span id=archn>0</span> 项（视频已删,在 output/archive/）</button>
-<div id=archlistbox><table id=archlist><tr><th style=width:44%>名称</th><th style=width:26%>选择字幕区</th><th>状态</th></tr></table></div>
+<div id=archlisthead><table><colgroup><col style=width:44%><col style=width:26%><col></colgroup>
+<tr><th>名称</th><th>选择字幕区</th><th>状态</th></tr></table></div>
+<div id=archlistbox><table id=archlist><colgroup><col style=width:44%><col style=width:26%><col></colgroup></table></div>
 </div>
 </div>
 <div class="pane jobs">
