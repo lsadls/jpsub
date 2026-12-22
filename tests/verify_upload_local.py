@@ -184,8 +184,8 @@ class UploadPrefixTest(unittest.TestCase):
 
 
 class BuildMetaTest(unittest.TestCase):
-    """简介 = 标题/原作者/时间/URL + 原简介 + 末尾一行「标签: ...」;
-    标签字段(投稿 tag)仍单独取自 info 标签行。"""
+    """简介 = 标题/原作者/时间/URL + 原简介,不含标签行;
+    标签字段(投稿 tag)与简介互不污染。"""
 
     def _work(self, tags_line: str) -> object:
         from pathlib import Path
@@ -202,16 +202,25 @@ class BuildMetaTest(unittest.TestCase):
         (work / "info.txt").write_text(text, encoding="utf-8")
         return work
 
-    def test_desc_ends_with_tags_line(self):
+    def test_desc_excludes_tags_line(self):
         import shutil
+        from unittest import mock
+
+        from jpsub import settings
 
         work = self._work("标签:测试,搬运\n")
         try:
-            meta = upload.build_meta(work)
-            self.assertTrue(meta["desc"].endswith("\n\n标签: 测试,搬运"), meta["desc"])
+            # 标签组/兜底清空:这一项只钉简介与 info 标签行的关系
+            with (
+                mock.patch.object(settings, "UPLOAD_TAG_GROUP", ""),
+                mock.patch.object(settings, "UPLOAD_TAGS", ""),
+            ):
+                meta = upload.build_meta(work)
+            self.assertNotIn("标签:", meta["desc"], meta["desc"])
+            self.assertFalse(meta["desc"].endswith("\n"), meta["desc"])
             self.assertIn("原标题:测试标题", meta["desc"])
             self.assertIn("简介第一行\n原简介第二行", meta["desc"])
-            self.assertEqual(meta["tags"], "测试, 搬运", "投稿 tag 字段被简介污染")
+            self.assertEqual(meta["tags"], "", "默认不用 info 原标签,不该被简介污染")
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
@@ -225,6 +234,156 @@ class BuildMetaTest(unittest.TestCase):
             self.assertFalse(meta["desc"].endswith("\n"), meta["desc"])
         finally:
             shutil.rmtree(work, ignore_errors=True)
+
+
+class TagSourceTest(unittest.TestCase):
+    """投稿标签来源:手写 > 标签组 > UPLOAD_TAGS > info 原标签(仅 USE_INFO_TAGS 开时)。"""
+
+    def setUp(self):
+        from unittest import mock
+
+        from jpsub import settings
+
+        self._settings = settings
+        self._patches = [
+            mock.patch.object(settings, "UPLOAD_TAG_GROUPS", {}),
+            mock.patch.object(settings, "UPLOAD_TAG_GROUP", ""),
+            mock.patch.object(settings, "UPLOAD_TAGS", ""),
+            mock.patch.object(settings, "UPLOAD_USE_INFO_TAGS", False),
+        ]
+        for p in self._patches:
+            p.start()
+
+    def tearDown(self):
+        for p in reversed(self._patches):
+            p.stop()
+
+    def test_default_ignores_info_tags(self):
+        self.assertEqual(upload.pick_tags("原A,原B"), [], "默认不该沿用 info 原标签")
+
+    def test_use_info_tags_restores_old_behaviour(self):
+        self._settings.UPLOAD_USE_INFO_TAGS = True
+        self.assertEqual(upload.pick_tags("原A,原B"), ["原A", "原B"])
+        self._settings.UPLOAD_TAGS = "兜底1,兜底2"
+        self.assertEqual(upload.pick_tags(""), ["兜底1", "兜底2"], "原标签空时没回兜底")
+
+    def test_group_beats_upload_tags(self):
+        self._settings.UPLOAD_TAG_GROUPS = {"拓也": "拓也 AI拓也 例のアレ"}
+        self._settings.UPLOAD_TAG_GROUP = "拓也"
+        self._settings.UPLOAD_TAGS = "兜底"
+        self._settings.UPLOAD_USE_INFO_TAGS = True
+        self.assertEqual(upload.pick_tags("原A"), ["拓也", "AI拓也", "例のアレ"])
+
+    def test_explicit_group_overrides_default(self):
+        self._settings.UPLOAD_TAG_GROUPS = {"甲": ["甲1", "甲2"], "乙": "乙1、乙2"}
+        self._settings.UPLOAD_TAG_GROUP = "甲"
+        self.assertEqual(upload.pick_tags("", "乙"), ["乙1", "乙2"])
+
+    def test_unknown_group_errors(self):
+        self._settings.UPLOAD_TAG_GROUPS = {"甲": "甲1"}
+        with self.assertRaises(SystemExit) as cm:
+            upload.pick_tags("", "不存在")
+        self.assertIn("标签组不存在", str(cm.exception))
+
+    def test_upload_tags_fallback(self):
+        self._settings.UPLOAD_TAGS = "兜底1,兜底2"
+        self.assertEqual(upload.pick_tags("原A"), ["兜底1", "兜底2"])
+
+    def test_split_separators(self):
+        self.assertEqual(
+            upload.split_tags("甲,乙、丙 丁　戊"), ["甲", "乙", "丙", "丁", "戊"]
+        )
+        self.assertEqual(upload.split_tags(None), [])
+
+    def test_meta_exposes_groups_for_popup(self):
+        import shutil
+        from pathlib import Path
+
+        self._settings.UPLOAD_TAG_GROUPS = {"拓也": "拓也,AI拓也"}
+        self._settings.UPLOAD_TAG_GROUP = "拓也"
+        work = Path(harness.scratch(prefix="uptagmeta-"))
+        (work / "info.txt").write_text(
+            "https://www.nicovideo.jp/watch/sm9\n原标题:t\n标签:原A\n", encoding="utf-8"
+        )
+        try:
+            meta = upload.build_meta(work)
+            self.assertEqual(meta["tags"], "拓也, AI拓也")
+            self.assertEqual(meta["tag_group"], "拓也")
+            self.assertEqual(
+                meta["tag_groups"], [{"name": "拓也", "tags": "拓也, AI拓也"}]
+            )
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+class TagHandedToDataTest(unittest.TestCase):
+    """投稿提交时真正塞进 Data.tag 的标签:手写 > --tag-group > 默认组,原标签不用。"""
+
+    class _FakeBili:
+        last: object = None
+
+        def __init__(self, data):
+            self.data = data
+            TagHandedToDataTest._FakeBili.last = data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def login(self, *a):
+            pass
+
+        def upload_file(self, *a):
+            return {"cid": 1, "filename": "x"}
+
+        def cover_up(self, *a):
+            return "http://x"
+
+        def submit(self, *a):
+            return {"code": 0, "data": {"bvid": "BV1new", "aid": 2}}
+
+    def _run(self, **kw):
+        import shutil
+        from unittest import mock
+
+        from jpsub import settings
+
+        work = Path(harness.scratch(prefix="uptagdata-"))
+        (work / "info.txt").write_text(
+            "https://www.nicovideo.jp/watch/sm9\n原标题:t\n标签:原A,原B\n",
+            encoding="utf-8",
+        )
+        try:
+            with (
+                mock.patch.object(
+                    settings, "UPLOAD_TAG_GROUPS", {"拓也": "拓也,AI拓也"}
+                ),
+                mock.patch.object(settings, "UPLOAD_TAG_GROUP", "拓也"),
+                mock.patch.object(settings, "UPLOAD_TAGS", ""),
+                mock.patch.object(settings, "UPLOAD_USE_INFO_TAGS", False),
+                mock.patch.object(
+                    upload, "cookie_doc", return_value={"cookie_info": {}}
+                ),
+                mock.patch.object(
+                    upload, "_find_upload_video", return_value=work / "v.mp4"
+                ),
+                mock.patch.object(upload, "BiliBili", self._FakeBili),
+            ):
+                upload.upload(work, **kw)
+            return self._FakeBili.last.tag
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def test_default_group(self):
+        self.assertEqual(self._run(), "拓也,AI拓也")
+
+    def test_handwritten_tags_win(self):
+        self.assertEqual(self._run(tags="手写1 手写2"), "手写1,手写2")
+
+    def test_explicit_group(self):
+        self.assertEqual(self._run(tag_group="拓也"), "拓也,AI拓也")
 
 
 class PickVideoTest(unittest.TestCase):

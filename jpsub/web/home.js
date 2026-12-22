@@ -307,6 +307,11 @@ async function cpTag(b){
 let upLoading=false;   // /upload-meta 还没回来:期间禁用表单,免得先输入再被预填覆盖
 let upOrigTitle='';    // info.txt 原标题,标题留空时服务端用它,预览要显示出来
 let upUploaded=null;   // 该条目已投稿记录(upload.json):提交前弹确认,确认后才带 force 重投
+let upTagGroups=[];    // .env 的 UPLOAD_TAG_GROUPS:下拉选一组填进标签框(填完还能手改)
+function useTagGroup(){  // 选标签组 → 覆写标签框(标签框最终内容才是提交的 tag)
+  const g=upTagGroups.find(x=>x.name===$('uptaggroup').value);
+  if(g)$('uptags').value=g.tags;
+}
 function upFinalTitle(){  // 最终视频标题:与 upload.upload() 的拼接一致(前缀+标题,截 80 字)
   const p=$('upprefix').value||'';
   const t=($('uptitle').value||'').trim()||upOrigTitle;  // 标题留空时服务端用 info.txt 原标题
@@ -366,6 +371,10 @@ async function openUpload(){  // 投稿确认弹窗:预填原标题/简介/标�
   fill(t,j.title);
   fill($('updesc'),j.desc);
   fill($('uptags'),j.tags);
+  upTagGroups=j.tag_groups||[];
+  $('uptaggroup').innerHTML='<option value="">— 标签组 —</option>'+
+    upTagGroups.map(g=>`<option value="${esc(g.name)}">${esc(g.name)}</option>`).join('');
+  $('uptaggroup').value=upTagGroups.some(g=>g.name===j.tag_group)?j.tag_group:'';
   fill($('uptid'),String(j.tid));
   if(!$('uptid').value)$('uptid').value='22';
   // 秒数 → 控件(分钟精度)向上取整,免得默认定时被截短到范围下限以下

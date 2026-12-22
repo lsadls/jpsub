@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 
@@ -85,12 +86,47 @@ def read_info(work: Path) -> dict:
     return out
 
 
-def pick_tags(info_tags: str) -> list[str]:
-    """投稿标签:直接用 info.txt 标签行;为空回退 settings.UPLOAD_TAGS。"""
-    tags = [t.strip() for t in info_tags.split(",") if t.strip()]
-    if tags:
-        return tags
-    return [x.strip() for x in str(settings.UPLOAD_TAGS or "").split(",") if x.strip()]
+def split_tags(text) -> list[str]:
+    """标签串切分:逗号(半角/全角)、顿号、空白都算分隔。"""
+    return [t for t in re.split(r"[,，、\s]+", str(text or "")) if t]
+
+
+def tag_groups() -> dict[str, list[str]]:
+    """投稿标签组:组名 → 标签列表(`settings.UPLOAD_TAG_GROUPS` 的值可为分隔串或列表)。"""
+    out: dict[str, list[str]] = {}
+    for name, val in (getattr(settings, "UPLOAD_TAG_GROUPS", None) or {}).items():
+        raw = (
+            [str(t).strip() for t in val]
+            if isinstance(val, (list, tuple, set))
+            else split_tags(val)
+        )
+        tags = [t for t in raw if t]
+        if str(name).strip() and tags:
+            out[str(name).strip()] = tags
+    return out
+
+
+def pick_tags(info_tags: str, group: str | None = None) -> list[str]:
+    """投稿标签默认值:标签组(显式 group > `UPLOAD_TAG_GROUP`) > `UPLOAD_TAGS` >
+    info.txt 标签行(仅 `UPLOAD_USE_INFO_TAGS` 为真时)。手写标签在 upload() 里压过这里。"""
+    groups = tag_groups()
+    name = (
+        group
+        if group is not None
+        else str(getattr(settings, "UPLOAD_TAG_GROUP", "") or "")
+    ).strip()
+    if name:
+        if name not in groups:
+            raise SystemExit(
+                f"标签组不存在:{name}"
+                f"(.env 的 UPLOAD_TAG_GROUPS 里有:{', '.join(groups) or '无'})"
+            )
+        return list(groups[name])
+    if getattr(settings, "UPLOAD_USE_INFO_TAGS", False):
+        tags = split_tags(info_tags)
+        if tags:
+            return tags
+    return split_tags(getattr(settings, "UPLOAD_TAGS", ""))
 
 
 def load_prefix() -> str:
@@ -229,7 +265,7 @@ def build_meta(work: Path) -> dict:
     """组装稿件元信息(主页确认表单预填用):{title, desc, tags, tid, delay}。
 
     标题默认 info.txt 原标题(不翻译,由用户在弹窗里填);简介 = 原标题/原作者/
-    投稿时间/原视频 URL + 多行原简介(网盘行下载时已剔除) + 末尾一行「标签: ...」;
+    投稿时间/原视频 URL + 多行原简介(网盘行下载时已剔除),不含标签行;
     标签字段(投稿 tag)直接用 info 标签行。"""
     info = read_info(work)
     desc = info["desc"]
@@ -247,16 +283,14 @@ def build_meta(work: Path) -> dict:
         desc = f"{head}\n\n{desc}"
     elif head:
         desc = head
-    # 简介末尾附一行标签:info.txt 的「标签:」是元数据(投稿 tag 另有 set_tag 字段),
-    # 但原站简介里通常也列着标签,照着带上;没有标签就不留空行
-    if info["tags"]:
-        tags_line = f"标签: {info['tags']}"
-        desc = f"{desc}\n\n{tags_line}" if desc else tags_line
+    groups = tag_groups()
     return {
         "title": info["title"] or "",
         "orig_title": info["title"],
         "desc": desc,
         "tags": ", ".join(pick_tags(info["tags"])),
+        "tag_groups": [{"name": k, "tags": ", ".join(v)} for k, v in groups.items()],
+        "tag_group": str(getattr(settings, "UPLOAD_TAG_GROUP", "") or ""),
         "tid": settings.UPLOAD_TID,
         "delay": settings.UPLOAD_DELAY,
         "source": info["url"],
@@ -397,6 +431,7 @@ def upload(
     title: str | None = None,
     desc: str | None = None,
     tags: str | None = None,
+    tag_group: str | None = None,
     tid: int | None = None,
     delay: int | None = None,
     video: str | None = None,
@@ -439,7 +474,10 @@ def upload(
     prefix = load_prefix() if prefix is None else prefix
     title = compose_title(title, meta["title"], prefix)
     desc = meta["desc"] if desc is None else desc
-    tag_list = [t.strip() for t in (tags or meta["tags"]).split(",") if t.strip()]
+    # 手写标签(--tags/弹窗输入)压过一切;否则按 --tag-group > UPLOAD_TAG_GROUP > 兜底
+    tag_list = (
+        split_tags(tags) if tags else pick_tags(read_info(work)["tags"], tag_group)
+    )
     tid = int(tid or meta["tid"])
     delay = int(delay if delay is not None else meta["delay"]) or 0
 

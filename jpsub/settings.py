@@ -174,7 +174,13 @@ EDIT_PLAYBACK_RATE = 1.0  # edit 页视频默认播放速度,如 0.5/1.25/2.0
 BILI_COOKIE = ""
 UPLOAD_TID = 22  # 投稿分区 tid(鬼畜主区119的二级分区:22鬼畜调教 26音MAD 126人力VOCALOID 216鬼畜剧场)
 UPLOAD_PREFIX = ""  # 投稿标题前缀(如 "[搬运]"),主页「保存前缀」写回 .env 并立即生效
-UPLOAD_TAGS = ""  # 兜底标签(info.txt 无标签行时用),逗号分隔
+UPLOAD_TAGS = ""  # 默认投稿标签(逗号/空格分隔),没选标签组也没手填时用
+# 投稿标签是否沿用 info.txt 标签行:False(默认)=不用原标签,只取标签组/UPLOAD_TAGS/手填;
+# True=旧行为(优先 info.txt 标签行,空则 UPLOAD_TAGS)
+UPLOAD_USE_INFO_TAGS = False
+# 投稿标签组:组名 → 标签(逗号/空格分隔的字符串或列表),主页投稿弹窗下拉选
+UPLOAD_TAG_GROUPS: dict[str, str] = {}
+UPLOAD_TAG_GROUP = ""  # 默认投稿用哪个标签组(空=不用);名字须在 UPLOAD_TAG_GROUPS 里
 UPLOAD_DELAY = 0  # 定时发布:从现在起延迟的秒数;0=立即发布(B 站 可选范围 5 分钟 ~ 15 天)
 
 

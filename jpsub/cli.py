@@ -582,7 +582,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     up.add_argument("--title", help="稿件标题(默认 info.txt 原标题的 AI 译文)")
     up.add_argument("--desc", help="稿件简介(默认 info.txt 组装)")
-    up.add_argument("--tags", help="逗号分隔标签(默认 settings.UPLOAD_TAGS)")
+    up.add_argument(
+        "--tags",
+        help="手写标签(逗号/空格分隔,压过标签组与 .env 的 UPLOAD_TAGS)",
+    )
+    up.add_argument(
+        "--tag-group",
+        help=(
+            "用 .env 的 UPLOAD_TAG_GROUPS 里的哪组标签"
+            "(默认 settings.UPLOAD_TAG_GROUP;--tags 优先)"
+        ),
+    )
     up.add_argument("--tid", type=int, help="分区 tid(默认 settings.UPLOAD_TID)")
     up.add_argument(
         "--video",
@@ -1472,6 +1482,7 @@ def _dispatch(args) -> Path | None:
             title=args.title,
             desc=args.desc,
             tags=args.tags,
+            tag_group=args.tag_group,
             tid=args.tid,
             delay=args.delay,
             video=args.video,

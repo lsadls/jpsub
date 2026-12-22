@@ -9,7 +9,7 @@
    jpsub upload --login --cookie 'SESSDATA=...; bili_jct=...'
    ```
    校验后写入 [`.env`](../reference/环境配置.md#.env) 的 [`BILI_COOKIE`](../reference/环境配置.md#BILI_COOKIE)（唯一真源）。也可 `--cookie -` 从 stdin 读 yt-dlp 导出的 cookies.txt。
-2. 主页 ② 选中条目 → 「投稿」，弹窗选视频（默认打码版）、预填标题/简介/标签/分区/定时，确认上传；或命令行：
+2. 主页 ② 选中条目 → 「投稿」，弹窗选视频（默认打码版）、预填标题/简介/标签/分区/定时（标签可用「标签组」下拉从 [`.env`](../reference/环境配置.md#.env) 的 `UPLOAD_TAG_GROUPS` 选一组，也能手改），确认上传；或命令行：
    ```bash
    jpsub upload output/sm114514.jpsub --title "标题" --tid 22 --delay 3600
    ```
