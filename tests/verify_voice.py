@@ -214,6 +214,36 @@ def check_solve() -> None:
         "solve 长分句不被丢弃(丢弃代价 > 匹配封顶)",
         spans_k[0] is not None and voice._ALIGN_DROP > voice._ALIGN_CAP,
     )
+    # 真人录音里的弱音被压成碎音:4 个碎音共 0.14 秒、跨度 1.55 秒,而后面才是
+    # 36.8 mora 长句真正的 4.94 秒语音;只按跨度算会把长句错配到碎音上
+    tiny_ut = [
+        (273.9258, 273.9722),
+        (274.4366, 274.4599),
+        (274.9243, 274.9475),
+        (275.4351, 276.48),
+        (276.9444, 276.9676),
+        (277.432, 277.4552),
+        (278.4305, 283.3763),
+    ]
+    spans_f, _ = voice.solve([10.4, 36.8], tiny_ut, 0.1277, set())
+    check(
+        "solve 长句不配到碎音(真实语音下限)",
+        pairs_close(spans_f, [(273.9258, 276.48), (276.9444, 283.3763)], 1e-3),
+        str(spans_f),
+    )
+    # 2:1 把一段语音劈成两半时每半也要够预期时长的下限,两句长台词不能压进同一短语段
+    spans_g, _ = voice.solve([26.2, 15.4], [(10.0, 10.2)], 0.1277, set())
+    check(
+        "solve 2:1 每半真实语音不足时不硬劈",
+        spans_g[0] is None and pairs_close([s for s in spans_g if s], [(10.0, 10.2)]),
+        str(spans_g),
+    )
+    spans_gu, _ = voice.solve([26.2, 15.4], [(10.0, 10.2)], 0.1277, {0})
+    check(
+        "solve 2:1 不确定分句仍按权重切分",
+        pairs_close(spans_gu, [(10.0, 10.125962), (10.125962, 10.2)], 1e-4),
+        str(spans_gu),
+    )
 
 
 def check_align_screens() -> None:

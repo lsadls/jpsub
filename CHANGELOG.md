@@ -5,6 +5,9 @@
 
 ## 2026-12-22
 
+### Fixed
+- **语音对齐把长台词错配到碎音、同段语音被硬劈给两句**：按人工修正的基准（某条 0–11 屏）逐项定位后改两处判据：`solve` 的匹配代价除跨度外还看真实语音时长（匹配到的语段时长之和），低于 `_ALIGN_SPEECH_FLOOR`=0.25 × 文本预期时长(c × mora) 直接取封顶代价——原先 10.4 mora 的台词跨到 4 个碎音（跨度 1.02 秒 ≈ 预期 1.33 秒、真实语音仅 0.09 秒）也判成接近，把下一句 36.8 mora 的长句挤进碎音、真语音反而分给短句；`_ALIGN_SPAN_PEN` 0.3→0.15，1:k 多跨一段的惩罚降低，避免 2:1 切不动时相邻分句被拆到同一语段两侧。另保留 2:1 每半需 >= `_ALIGN_DUR_RATIO` × 文本预期时长的下限守卫（不确定分句除外）。该条 0–11 屏与基准的累计偏差 10.99→5.05 秒、差异 8→5 处，剩余 7#5、8#1/8#2、8#7、9#4（0.26 秒边界）；11#0/11#1 偏差降到 0.05/0.014 秒，屏 1–6、10、16–26 零回归。涉及 `jpsub/voice.py`、`tests/verify_voice.py`（93→96 项，新增碎音与 2:1 下限回归）、`docs/learn/06-识别链路.md#voice-align`。
+
 ### Removed
 - **翻译缓存 `cache.json` 全链路删除**：不再有独立翻译缓存，`screens.json` 子项的 `tr` 是唯一译文来源，续翻判据只看它（`handoff.pending_texts`/`resolve` 去掉 cache 参数）。删 `jpsub/cache.py`（`TranslationCache`）与 `WorkDir.cache`、`cli` 的 `--cache`、`pipeline` 的请求 `cache` 字段与 `long_translate(cache)`；`expand_long_segments` 改名 `expand_long_screens`（翻译前拆屏，屏结构即开关键）。译文编辑页 `/unt` 不再有服务端删缓存动作，长文 `sents` 单句译文恒空（要译文先翻进 `screens.json`）。
 - **主页「③ 批量脚本」区**：删掉主页下方整行的脚本框（`textarea#stext`、`运行脚本` 按钮、`home.js` 的 `runScript()` 与 `home.css` 的 `.pane.script`），批量任务改用命令行 `jpsub -s jobs.txt`；`POST /script` 路由与 `home._h_script` 保留（接口仍在，页面不再调用）。原脚本区里的「自定义参数」`input#extra` 移到左列「自定义命令」下方单独一行（`job()`/`runSub()` 仍读它），任务输出框 `#sout` 移进「③ 任务」面板（原「④ 任务」顺延为 ③，`home.js`、`home.py` 的提示文案同步），`.outbox` 高度上限 45vh→22vh（右列空间有限）。涉及 `jpsub/web/home.{html,js,css}`、`jpsub/home.py`；文档 `docs/learn/21-批量脚本.md`、`docs/learn/20-网页协议.md`、`docs/guides/批量跑视频.md` 同步。

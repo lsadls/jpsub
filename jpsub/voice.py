@@ -39,7 +39,8 @@ _BGM_RATIO_MAX = 0.30  # BGM 覆盖占全片 >= 此比例就改走自适应阈�
 _ALIGN_ROUNDS = 4  # 语速比例 c 的自估迭代轮数
 _ALIGN_CAP = 1.5  # 单条匹配代价封顶,避免离群时长主导 DP
 _ALIGN_SPAN_MAX = 4  # 一个分句最多跨几个相邻语段(1:k 匹配)
-_ALIGN_SPAN_PEN = 0.3  # 1:k 每多跨一个语段的代价:跨掉的是停顿,别跨太远
+_ALIGN_SPAN_PEN = 0.15  # 1:k 每多跨一个语段的代价:跨掉的是停顿,别跨太远
+_ALIGN_SPEECH_FLOOR = 0.25  # 匹配到的真实语音时长下限 = 此比例 x 文本预期时长(c x mora)
 _ALIGN_DROP = 2.0  # 丢弃一个分句的代价:必须 > _ALIGN_CAP,否则长句宁丢不配
 _ALIGN_DUR_RATIO = 0.5  # 子项时长下限 = 此比例 x 文本预期时长(c x mora)
 _ALIGN_PAD = 0.2  # 对齐后子项前后各留的余量(秒):字幕别卡着语音边起落
@@ -317,11 +318,18 @@ def solve(
     bk: list[list[tuple | None]] = [[None] * (m + 1) for _ in range(n + 1)]
     dp[0][0] = 0.0
 
-    def cost(dur: float, w: float, idx: int | None = None) -> float:
+    def cost(dur: float, w: float, speech: float, idx: int | None = None) -> float:
         # 不确定分句(省略号/拖长音等)文本权重不可靠,给固定低代价吸收时长偏差
         if idx is not None and idx in unsure:
             return 0.3
-        return min(cap, abs(math.log(dur / (c * w)))) if dur > 0 and w > 0 else cap
+        if dur <= 0 or w <= 0:
+            return cap
+        # `dur` 是跨度(含中间停顿),`speech` 才是真实语音:整句只配到几段碎音时
+        # 跨度可能刚好接近预期(实测 10.4 mora 的台词配到 3 个共 0.09 秒的碎音、
+        # 跨度 1.02 秒 ≈ 预期 1.33 秒),所以再看一眼真实语音够不够
+        if speech < _ALIGN_SPEECH_FLOOR * c * w:
+            return cap
+        return min(cap, abs(math.log(dur / (c * w))))
 
     for i in range(n + 1):
         for j in range(m + 1):
@@ -338,16 +346,25 @@ def solve(
                 d = ut[j][1] - ut[j][0]
                 for k in range(1, min(_ALIGN_SPAN_MAX, m - j) + 1):
                     dk = ut[j + k - 1][1] - ut[j][0]
-                    cc = v + cost(dk, cw[i], i) + _ALIGN_SPAN_PEN * (k - 1)
+                    sp = sum(ut[j + r][1] - ut[j + r][0] for r in range(k))
+                    cc = v + cost(dk, cw[i], sp, i) + _ALIGN_SPAN_PEN * (k - 1)
                     if cc < dp[i + 1][j + k]:
                         dp[i + 1][j + k] = cc
                         bk[i + 1][j + k] = ("1:k", i, j, k)
                 if i + 1 < n:
                     tag = i if (i in unsure or i + 1 in unsure) else None
-                    cc = v + cost(d, cw[i] + cw[i + 1], tag) + 0.6
-                    if cc < dp[i + 2][j + 1]:
-                        dp[i + 2][j + 1] = cc
-                        bk[i + 2][j + 1] = ("2:1", i, j)
+                    tot = cw[i] + cw[i + 1]
+                    d1 = d * (cw[i] / tot if tot > 0 else 0.5)
+                    # 2:1 把一段语音劈成两半:每半也要够预期时长的下限,否则两句长台词
+                    # 被压进同一个短语段(实测 26.2/15.4 mora 各得 0.05 s/mora)
+                    if tag is not None or (
+                        d1 >= _ALIGN_DUR_RATIO * c * cw[i]
+                        and d - d1 >= _ALIGN_DUR_RATIO * c * cw[i + 1]
+                    ):
+                        cc = v + cost(d, tot, d, tag) + 0.6
+                        if cc < dp[i + 2][j + 1]:
+                            dp[i + 2][j + 1] = cc
+                            bk[i + 2][j + 1] = ("2:1", i, j)
     bj = min(range(m + 1), key=lambda j: dp[n][j])
     i, j = n, bj
     ops = []
