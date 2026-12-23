@@ -141,34 +141,6 @@
 - **投稿登录态不再派生 `data/cookies.json`：`.env` 的 `BILI_COOKIE` 直接进 `bili.py`**：原先每次投稿都要把 `.env` 那一行解析成 `data/cookies.json`（`upload.sync_cookie_file` + `bili_login.save_cookies`），`bili.BiliBili.login` 只认文件路径。现 `bili_login.cookie_doc()` 在内存里组装同样的文档，`BiliBili.login` 额外接受 dict（传字符串路径时仍是上游行为，外部脚本不受影响），`upload.cookie_doc()` 直接传；`save_login` 只写 `.env`。涉及 `jpsub/bili.py`、`jpsub/bili_login.py`、`jpsub/upload.py`、`jpsub/settings.py`、`.env.example`、`jpsub/web/home.html`；文档 [docs/upload.md](docs/upload.md)、[docs/settings.md](docs/settings.md)、[docs/cli.md](docs/cli.md) §16、[docs/home.md](docs/home.md)、[docs/bili.md](docs/bili.md)；验收 `tests/verify_webapp.py` 的 A5 登录组
 - **A3 端点快照不再钉整页字节/二进制哈希**：`tests/verify_webapp.py` 原先对 `GET /` 存 `[len, sha256]`、对 `GET /video` 也存哈希，改一行文案就要手改 fixture，红了也看不出改了什么。现 `GET /` 退出 golden，改由 A4 断言渲染骨架（`<!doctype html>`、`<title>`、`/web/<页>.css|.js`）与 `Content-Type`；二进制响应按 `file` 字段与 fixture 逐字节比对；`hashlib` 与 `sha_len` 分支从该脚本移除。涉及 `tests/verify_webapp.py`、`tests/fixtures/webapp_golden/*/responses.json`
 - **文档站收敛：删除 `docs/index.md`，旧文档正文移到仓库根 `archive/`**：导航迁入仓库根 `AGENTS.md` 的 Docs Index（不再维护第二份索引）；16 篇旧文档正文 git mv 到仓库根 `archive/`，`docs/` 根留一行跳转桩，保住 AGENTS 红线里的 `docs/cli.md` 等链接；`docs/readme.md` 去归档横幅恢复为概览页。同步 `tests/verify_docs.py`（CANON 去 index、readme 归规范页）与 `docs/urls.redirects.txt`（21 条离开清单的页面/锚点登记到 AGENTS 或 archive）。
-
-### Fixed
-- **`AGENTS.md` 指针改指当前 docs 页**：R1–R13、场景→落点表、验收命令里 14 处链接原先指向 `docs/` 根的一行跳转桩（`cli.md`/`mask.md`/`workdir.md`/`settings.md`/`webapp.md`/`home.md`/`bili.md`/`install.md`），部分桩又指向 `archive/` 历史正文，agent 顺着红线走会读到旧说法。现统一改指 `docs/learn/*` 概念页（带稳定锚点）与 `docs/reference/*`、`docs/web-protocol.md`、`docs/bili-maintenance.md`。Docs Index 补分支触发词：learn 逐条列 00–23、guides 逐条列 18 个任务、reference 列子命令分组，并注明 `archive/` 仅历史。顺带修表格里 `*.html|css|js` 的裸竖线（会截断 Markdown 表格）。验收：`tests/verify_docs.py` 五项全过；`AGENTS.md` 27 个相对链接的文件与锚点逐个校验存在。
-- **`--debug` 下打码失败会崩在日志调用上，真实原因被顶掉**：`mask.py` 的失败分支写的是
-  `utils.dbg(f"打码 ffmpeg 失败…")`（传字符串），而 `dbg` 按 `evt.items()` 处理 dict，`--debug` 一开
-  就抛 `AttributeError`，ffmpeg 的返回码与 stderr 尾部全丢。现 `dbg` 兼容字符串（包成 `{"msg": …}`）、
-  该调用点改传结构化事件。验收 `tests/verify_logs.py` 的「dbg 接受字符串」
-- **一条事件被多行字段劈成多行日志**：`操作 /upload:{…'desc': '第一行\n第二行'…}` 原样落盘后，从第二行起
-  没有时间戳前缀（实测 18 行），按行过滤会丢数据。现所有值经 `utils._short()` 压成一行（换行转 `⏎`、
-  超长记字数）。验收 `tests/verify_logs.py` 的「多行值转 ⏎ 不劈行」「日志行宽受控」
-- **验收脚本把测试噪音写进真实日志**：`home.py` 的日志路径写死项目根，跑一次 `verify_webapp.py` 就
-  往 `logs/home.log` 里塞 `[ok  ] A6 …`、`验收子进程`、`/tmp/pagejs-home-*`（实测约 150 行）。现
-  日志目录走 `JPSUB_LOG_DIR`，`tests/verify_webapp.py` 与 `tests/verify_home_timeline.py` 指到临时目录
-- **主页投稿弹窗:填好的标题被异步预填覆盖，提交上去的是 info.txt 日文原标题**：`openUpload()` 先显示空表单、再 `await fetch('/upload-meta')`，回来后无条件 `t.value=j.title` —— 用户在等待期间输入的标题/简介/标签会被整块覆盖。实测 2026-12-12 那次投稿：弹窗里填的是中文标题，`/upload` 收到的 `title` 却是 `AIで拓也さんに爆弾魔の尋問を任せた`（`logs/home.log`），B 站 上成了「前缀+日文原文」，只能事后手动改。现改为加载期间禁用弹窗表单（`upLoading`，提交前也拦一次）、填值走 `fill()` 只填空框，并在标题下新增「最终视频标题」实时预览（前缀+标题，截 80 字，与服务端拼接一致），提交时状态行同样带出最终标题。文档 [docs/upload.md](docs/upload.md)；验收 `tests/verify_page_js.py` 新增 `check_home_upload_prefill`（并更新 home 页面 golden 哈希）
-- **投稿「定时发布」填了没用：短延迟被静默丢弃，稿件按立即发布处理**：`upload()` 把 `--delay` 交给 `bili.Data.delay_time`，而它只在 `dtime - now > 7200` 秒时生效、否则什么都不做也不报错（vendored 上游原样逻辑），于是 `--delay 3600`（文档示例就是这个值）等于 0，直接立即发布 —— 实测 2026-12-12 那次投稿 `delay=3600`，B 站 稿件按立即发布处理。
-现 `upload.apply_delay()` 直接写 `data.dtime`（不经 `Data.delay_time`）：`delay` 为 0 表示立即发布，其余按「现在 + delay」落 `dtime`；B 站 创作中心可选范围是 5 分钟 ~ 15 天，超出只打提示、不拦。投稿后 `remote_dtime()` 回读稿件 `dtime`，`check_delay()` 没排上时按「超出范围」与「范围内仍被忽略」两种原因打警告，不再静默。涉及 `jpsub/upload.py`；验收 `tests/verify_upload_local.py` 的 `DelayTest`（3600 秒写进 `data.dtime`、0 表示立即）。
-- 修正旧文档与代码的三处不一致并写入 Reference：`--max-chars` 实为 `MAX_CHARS` 配置项、`--merge-cap` 实为 `--cap`、`glossary`/`proofread` 的 `-o/--work` 必填。`docs/mask.md` 图片路径 `mask.png` → `comet/mask.png`。
-
-### Removed
-- **`.env` 的 `BILIUP_COOKIE` 键**：登录态只剩 `BILI_COOKIE` 一处，不再需要「派生文件路径」。旧 `.env` 里残留该键无副作用（不读、不报错）；涉及 `jpsub/settings.py`、`.env.example`
-- **`docs/index.md`**：导航职责并入 AGENTS.md 的 Docs Index，页面与 5 个稳定锚点已在 `docs/urls.redirects.txt` 登记永久去向
-
-## [Unreleased]
-
-### Added
-- **投稿可自选视频，主页弹窗加下拉框**：原先投稿对象写死在工作目录里找 `*masked.{mp4,mkv,webm}`，命中即投、否则回退原视频，用户无法干预 —— 烧录版 `<名>.burned.mp4`、打码+烧录 `<名>.masked.burned.mp4`、切片 `<名>.cut.mp4` 因 glob 要求以 `masked.mp4` 结尾而永远选不到；同目录多个打码产物时取 `sorted` 第一个也不能改。现 `jpsub/upload.py` 新增 `list_videos()`（工作目录本层全部视频 + 中文标签 + 大小，排序 打码版 → 原视频 → 烧录/切片版），`_find_upload_video(work, name)` 支持指定名并只接受候选名单里的文件名（拒绝路径与目录外文件）；命令行加 `upload --video <文件名>`；`GET /upload-meta` 返回 `videos`/`video`，`POST /upload` 收 `video` 转 `--video`；主页投稿弹窗新增「投稿视频」下拉（标签｜文件名｜大小）。**默认选中项与旧行为逐项等价**：纯打码版（`<名>.masked.mp4`）> 原视频（沿用 `WorkDir.video()` 的同名优先），烧录/打码+烧录/切片版一律不参与默认、只在显式选中时才投；只剩这类产物时下拉显示空选项强制选。产物后缀判定复用 `workdir.PRODUCT_SUFFIXES`（`a.masked.cut.mp4` 不再被当成打码版）。文档 [docs/upload.md](docs/upload.md)、[docs/cli.md](docs/cli.md) §16；验收 `tests/verify_upload_local.py` 的 `PickVideoTest`
-
-### Changed
 - **前端共用样式层：token + 基础控件 + 同构弹层收进 `jpsub/web/common.css`**：三页原先各自重写
   `button,input,select`、`.sec/.grp/.st/.hint`、`th{position:sticky;background:#1e1e1e}`（`home.css`/`mask.css`/
   `edit.css` 各一份，改一个边框色要改三处）。现三页都先挂 `common.css`，页面 CSS 只留自己的布局；
@@ -189,8 +161,22 @@
   与新增的 `#toast`、顶部状态条一致。
 
 ### Fixed
-- **长文拆句：OCR 引号错乱不再切出极短句/大段**：`handoff.split_sents` 原先遇到多余闭引号（OCR 漏开引号，如「馬鹿」死ね」死刑」）也当分句点，把 `死ね`/`死刑` 切成 2~3 字极短句；外层漏闭、内层占用唯一闭引号的嵌套引号又让内层整段不拆，实测 sm46329856 拆出 118 字大段。现改为类型感知的单次栈配对（`「`↔`」`、`『`↔`』`），同源产出两套判据：多余闭引号不计深度也不切句；配不到闭引号的开引号不计深度、其句末符号按引号外就地拆。合法嵌套（全配对）整段保留，别处漏闭不误伤合法嵌套，拆句后闭引号不二次切出伪短句。原有「漏闭引号」「引号内多句保留」等行为逐项不回归。文档 [docs/cli.md](docs/cli.md) §12；验收 `tests/verify_pipeline.py` A10 新增 7 项
-- **自动敏感词打码：含位置版路径漏掉一屏里下方各行的敏感词**：`_anchor` 拿到整屏全部 OCR 行后只返回坐标最靠上的一行（按 `(y, x)` 取最小），同一屏第 2 行之后的命中行整行丢弃；算法路径 `_vote_lines` 本来就逐行保留，两条路径行为不一致。实测「AIで拓也さんに爆弾魔の尋問を任せた」（sm46329856）84~123.5s 那一屏第 2 行的「雄膣/穴/精液」出了框，第 4 行的「肛門」没有框。现 `_anchor` 收齐所有满足 `_in_text` 核对的命中行，`detect` 全部交给 `_word_boxes` 逐行切框（同一批 rows，不额外消耗 OCR 额度）。文档 [docs/mask.md](docs/mask.md)；验收 `tests/verify_sensitive_words.py` 的 `check_anchor_keeps_all_lines`
+- **`AGENTS.md` 指针改指当前 docs 页**：R1–R13、场景→落点表、验收命令里 14 处链接原先指向 `docs/` 根的一行跳转桩（`cli.md`/`mask.md`/`workdir.md`/`settings.md`/`webapp.md`/`home.md`/`bili.md`/`install.md`），部分桩又指向 `archive/` 历史正文，agent 顺着红线走会读到旧说法。现统一改指 `docs/learn/*` 概念页（带稳定锚点）与 `docs/reference/*`、`docs/web-protocol.md`、`docs/bili-maintenance.md`。Docs Index 补分支触发词：learn 逐条列 00–23、guides 逐条列 18 个任务、reference 列子命令分组，并注明 `archive/` 仅历史。顺带修表格里 `*.html|css|js` 的裸竖线（会截断 Markdown 表格）。验收：`tests/verify_docs.py` 五项全过；`AGENTS.md` 27 个相对链接的文件与锚点逐个校验存在。
+- **`--debug` 下打码失败会崩在日志调用上，真实原因被顶掉**：`mask.py` 的失败分支写的是
+  `utils.dbg(f"打码 ffmpeg 失败…")`（传字符串），而 `dbg` 按 `evt.items()` 处理 dict，`--debug` 一开
+  就抛 `AttributeError`，ffmpeg 的返回码与 stderr 尾部全丢。现 `dbg` 兼容字符串（包成 `{"msg": …}`）、
+  该调用点改传结构化事件。验收 `tests/verify_logs.py` 的「dbg 接受字符串」
+- **一条事件被多行字段劈成多行日志**：`操作 /upload:{…'desc': '第一行\n第二行'…}` 原样落盘后，从第二行起
+  没有时间戳前缀（实测 18 行），按行过滤会丢数据。现所有值经 `utils._short()` 压成一行（换行转 `⏎`、
+  超长记字数）。验收 `tests/verify_logs.py` 的「多行值转 ⏎ 不劈行」「日志行宽受控」
+- **验收脚本把测试噪音写进真实日志**：`home.py` 的日志路径写死项目根，跑一次 `verify_webapp.py` 就
+  往 `logs/home.log` 里塞 `[ok  ] A6 …`、`验收子进程`、`/tmp/pagejs-home-*`（实测约 150 行）。现
+  日志目录走 `JPSUB_LOG_DIR`，`tests/verify_webapp.py` 与 `tests/verify_home_timeline.py` 指到临时目录
+- **主页投稿弹窗:填好的标题被异步预填覆盖，提交上去的是 info.txt 日文原标题**：`openUpload()` 先显示空表单、再 `await fetch('/upload-meta')`，回来后无条件 `t.value=j.title` —— 用户在等待期间输入的标题/简介/标签会被整块覆盖。实测 2026-12-12 那次投稿：弹窗里填的是中文标题，`/upload` 收到的 `title` 却是 `AIで拓也さんに爆弾魔の尋問を任せた`（`logs/home.log`），B 站 上成了「前缀+日文原文」，只能事后手动改。现改为加载期间禁用弹窗表单（`upLoading`，提交前也拦一次）、填值走 `fill()` 只填空框，并在标题下新增「最终视频标题」实时预览（前缀+标题，截 80 字，与服务端拼接一致），提交时状态行同样带出最终标题。文档 [docs/upload.md](docs/upload.md)；验收 `tests/verify_page_js.py` 新增 `check_home_upload_prefill`（并更新 home 页面 golden 哈希）
+- **投稿「定时发布」填了没用：短延迟被静默丢弃，稿件按立即发布处理**：`upload()` 把 `--delay` 交给 `bili.Data.delay_time`，而它只在 `dtime - now > 7200` 秒时生效、否则什么都不做也不报错（vendored 上游原样逻辑），于是 `--delay 3600`（文档示例就是这个值）等于 0，直接立即发布 —— 实测 2026-12-12 那次投稿 `delay=3600`，B 站 稿件按立即发布处理。
+现 `upload.apply_delay()` 直接写 `data.dtime`（不经 `Data.delay_time`）：`delay` 为 0 表示立即发布，其余按「现在 + delay」落 `dtime`；B 站 创作中心可选范围是 5 分钟 ~ 15 天，超出只打提示、不拦。投稿后 `remote_dtime()` 回读稿件 `dtime`，`check_delay()` 没排上时按「超出范围」与「范围内仍被忽略」两种原因打警告，不再静默。涉及 `jpsub/upload.py`；验收 `tests/verify_upload_local.py` 的 `DelayTest`（3600 秒写进 `data.dtime`、0 表示立即）。
+- 修正旧文档与代码的三处不一致并写入 Reference：`--max-chars` 实为 `MAX_CHARS` 配置项、`--merge-cap` 实为 `--cap`、`glossary`/`proofread` 的 `-o/--work` 必填。`docs/mask.md` 图片路径 `mask.png` → `comet/mask.png`。
+
 - **关页时的自动保存可能被浏览器取消**：`mkAutosave` 的 `pagehide` 那次 `flush()` 走普通 `fetch`，导航一开始
   请求就被丢弃（页面上却已经清掉 dirty）。现 `saveFn(auto, {keepalive})` 透传到 `fetch` 的 `keepalive`
   （编辑页、打码页的 `/save` 都已接上），与「成功才清 dirty」一起才算真的不丢。
@@ -198,6 +184,19 @@
 - **后台标签页仍在轮询 `/list`**：`refresh()` 在 `document.hidden` 时直接返回，任务状态本来就由 SSE 推。
 - **编辑页样式表两处死代码**：`edit.css` 里 `#right{...}` 重复写了两遍（第 17、43 行）、`td:nth-child(1){width:200px}`
   在行表改成 grid 后已无对象，一并删掉。
+
+### Removed
+- **`.env` 的 `BILIUP_COOKIE` 键**：登录态只剩 `BILI_COOKIE` 一处，不再需要「派生文件路径」。旧 `.env` 里残留该键无副作用（不读、不报错）；涉及 `jpsub/settings.py`、`.env.example`
+- **`docs/index.md`**：导航职责并入 AGENTS.md 的 Docs Index，页面与 5 个稳定锚点已在 `docs/urls.redirects.txt` 登记永久去向
+
+## 2026-12-06
+
+### Added
+- **投稿可自选视频，主页弹窗加下拉框**：原先投稿对象写死在工作目录里找 `*masked.{mp4,mkv,webm}`，命中即投、否则回退原视频，用户无法干预 —— 烧录版 `<名>.burned.mp4`、打码+烧录 `<名>.masked.burned.mp4`、切片 `<名>.cut.mp4` 因 glob 要求以 `masked.mp4` 结尾而永远选不到；同目录多个打码产物时取 `sorted` 第一个也不能改。现 `jpsub/upload.py` 新增 `list_videos()`（工作目录本层全部视频 + 中文标签 + 大小，排序 打码版 → 原视频 → 烧录/切片版），`_find_upload_video(work, name)` 支持指定名并只接受候选名单里的文件名（拒绝路径与目录外文件）；命令行加 `upload --video <文件名>`；`GET /upload-meta` 返回 `videos`/`video`，`POST /upload` 收 `video` 转 `--video`；主页投稿弹窗新增「投稿视频」下拉（标签｜文件名｜大小）。**默认选中项与旧行为逐项等价**：纯打码版（`<名>.masked.mp4`）> 原视频（沿用 `WorkDir.video()` 的同名优先），烧录/打码+烧录/切片版一律不参与默认、只在显式选中时才投；只剩这类产物时下拉显示空选项强制选。产物后缀判定复用 `workdir.PRODUCT_SUFFIXES`（`a.masked.cut.mp4` 不再被当成打码版）。文档 [docs/upload.md](docs/upload.md)、[docs/cli.md](docs/cli.md) §16；验收 `tests/verify_upload_local.py` 的 `PickVideoTest`
+
+### Fixed
+- **长文拆句：OCR 引号错乱不再切出极短句/大段**：`handoff.split_sents` 原先遇到多余闭引号（OCR 漏开引号，如「馬鹿」死ね」死刑」）也当分句点，把 `死ね`/`死刑` 切成 2~3 字极短句；外层漏闭、内层占用唯一闭引号的嵌套引号又让内层整段不拆，实测 sm46329856 拆出 118 字大段。现改为类型感知的单次栈配对（`「`↔`」`、`『`↔`』`），同源产出两套判据：多余闭引号不计深度也不切句；配不到闭引号的开引号不计深度、其句末符号按引号外就地拆。合法嵌套（全配对）整段保留，别处漏闭不误伤合法嵌套，拆句后闭引号不二次切出伪短句。原有「漏闭引号」「引号内多句保留」等行为逐项不回归。文档 [docs/cli.md](docs/cli.md) §12；验收 `tests/verify_pipeline.py` A10 新增 7 项
+- **自动敏感词打码：含位置版路径漏掉一屏里下方各行的敏感词**：`_anchor` 拿到整屏全部 OCR 行后只返回坐标最靠上的一行（按 `(y, x)` 取最小），同一屏第 2 行之后的命中行整行丢弃；算法路径 `_vote_lines` 本来就逐行保留，两条路径行为不一致。实测「AIで拓也さんに爆弾魔の尋問を任せた」（sm46329856）84~123.5s 那一屏第 2 行的「雄膣/穴/精液」出了框，第 4 行的「肛門」没有框。现 `_anchor` 收齐所有满足 `_in_text` 核对的命中行，`detect` 全部交给 `_word_boxes` 逐行切框（同一批 rows，不额外消耗 OCR 额度）。文档 [docs/mask.md](docs/mask.md)；验收 `tests/verify_sensitive_words.py` 的 `check_anchor_keeps_all_lines`
 
 ## [15] - 2026-12-02
 
